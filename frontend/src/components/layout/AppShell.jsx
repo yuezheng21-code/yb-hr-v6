@@ -4,7 +4,7 @@ import Header from './Header.jsx';
 import MobileNav from './MobileNav.jsx';
 import Feedback from '../Feedback.jsx';
 
-export default function AppShell({ user, currentPage, onNavigate, onLogout, children }) {
+export default function AppShell({ user, currentPage, onNavigate, onLogout, tabBar = null, ctRef, onCtScroll, children }) {
   const [mobNav, setMobNav] = useState(false);
   const openedAt = useRef(0);
 
@@ -43,7 +43,8 @@ export default function AppShell({ user, currentPage, onNavigate, onLogout, chil
           currentPage={currentPage}
           onMobileMenuOpen={openNav}
         />
-        <div className="ct">
+        {tabBar}
+        <div className="ct" ref={ctRef} onScroll={onCtScroll}>
           {children}
         </div>
         <Feedback user={user} currentPage={currentPage} />

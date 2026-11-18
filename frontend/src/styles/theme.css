@@ -97,6 +97,53 @@ body {
 .hdr-r { display: flex; align-items: center; gap: 10px; }
 .ct { flex: 1; overflow-y: auto; padding: 24px 28px; }
 
+/* ── Page tabs (services/pageTabs.js): open pages under the header, each closable ───────────── */
+.ptabs {
+  display: flex; align-items: stretch; gap: 6px; height: 38px; padding: 0 12px 0 20px; flex-shrink: 0;
+  border-bottom: 1px solid var(--bd); background: var(--bg2);
+}
+.ptabs-list { display: flex; align-items: stretch; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.ptabs-list::-webkit-scrollbar { display: none; }
+.ptab {
+  display: flex; align-items: center; gap: 6px; flex: 0 0 auto; max-width: 220px; padding: 0 6px 0 12px;
+  font-size: 13px; color: var(--tx2); cursor: pointer; white-space: nowrap; user-select: none;
+  border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; transition: background .12s, color .12s;
+}
+.ptab:hover { color: var(--tx); background: var(--bg3); }
+.ptab.on { color: var(--tx); font-weight: 600; background: var(--bg); border-bottom-color: var(--ac); }
+.ptab:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; }
+.ptab-l { overflow: hidden; text-overflow: ellipsis; }
+.ptab-x {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; flex-shrink: 0;
+  border: none; border-radius: 5px; background: none; color: var(--tx3); cursor: pointer;
+}
+.ptab-x:hover { background: var(--bg3); color: var(--tx); }
+.ptab:not(.on):not(:hover) .ptab-x { visibility: hidden; }
+@media (hover: none) { .ptab:not(.on):not(:hover) .ptab-x { visibility: visible; } }
+.ptabs-more { position: relative; display: flex; align-items: center; }
+.ptabs-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0;
+  border: 1px solid transparent; border-radius: 8px; background: none; color: var(--tx2); cursor: pointer;
+}
+.ptabs-btn:hover, .ptabs-btn[aria-expanded="true"] { background: var(--bg3); color: var(--tx); }
+.ptabs-menu {
+  position: absolute; top: calc(100% + 2px); right: 0; z-index: 500; min-width: 150px; padding: 4px;
+  display: flex; flex-direction: column; background: var(--bg2); border: 1px solid var(--bd); border-radius: 10px; box-shadow: var(--shadow);
+}
+.ptabs-menu button {
+  padding: 8px 10px; border: none; border-radius: 7px; background: none; color: var(--tx); font: inherit; font-size: 13px;
+  text-align: start; white-space: nowrap; cursor: pointer;
+}
+.ptabs-menu button:hover { background: var(--bg3); }
+.ptabs-menu-t { padding: 6px 10px 4px; font-size: 11px; color: var(--tx3); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[dir="rtl"] .ptabs { padding: 0 20px 0 12px; }
+[dir="rtl"] .ptabs-menu { right: auto; left: 0; }
+@media (max-width: 768px) {
+  .ptabs { height: 36px; padding: 0 6px 0 8px; gap: 2px; }
+  .ptab { padding: 0 4px 0 10px; max-width: 160px; font-size: 12.5px; }
+  .ptab-x { width: 24px; height: 24px; }
+}
+
 /* ── Sidebar ────────────────────────────────────────────────────────── */
 .sb-hd { padding: 0 18px; height: 56px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--bd); flex-shrink: 0; }
 .sb-logo {
@@ -315,7 +362,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .tbn.on { color: var(--tx); border-bottom-color: var(--tx); font-weight: 500; }
 
 @media print {
-  .sidebar, .mob-hdr, .hdr, .ab, .b, .mo { display: none !important; }
+  .sidebar, .mob-hdr, .hdr, .ptabs, .ab, .b, .mo { display: none !important; }
   .main { padding: 0; }
   body { background: #fff; color: #000; }
   .ct { padding: 0; }

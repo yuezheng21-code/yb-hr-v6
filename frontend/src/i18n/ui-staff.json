@@ -2773,5 +2773,40 @@
     "de": "Die Unterlagen vor Arbeitsbeginn sind im System noch nicht vollständig, Sie können noch nicht mit der Arbeit beginnen: Bitte wenden Sie sich an die Lagerleitung oder die Personalabteilung (Unterlagen, Unterweisungen, Schutzausrüstung).",
     "en": "Your pre-start paperwork is not complete in the system yet, so you cannot start work: please ask the site manager or HR to complete your documents, training and safety equipment.",
     "ar": "لم تكتمل إجراءات ما قبل بدء العمل في النظام بعد، لذلك لا يمكنك بدء العمل: يرجى مراجعة مدير الموقع أو الموارد البشرية لاستكمال المستندات والتدريب ومعدات السلامة."
+  },
+  "已打开的页面": {
+    "de": "Geöffnete Seiten",
+    "en": "Open pages",
+    "ar": "الصفحات المفتوحة"
+  },
+  "标签页操作": {
+    "de": "Tab-Aktionen",
+    "en": "Tab actions",
+    "ar": "إجراءات علامات التبويب"
+  },
+  "刷新当前页": {
+    "de": "Diese Seite neu laden",
+    "en": "Reload this page",
+    "ar": "إعادة تحميل هذه الصفحة"
+  },
+  "关闭其他标签": {
+    "de": "Andere Tabs schließen",
+    "en": "Close other tabs",
+    "ar": "إغلاق علامات التبويب الأخرى"
+  },
+  "关闭全部标签": {
+    "de": "Alle Tabs schließen",
+    "en": "Close all tabs",
+    "ar": "إغلاق كل علامات التبويب"
+  },
+  "在新标签页再开一个": {
+    "de": "In neuem Tab noch einmal öffnen",
+    "en": "Open again in a new tab",
+    "ar": "فتحها مرة أخرى في علامة تبويب جديدة"
+  },
+  "关闭右侧标签": {
+    "de": "Tabs rechts schließen",
+    "en": "Close tabs to the right",
+    "ar": "إغلاق علامات التبويب على اليمين"
   }
 }

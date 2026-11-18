@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { Maximize2, Users } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
@@ -18,7 +19,7 @@ export default function LiveBoard({ token }) {
   const box = useRef(null);
 
   const load = useCallback(() => api('/api/v1/work-jobs/live', { token }).then(r => { setD(r); setErr(''); }).catch(e => setErr(e.message)), [token]);
-  useEffect(() => { load(); const timer = setInterval(load, 15000); return () => clearInterval(timer); }, [load]);
+  usePolling(load, 15000);
 
   if (err && !d) return <div className="mz-empty" dir="auto">{ui(err)}</div>;
   if (!d) return <div className="tm">{ui('加载中…')}</div>;

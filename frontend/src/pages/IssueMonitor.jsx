@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useRef, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { useNavigate } from 'react-router-dom';
 import { Maximize2 } from 'lucide-react';
 import { api } from '../services/api.js';
@@ -37,7 +38,7 @@ export default function IssueMonitor({ token }) {
     ? api('/api/v1/work-jobs/issues/weekly?weeks=8', { token }).then(w => { setWeekly(w); setRows([]); })
     : api(`/api/v1/work-jobs/issues?status=${tab}${screen ? '&screen=1' : ''}`, { token }).then(setRows))
     .catch(e => toast(e.message, 'err')), [token, tab, screen]);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  usePolling(load, 15000);
 
   const act = async (row, action, extra = {}) => {
     const body = { action, ...extra };

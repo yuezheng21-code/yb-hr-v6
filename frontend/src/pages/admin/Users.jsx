@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
@@ -106,7 +107,10 @@ export default function Users({ token, user }) {
     [employees],
   );
 
-  const byStatus = users.filter(u => status === 'all' || (status === 'active' ? u.is_active : !u.is_active));
+  // 花名册 → 账号 (services/account_sync): linked accounts that still differ from their personnel record
+  const differing = users.filter(u => (u.record_diff || []).length);
+  const [onlyDiff, setOnlyDiff] = useState(false);
+  const byStatus = users.filter(u => (!onlyDiff || (u.record_diff || []).length) && (status === 'all' || (status === 'active' ? u.is_active : !u.is_active)));
   const counts = ROLES.reduce((acc, r) => ({ ...acc, [r]: byStatus.filter(u => u.role === r).length }), {});
   const list = byStatus.filter(u => (!role || u.role === role) && (!category || u.account_category === category) && (!q ||
     `${u.username} ${u.display_name}`.toLowerCase().includes(q.toLowerCase())));
@@ -141,12 +145,24 @@ export default function Users({ token, user }) {
     } catch (e) { showToast(e.message, 'err'); }
   };
 
+  const syncAll = async () => {
+    if (!window.confirm(`把 ${differing.length} 个账号按花名册同步？\n账号的姓名、邮箱、仓库改成员工档案上的；档案上空着、账号上有的（例如只在这里填过的邮箱），写进员工档案。`)) return;
+    try { const r = await api('/api/v1/admin/users/follow-record', { method: 'POST', token }); showToast(`已同步 ${r.synced} 个账号`); setOnlyDiff(false); load(); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
+  const syncOne = async u => {
+    try { await api(`/api/v1/admin/users/${u.id}/follow-record`, { method: 'POST', token }); showToast('已按花名册同步'); setDrawer(null); load(); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
+
   const save = async () => {
     const f = drawer.form;
+    const record = f.employee_id ? employees.find(employee => String(employee.id) === String(f.employee_id)) : null;
+    if (record) f.display_name = record.name;   // 花名册 → 账号: a linked account's name, e-mail and warehouse are the record's
     if (!f.display_name) { showToast('请填写显示名称', 'err'); return; }
     if (f.role === 'sup' && !f.bound_supplier_id) { showToast('供应商账号必须绑定供应商', 'err'); return; }
     if (f.role === 'client' && !f.client_warehouses) { showToast('甲方账号至少选择一个仓库', 'err'); return; }
-    if (f.role === 'wh' && !f.bound_warehouse) { showToast('仓管账号必须绑定仓库', 'err'); return; }
+    if (f.role === 'wh' && !f.bound_warehouse && !record) { showToast('仓管账号必须绑定仓库', 'err'); return; }
     const body = {
       display_name: f.display_name, email: f.email?.trim() || null, role: f.role, account_category: f.account_category, lang: f.lang, is_active: f.is_active,
       manager_user_id: f.manager_user_id ? parseInt(f.manager_user_id) : null,
@@ -258,6 +274,13 @@ export default function Users({ token, user }) {
           </div>
         </div>
 
+        {differing.length > 0 && (
+          <div className="mz-hint" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '10px 12px', marginBottom: 12, borderRadius: 10, background: 'var(--bg3)' }}>
+            <span>{`${differing.length} 个关联了员工档案的账号，姓名、邮箱、仓库或登录状态和花名册不一致。以后花名册一改，账号自动跟着改；这些是以前留下的。`}</span>
+            <button className="mz-btn mz-btn-s" onClick={() => setOnlyDiff(v => !v)}>{onlyDiff ? '显示全部账号' : '只看不一致的'}</button>
+            <button className="mz-btn mz-btn-s mz-btn-p" onClick={syncAll}>全部按花名册同步</button>
+          </div>
+        )}
         <ListToolbar lt={lt} title="用户列表" columns={COLS} token={token} dateLabel="创建日期" />
         {loading ? <Loading /> : (
           <div className="mz-scroll">
@@ -270,7 +293,8 @@ export default function Users({ token, user }) {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                         <div className="mz-av" style={{ background: ROLE_META[u.role]?.color || '#6a7498' }}>{initials(u.display_name)}</div>
                         <div>
-                          <div style={{ fontWeight: 500 }}>{u.display_name}{u.id === user.id && <span className="mz-muted"> （我）</span>}</div>
+                          <div style={{ fontWeight: 500 }}>{u.display_name}{u.id === user.id && <span className="mz-muted"> （我）</span>}
+                            {(u.record_diff || []).length > 0 && <span className="mz-tag" style={{ marginLeft: 6, color: 'var(--og, #b26a00)' }} title={u.record_diff.map(d => `${d.label}：账号 ${d.account || '空'} / 花名册 ${d.record || '空'}`).join('\n')}>与花名册不一致</span>}</div>
                           <div className="mz-muted">{u.username}</div>
                         </div>
                       </div>
@@ -297,7 +321,7 @@ export default function Users({ token, user }) {
 
       {drawer && (
         <UserDrawer
-          drawer={drawer} setDrawer={setDrawer} onSave={save} onToggle={toggleActive}
+          drawer={drawer} setDrawer={setDrawer} onSave={save} onToggle={toggleActive} onSyncRecord={syncOne}
           warehouses={warehouses} suppliers={suppliers} employees={employees} users={users}
           isSelf={drawer.form.id === user.id} orgMeta={orgMeta} pendingRole={pendingRoles[drawer.form.id]}
         />
@@ -320,7 +344,7 @@ export default function Users({ token, user }) {
   );
 }
 
-function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} }, pendingRole }) {
+function UserDrawer({ drawer, setDrawer, onSave, onToggle, onSyncRecord, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} }, pendingRole }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
   // functional update: a click that sets several fields (role + the bindings its tier drops) keeps every one of them;
@@ -390,6 +414,38 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               <div className="mz-hint" style={{ color: f.username && !/^[a-z0-9]{3,30}$/.test(f.username) ? 'var(--rd, #c0392b)' : undefined }}>
                 只用英文字母和数字（3–30 位），不要空格、横线、下划线、点；登录时不分大小写。员工也可以用工号登录，填了邮箱以后也可以用邮箱登录。</div></div>
           )}
+          {linkedEmployee ? <>
+            {/* 花名册 → 账号 (services/account_sync): a linked account shows the record's name, e-mail and warehouse */}
+            <div className="mz-field"><label>显示名称 · 邮箱（跟着花名册）</label>
+              <div className="mz-login-ids">
+                <span><small>姓名</small><b>{linkedEmployee.name}</b></span>
+                <span><small>邮箱</small><b>{linkedEmployee.email || (isNew && f.email) || '—'}</b></span>
+              </div>
+              <span className="mz-hint">关联了员工档案的账号，姓名、邮箱、仓库都以花名册为准：在员工档案里改，账号自动跟着变。</span>
+              <Link className="mz-link" style={{ fontSize: 12 }} to={`/employees/${linkedEmployee.id}?tab=basic`}>打开员工档案</Link>
+              {isNew && !linkedEmployee.email && <span className="mz-hint">档案上还没有邮箱：下面填的邮箱会写进员工档案。</span>}
+              {isNew && !linkedEmployee.email && (
+                <input className="mz-input" type="email" value={f.email || ''} onChange={e => set('email', e.target.value)} placeholder="name@example.com" style={{ marginTop: 6 }} />
+              )}
+            </div>
+            {(f.record_diff || []).length > 0 && (
+              <div className="mz-card" style={{ padding: 12, marginBottom: 12, borderColor: 'var(--og, #b26a00)' }}>
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>和花名册不一致</div>
+                <table className="mz-table" style={{ width: '100%', fontSize: 12 }}>
+                  <thead><tr><th>项目</th><th>账号上</th><th>花名册上</th><th>同步时</th></tr></thead>
+                  <tbody>{f.record_diff.map(d => (
+                    <tr key={d.field}>
+                      <td>{d.label}</td>
+                      <td style={{ wordBreak: 'break-all' }}><bdi>{d.account || '—'}</bdi></td>
+                      <td style={{ wordBreak: 'break-all' }}><bdi>{d.record || '—'}</bdi></td>
+                      <td>{d.action === 'to_record' ? '写进员工档案' : '账号改成花名册的'}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+                <button className="mz-btn mz-btn-s mz-btn-p" style={{ marginTop: 8 }} onClick={() => onSyncRecord(f)}>按花名册同步</button>
+              </div>
+            )}
+          </> : <>
           <div className="mz-field"><label>显示名称</label>
             <input className="mz-input" value={f.display_name} onChange={e => set('display_name', e.target.value)} />
           </div>
@@ -397,6 +453,7 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
             <input className="mz-input" type="email" value={f.email || ''} onChange={e => set('email', e.target.value)} placeholder="name@example.com" disabled={f.username === 'admin'} />
             <span className="mz-hint">{f.username === 'admin' ? '管理员邮箱由 Railway 变量 ADMIN_RECOVERY_EMAIL 管理。' : '密码重置链接只发送到此账号关联的邮箱。'}</span>
           </div>
+          </>}
           <div className="mz-field"><label>{isNew ? '密码' : '重置密码'}</label>
             <input className="mz-input" type="password" value={f.password} placeholder={isNew ? '至少 8 位' : '留空则不修改'}
               onChange={e => set('password', e.target.value)} /></div>
@@ -418,6 +475,7 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               })}
             </select>
             <span className="mz-hint">关联的在职员工可使用本账号登录后进行定位打卡；每个员工仅能关联一个账号。</span>
+            {f.employee_id && <span className="mz-hint">在职状态也跟着花名册：离职执行时登录自动关闭（离职审批时可选保留，用来看工资条），重新签合同回来时自动恢复。下面的「停用账号」只是临时锁定登录。</span>}
           </div>
 
           <div className="mz-section">角色</div>
@@ -476,7 +534,18 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               site: '现场序列：归属仓库（绑定仓库或驻场任命）。' }[tier];
             return text ? <span className="mz-hint">{text}</span> : null;
           })()}
-          {f.role !== 'client' && !['office', 'region'].includes(orgMeta.role_tiers?.[f.role]) && (
+          {f.role !== 'client' && !['office', 'region'].includes(orgMeta.role_tiers?.[f.role]) && linkedEmployee && (
+            ['warehouse_manager', 'team_leader', 'wh'].includes(f.role) || f.bound_warehouse ? (
+              <div className="mz-field"><label>绑定仓库（跟着花名册的主仓库）</label>
+                <div className="mz-login-ids"><span><small>主仓库</small><b>{linkedEmployee.primary_warehouse || '—'}</b></span></div>
+                <span className="mz-hint">在员工档案里改主仓库，或走人员变动单「调仓」；账号自动跟着变。</span></div>
+            ) : (
+              <div className="mz-field"><label>仓库（花名册）</label>
+                <div className="mz-login-ids"><span><small>主仓库</small><b>{linkedEmployee.primary_warehouse || '—'}</b></span></div>
+                <span className="mz-hint">工人账号不绑定仓库：按花名册的主仓库和次仓库打卡、派工。</span></div>
+            )
+          )}
+          {f.role !== 'client' && !['office', 'region'].includes(orgMeta.role_tiers?.[f.role]) && !linkedEmployee && (
             <div className="mz-field"><label>绑定仓库{f.role === 'wh' ? '（必填）' : ''}</label>
               <select className="mz-select" value={f.bound_warehouse} onChange={e => set('bound_warehouse', e.target.value)}>
                 <option value="">不限</option>

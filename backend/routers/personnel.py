@@ -712,6 +712,8 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
             emp.email = t.email
         except HTTPException:
             t.notes = ((t.notes + "\n") if t.notes else "") + f"邮箱 {t.email} 已经用在别人身上，没有写进员工档案"
+    from backend.services.account_sync import follow_record
+    follow_record(db, emp, user, why="人才库转正")   # 花名册 → 账号: name, e-mail, warehouse
     db.commit()
     return {"employee_id": emp.id, "emp_no": emp.emp_no}
 
@@ -966,9 +968,14 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                 emp.position = c.position
                 from backend.services.role_sync import follow_position
                 follow_position(db, emp, user)
+            sites_status_before = (emp.primary_warehouse, emp.status)
             emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
             emp.join_date = emp.join_date or c.start_date
             emp.status = "active"
+            if (emp.primary_warehouse, emp.status) != sites_status_before:
+                # 花名册 → 账号: the contract's warehouse; back on the same record: the login the leave closed opens again
+                from backend.services.account_sync import follow_record
+                follow_record(db, emp, user, changed=["primary_warehouse", "status"], why="劳动合同生效")
             if emp.leave_date is not None and c.start_date > emp.leave_date:
                 # rehired on the same record: the old leave date no longer ends the employment (it would otherwise hide
                 # every later day from payroll and from the paid-month guard)

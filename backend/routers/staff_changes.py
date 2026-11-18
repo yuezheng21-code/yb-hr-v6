@@ -244,6 +244,8 @@ def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employ
         if isinstance(extra, list):
             keep = [str(code).upper() for code in extra if str(code).upper() not in {target.code.upper(), (previous or "").upper()}]
             employee.secondary_warehouses = json.dumps(keep, ensure_ascii=False)
+        from backend.services.account_sync import follow_record
+        follow_record(db, employee, actor_user, changed=["primary_warehouse"], why="调仓")   # 花名册 → 账号绑定仓库
     else:
         if not db.scalar(select(Warehouse.id).where(Warehouse.biz_line == row.to_value, Warehouse.status == "active")):
             raise HTTPException(409, "目标业务线已无启用仓库，无法执行变更")

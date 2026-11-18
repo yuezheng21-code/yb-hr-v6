@@ -1,6 +1,7 @@
 import { currentLanguage } from '../i18n/locale.js';
 import { uiText } from '../i18n/uiText.js';
-import { useState, useEffect, useRef } from 'react';
+import { useContext, useState, useEffect, useRef } from 'react';
+import { PageTabsControl, useTabTitle } from '../context/PageTabContext.jsx';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -122,6 +123,8 @@ export default function PersonnelFile({ token, user }) {
   const [changes, setChanges] = useState([]);
   const [approvals, setApprovals] = useState([]);
   const [entities, setEntities] = useState([]);   // group companies: the employer (Arbeitgeber) of each contract
+  const tabs = useContext(PageTabsControl);
+  useTabTitle(d?.employee?.name);
   const canRead = hasPermission(user, 'personnel.read');
   const canWrite = hasPermission(user, 'employees.write');
   const canRequest = hasPermission(user, 'personnel.request');
@@ -168,7 +171,7 @@ export default function PersonnelFile({ token, user }) {
     <div className="mz">
       <div className="mz-head" style={{ alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <button className="mz-btn mz-btn-s" onClick={() => navigate('/employees')}>← 花名册</button>
+          <button className="mz-btn mz-btn-s" onClick={() => (tabs.enabled ? tabs.closeActive('/employees') : navigate('/employees'))}>← 花名册</button>
           <div className="mz-av" style={{ width: 44, height: 44, fontSize: 16, background: left ? 'var(--tx3)' : 'var(--ac)' }}>{initials(e.name)}</div>
           <div>
             <div style={{ fontSize: 18, fontWeight: 600 }}>{e.name} <span className="mz-muted" style={{ fontSize: 12, fontWeight: 400 }}>{e.emp_no}</span></div>

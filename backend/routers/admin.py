@@ -142,9 +142,65 @@ def list_employee_account_options(
     ).all()
     return [
         {"id": employee.id, "emp_no": employee.emp_no, "name": employee.name,
-         "primary_warehouse": employee.primary_warehouse}
+         "primary_warehouse": employee.primary_warehouse, "email": employee.email}
         for employee in rows
     ]
+
+
+def _record_dict(employee: Employee) -> dict:
+    return {"id": employee.id, "emp_no": employee.emp_no, "name": employee.name, "email": employee.email,
+            "primary_warehouse": employee.primary_warehouse, "status": employee.status}
+
+
+@router.get("/users/record-sync")
+def list_record_differences(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """花名册 → 账号 (services/account_sync): linked accounts that differ from their personnel record, with what 「按花名册同步」
+    does for each field."""
+    _admin_only(user)
+    from backend.services.account_sync import differing
+    return [{"user_id": account.id, "username": account.username, "display_name": account.display_name,
+             "record": _record_dict(employee), "differences": rows}
+            for employee, account, rows in differing(db)]
+
+
+def _reconcile_and_commit(db: Session, user: User, pairs: list) -> list[dict]:
+    from backend.services.account_sync import reconcile
+    done = []
+    for employee, account in pairs:
+        before = (account.bound_warehouse, account.is_active)
+        changed = reconcile(db, employee, user)
+        if changed:
+            done.append({"user_id": account.id, "changed": changed, "wms": (account.bound_warehouse, account.is_active) != before})
+    db.commit()
+    from backend.services.wms_sso import revoke_lost
+    for row in done:
+        if row.pop("wms"):
+            revoke_lost(db, db.get(User, row["user_id"]))   # a lost warehouse ends the WMS sessions there too
+    return done
+
+
+@router.post("/users/follow-record")
+def follow_record_all(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """按花名册同步 every linked account that differs from its record."""
+    _admin_only(user)
+    from backend.services.account_sync import differing
+    done = _reconcile_and_commit(db, user, [(employee, account) for employee, account, _ in differing(db)])
+    return {"synced": len(done), "accounts": done}
+
+
+@router.post("/users/{user_id}/follow-record")
+def follow_record_one(user_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _admin_only(user)
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(404, "User not found")
+    from backend.services.account_sync import record_of
+    employee = record_of(db, target)
+    if employee is None:
+        raise HTTPException(409, "这个账号没有关联员工档案")
+    done = _reconcile_and_commit(db, user, [(employee, target)])
+    db.refresh(target)
+    return {**_user_dict(target, employee.id), "changed": done[0]["changed"] if done else []}
 
 
 @router.get("/users")
@@ -165,10 +221,17 @@ def list_users(
     if q:
         stmt = stmt.where(User.username.ilike(f"%{q}%") | User.display_name.ilike(f"%{q}%"))
     rows = db.scalars(stmt.offset(skip).limit(limit)).all()
-    links = dict(db.execute(
-        select(Employee.user_id, Employee.id).where(Employee.user_id.is_not(None))
-    ).all())
-    return [_user_dict(u, links.get(u.id)) for u in rows]
+    records = {e.user_id: e for e in db.scalars(select(Employee).where(Employee.user_id.in_([u.id for u in rows]))).all()} if rows else {}
+    from backend.services.account_sync import differences
+    out = []
+    for u in rows:
+        employee = records.get(u.id)
+        row = _user_dict(u, employee.id if employee else None)
+        if employee is not None:   # 花名册 → 账号: the record's values and where the account still differs
+            row["record"] = _record_dict(employee)
+            row["record_diff"] = differences(db, employee, u)
+        out.append(row)
+    return out
 
 
 @router.post("/users", status_code=201)
@@ -193,6 +256,12 @@ def create_user(
             raise HTTPException(409, "该员工已经关联登录账号")
     elif body.role not in ROLES_ALLOWED:
         raise HTTPException(400, f"Invalid role: {body.role}")
+    linked_record = db.get(Employee, body.employee_id) if body.employee_id else None
+    if linked_record is not None:
+        # 花名册 → 账号: a linked account shows the record's name and e-mail (an e-mail typed here fills an empty record)
+        body.display_name = linked_record.name or body.display_name
+        if (linked_record.email or "").strip():
+            body.email = linked_record.email.strip().lower()
     from backend.services.login_id import clean_username, username_taken
     body.username = clean_username(body.username)   # letters and digits only (workers type it on a phone)
     if username_taken(db, body.username):
@@ -232,6 +301,9 @@ def create_user(
     db.add(new_user)
     db.flush()
     _set_employee_link(db, new_user, body.employee_id)
+    if linked_record is not None:
+        from backend.services.account_sync import reconcile
+        reconcile(db, linked_record, user, why="用户管理新建账号")
     _validate_user_org_settings(db, new_user)
     from backend.services.departments import claim_unique_head
     claim_unique_head(db, new_user, user)    # 董事长 / CEO / 运营总监 fill their empty slot in the org chart
@@ -257,6 +329,15 @@ def update_user(
     if user_id == user.id and (body.is_active is False or (body.role is not None and body.role != "admin")):
         raise HTTPException(400, "不能停用自己或修改自己的管理员角色")
     update_data = body.model_dump(exclude_unset=True)
+    employee_id_marker = object()
+    employee_id = update_data.pop("employee_id", employee_id_marker)
+    from backend.services.account_sync import record_of
+    record = (db.get(Employee, employee_id) if employee_id is not None else None) \
+        if employee_id is not employee_id_marker else record_of(db, target)
+    if record is not None:
+        # 花名册 → 账号: name, e-mail and warehouse of a linked account follow the record (read-only in the drawer)
+        for field in ("display_name", "email", "bound_warehouse"):
+            update_data.pop(field, None)
     if update_data.get("email"):
         duplicate_email = db.scalar(select(User.id).where(
             func.lower(User.email) == update_data["email"], User.id != user_id
@@ -264,8 +345,6 @@ def update_user(
         if duplicate_email:
             raise HTTPException(409, "该邮箱已关联其他账号")
     raw_password = update_data.pop("password", None)
-    employee_id_marker = object()
-    employee_id = update_data.pop("employee_id", employee_id_marker)
     new_email = update_data.get("email")
     # the drawer always sends employee_id (null or the current link): only a different link counts as a change
     link_changed = employee_id is not employee_id_marker and employee_id != _employee_link_id(db, user_id)
@@ -286,6 +365,14 @@ def update_user(
         target.password_hash = bcrypt.hashpw(raw_password.encode(), bcrypt.gensalt()).decode()
     if employee_id is not employee_id_marker:
         _set_employee_link(db, target, employee_id)
+    synced = []
+    if record is not None:
+        from backend.services.account_sync import follow_record, reconcile
+        bound_before = target.bound_warehouse
+        synced = (reconcile(db, record, user, why="用户管理关联员工档案") if link_changed
+                  else follow_record(db, record, user, changed=["role"] if "role" in update_data else [], why="用户管理改角色"))
+        if target.bound_warehouse != bound_before:
+            update_data["bound_warehouse"] = target.bound_warehouse   # validated and WMS-checked below like a typed change
     if ("manager_user_id" in update_data or "can_delegate_permissions" in update_data or employee_id is not employee_id_marker
             or {"role", "bound_warehouse", "bound_zone"} & set(update_data)):
         _validate_user_org_settings(db, target)
@@ -293,7 +380,7 @@ def update_user(
         from backend.services.departments import claim_unique_head
         claim_unique_head(db, target, user)  # 董事长 / CEO / 运营总监 fill their empty slot in the org chart
     changed_fields = sorted(update_data) + (["password"] if raw_password else []) + \
-        (["employee_id"] if employee_id is not employee_id_marker else [])
+        (["employee_id"] if employee_id is not employee_id_marker else []) + [f"花名册→{f}" for f in synced]
     _audit_account(db, user, "user_updated", target, "fields=" + ",".join(changed_fields)
                    + (f"; role={target.role}" if "role" in update_data else ""))
     db.commit()

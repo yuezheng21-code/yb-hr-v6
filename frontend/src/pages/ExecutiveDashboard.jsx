@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -47,7 +48,7 @@ export default function ExecutiveDashboard({ token, user }) {
     setLoading(false);
   }, [token, user?.role]);
 
-  useEffect(() => { load(); const timer = window.setInterval(load, 60000); return () => window.clearInterval(timer); }, [load]);
+  usePolling(load, 60000);
 
   const submit = async event => {
     event.preventDefault();

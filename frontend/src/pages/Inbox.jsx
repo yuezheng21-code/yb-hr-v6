@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -40,7 +41,7 @@ export default function Inbox({ token }) {
   const [data, setData] = useState(null);
   const [at, setAt] = useState(null);
   const load = useCallback(() => api(A, { token }).then(d => { setData(d); setAt(new Date()); }).catch(e => toast(e.message, 'err')), [token]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
+  usePolling(load, 60000);
   if (!data) return <Loading />;
   const byKey = Object.fromEntries(data.groups.map(g => [g.key, g]));
   const steps = STEPS.map(([label, keys, href, help]) => {
