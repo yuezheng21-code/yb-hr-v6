@@ -787,6 +787,15 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         repeat = _repeat_of(db, employee, clock_type, now, auto)
         if repeat is not None:
             return _repeat_answer(repeat)
+    if clock_type == "in":
+        # 岗前准备 (services/prestart): an own site worker's first shift waits until the onboarding papers, trainings
+        # and PPE are done in the system; HR and the site leads are told
+        from backend.services import prestart
+        missing = prestart.first_shift_blockers(db, employee, now.date())
+        if missing:
+            prestart.notify_refused(db, employee, warehouse.code if warehouse is not None else None, missing, now)
+            raise HTTPException(409, {"code": prestart.PRESTART_CODE, "message": prestart.PRESTART_MESSAGE,
+                                      "blockers": missing})
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())

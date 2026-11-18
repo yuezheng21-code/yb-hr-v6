@@ -16,6 +16,8 @@ from backend.routers import clock as C
 
 
 def create_app():
+    from unittest import mock
+    mock.patch("backend.services.prestart.gate_enabled", return_value=False).start()   # the fixture's people already work
     fixture = CaseTests()
     fixture.setUp()
     fixture.db.add(PayrollPeriod(period=fixture.day.strftime('%Y-%m'), status='closed'))

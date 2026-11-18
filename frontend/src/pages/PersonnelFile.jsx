@@ -12,6 +12,7 @@ import MailHistory from '../components/MailHistory.jsx';
 import { AusbildungFields } from '../components/AusbildungFields.jsx';
 import FirstAttendanceCases, { canReadCases } from '../components/FirstAttendanceCases.jsx';
 import { useLang } from '../context/LangContext.jsx';
+import PositionSelect from '../components/PositionSelect.jsx';
 
 const P = '/api/v1/personnel';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -492,7 +493,7 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
   // employer of a new contract: the employee's current employer if it is still active, else the only active company
   const defaultEmployer = activeEntities.some(en => en.id === emp.entity_id) ? emp.entity_id : (activeEntities.length === 1 ? activeEntities[0].id : '');
   const defaults = {
-    contract: { employer_entity_id: defaultEmployer, contract_type: 'befristet', position: emp.position || 'Lagerhelfer', warehouse_code: emp.primary_warehouse || '', start_date: today(), end_date: plusDays(today(), 364), weekly_hours: 40, workdays_per_week: 5, hourly_rate: emp.hourly_rate || '', vacation_days: 20, notice_period: '4 Wochen zum 15. oder Monatsende', status: 'active' },
+    contract: { employer_entity_id: defaultEmployer, contract_type: 'befristet', position: emp.position || '', warehouse_code: emp.primary_warehouse || '', start_date: today(), end_date: plusDays(today(), 364), weekly_hours: 40, workdays_per_week: 5, hourly_rate: emp.hourly_rate || '', vacation_days: 20, notice_period: '4 Wochen zum 15. oder Monatsende', status: 'active' },
     amend: { effective_date: today(), change_summary: '', hourly_rate: '', weekly_hours: '', workdays_per_week: contract?.workdays_per_week || 5, vacation_days: contract?.vacation_days || 20, warehouse_code: '', position: '', end_date: '' },
     salary: { new_rate: emp.hourly_rate ? (emp.hourly_rate + 0.5).toFixed(2) : '', effective_date: today(), reason: '' },
     performance: { period_from: plusDays(today(), -90), period_to: today(), rating: 3, summary: '', strengths: '', improvements: '', goals: '', include_ops: true },
@@ -582,7 +583,7 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
               之前的天数进 {entityName(entities, emp.entity_id)} 的工资条和 LODAS，之后的进新公司的。旧公司要办离职申报、结清年假和 Zeitkonto，新公司办入职申报。
               集团内一人一天只有一个雇主：日期和现在的合同重叠时，保存时要确认「这是换公司」，确认后生成换公司清单；只是去另一家公司干活的，走 Rental 579 集团内派遣。</div>}
             {two(S('contract_type', '合同类型', CONTRACT), S('status', '状态', { active: '生效（替换当前合同）', draft: '草稿' }))}
-            {two(F('position', '岗位'), F('warehouse_code', '工作地点（仓库）'))}
+            {two(<div className="mz-field"><label>岗位（职位表）</label><PositionSelect token={token} value={f.position} onChange={v => set('position', v)} /></div>, F('warehouse_code', '工作地点（仓库）'))}
             {two(F('start_date', '开始日期', 'date'), F('end_date', '结束日期（定期合同必填）', 'date'))}
             {f.contract_type === 'ausbildung' && <AusbildungFields f={f} setF={setF} token={token} emp={emp} />}
             {f.contract_type === 'ausbildung' ? F('weekly_hours', '每周培训时间（小时，含职业学校）', 'number') : two(F('hourly_rate', '时薪 €', 'number'), F('weekly_hours', '每周工时', 'number'))}
@@ -598,7 +599,7 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
             <div className="mz-section">只填写需要变更的项</div>
             {two(F('hourly_rate', `时薪 €（现 ${action.contract.hourly_rate}）`, 'number'), F('weekly_hours', `每周工时（现 ${action.contract.weekly_hours}）`, 'number'))}
             {two(F('workdays_per_week', `每周工作天数（现 ${action.contract.workdays_per_week || 5}）`, 'number'), F('vacation_days', `年假天数（现 ${action.contract.vacation_days}）`, 'number'))}
-            {two(F('position', `岗位（现 ${action.contract.position || '—'}）`), F('warehouse_code', `地点（现 ${action.contract.warehouse_code || '—'}）`))}
+            {two(<div className="mz-field"><label>{`岗位（现 ${action.contract.position || '—'}）`}</label><PositionSelect token={token} value={f.position} emptyLabel="不改" onChange={v => set('position', v)} /></div>, F('warehouse_code', `地点（现 ${action.contract.warehouse_code || '—'}）`))}
             {F('end_date', `结束日期（现 ${action.contract.end_date || '无'}）`, 'date')}
           </>}
           {kind === 'salary' && <>

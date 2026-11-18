@@ -70,6 +70,22 @@ def _employee_scope(db, employee_id: int, user: User, permission: str):
     return require_employee_access(db, employee_id, user, permission)
 
 
+# 岗前准备 (services/prestart, owner 2026-11-18): 人事专员 or 驻仓经理 make sure the onboarding papers, trainings and PPE
+# are done before a worker's first shift. A site manager does it for the people of their sites — trainings, PPE and the
+# site tasks; the employment terms, work permit and payroll tasks stay with HR.
+PRESTART_SITE_ROLES = frozenset({"warehouse_manager", "wh"})
+SITE_TASKS = frozenset({"workplace_safety", "site_sop", "clocking_training", "ppe_setup"})
+
+
+def _prestart_scope(db, employee_id: int, user: User, permission: str):
+    if user.role in PRESTART_SITE_ROLES:
+        employee = db.scalar(scoped_employees(select(Employee).where(Employee.id == employee_id), user))
+        if employee is None:
+            raise HTTPException(404, "Employee not found")
+        return employee
+    return _employee_scope(db, employee_id, user, permission)
+
+
 def _require_candidate_scope(db, user: User, candidate: TalentPool) -> None:
     visible = effective_warehouse_codes(db, user)
     if visible is None:
@@ -642,9 +658,38 @@ def access_logs(limit: int = Query(100, ge=1, le=500), user: User = Depends(get_
     } for row in rows]
 
 
+@router.get("/prestart")
+def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = Depends(get_current_user), db=Depends(get_db)):
+    """岗前准备: own site workers of the account's scope who have not clocked in yet (include_started=1: everybody) with
+    what still stops their first shift (services/prestart). 人事 and 驻仓经理 work it off before the first day."""
+    from backend.services import prestart
+    from backend.services.access import business_date as today_
+    if user.role not in PRESTART_SITE_ROLES:
+        require_permission(user, "hr.onboarding.read")
+    rows = db.scalars(scoped_employees(select(Employee).where(Employee.status == "active",
+                                                              Employee.source_type == "own"), user)
+                      .order_by(Employee.join_date.desc(), Employee.id.desc()).limit(400)).all()
+    day = today_()
+    items = []
+    for person in rows:
+        if not prestart.applies(db, person):
+            continue
+        has_started = prestart.started(db, person.id)
+        if has_started and not include_started:
+            continue
+        missing = prestart.open_items(db, person, max(day, person.join_date or day))
+        items.append({"employee_id": person.id, "emp_no": person.emp_no, "name": person.name,
+                      "warehouse": person.primary_warehouse, "position": person.position,
+                      "join_date": person.join_date.isoformat() if person.join_date else None,
+                      "started": has_started, "ready": not missing, "blockers": missing})
+    items.sort(key=lambda r: (r["ready"], r["started"], r["join_date"] or "9999"))
+    return {"items": items, "gate_enabled": prestart.gate_enabled(),
+            "open": sum(1 for r in items if not r["ready"] and not r["started"])}
+
+
 @router.get("/employees/{employee_id}/onboarding")
 def get_onboarding(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
-    _employee_scope(db, employee_id, user, "hr.onboarding.read")
+    _prestart_scope(db, employee_id, user, "hr.onboarding.read")
     tasks = db.scalars(select(EmployeeOnboardingTask)
                        .where(EmployeeOnboardingTask.employee_id == employee_id)
                        .order_by(EmployeeOnboardingTask.due_date, EmployeeOnboardingTask.id)).all()
@@ -659,7 +704,7 @@ def get_onboarding(employee_id: int, user: User = Depends(get_current_user), db=
 
 @router.post("/employees/{employee_id}/onboarding/initialize", status_code=201)
 def initialize_onboarding(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
-    employee = _employee_scope(db, employee_id, user, "hr.onboarding.write")
+    employee = _prestart_scope(db, employee_id, user, "hr.onboarding.write")
     tasks = ensure_onboarding_tasks(db, employee, _actor(user))
     db.commit()
     return {"employee_id": employee.id, "tasks_created_or_available": len(tasks)}
@@ -667,7 +712,7 @@ def initialize_onboarding(employee_id: int, user: User = Depends(get_current_use
 
 @router.get("/employees/{employee_id}/readiness")
 def get_employee_readiness(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
-    employee = _employee_scope(db, employee_id, user, "hr.onboarding.read")
+    employee = _prestart_scope(db, employee_id, user, "hr.onboarding.read")
     return employee_assignment_readiness(db, employee.id, business_date())
 
 
@@ -688,7 +733,7 @@ class PPEIssueStatusIn(BaseModel):
 
 @router.get("/employees/{employee_id}/ppe-issues")
 def get_ppe_issues(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
-    _employee_scope(db, employee_id, user, "hr.onboarding.read")
+    _prestart_scope(db, employee_id, user, "hr.onboarding.read")
     rows = db.scalars(select(EmployeePPEIssue).where(
         EmployeePPEIssue.employee_id == employee_id
     ).order_by(EmployeePPEIssue.issued_on.desc(), EmployeePPEIssue.id.desc())).all()
@@ -703,7 +748,7 @@ def get_ppe_issues(employee_id: int, user: User = Depends(get_current_user), db=
 
 @router.post("/employees/{employee_id}/ppe-issues", status_code=201)
 def issue_ppe(employee_id: int, body: PPEIssueIn, user: User = Depends(get_current_user), db=Depends(get_db)):
-    _employee_scope(db, employee_id, user, "hr.onboarding.write")
+    _prestart_scope(db, employee_id, user, "hr.onboarding.write")
     row = EmployeePPEIssue(employee_id=employee_id, **body.model_dump(), status="issued", issued_by=_actor(user))
     db.add(row)
     db.commit()
@@ -719,7 +764,7 @@ def update_ppe_issue(issue_id: int, body: PPEIssueStatusIn,
     row = db.get(EmployeePPEIssue, issue_id)
     if row is None:
         raise HTTPException(404, "安全用品记录不存在")
-    _employee_scope(db, row.employee_id, user, "hr.onboarding.write")
+    _prestart_scope(db, row.employee_id, user, "hr.onboarding.write")
     row.status = body.status
     if body.status != "issued":
         row.acknowledged_at = None
@@ -735,7 +780,7 @@ def acknowledge_ppe(issue_id: int, user: User = Depends(get_current_user), db=De
         raise HTTPException(404, "安全用品记录不存在")
     employee = db.get(Employee, row.employee_id)
     if user.role in {"admin", "hr", "mgr"}:
-        _employee_scope(db, row.employee_id, user, "hr.onboarding.write")
+        _prestart_scope(db, row.employee_id, user, "hr.onboarding.write")
     elif not employee or employee.user_id != user.id:
         raise HTTPException(403, "仅员工本人或 HR 可以确认签收")
     if row.status != "issued":
@@ -760,7 +805,9 @@ def update_onboarding_task(task_id: int, body: OnboardingTaskUpdate,
     task = db.get(EmployeeOnboardingTask, task_id)
     if task is None:
         raise HTTPException(404, "入职任务不存在")
-    _employee_scope(db, task.employee_id, user, "hr.onboarding.write")
+    _prestart_scope(db, task.employee_id, user, "hr.onboarding.write")
+    if user.role in PRESTART_SITE_ROLES and task.task_code not in SITE_TASKS:
+        raise HTTPException(403, "这项入职任务由人事办理（雇佣条款、工作许可、工资资料）；驻仓经理办培训、安全用品和现场任务")
     if body.document_id is not None:
         doc = db.get(EmployeeDocument, body.document_id)
         if doc is None or doc.employee_id != task.employee_id or doc.is_deleted:
@@ -791,7 +838,7 @@ class TrainingIn(BaseModel):
 
 @router.get("/employees/{employee_id}/training")
 def get_training(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
-    _employee_scope(db, employee_id, user, "hr.training.read")
+    _prestart_scope(db, employee_id, user, "hr.training.read")
     rows = db.scalars(select(EmployeeTrainingRecord)
                       .where(EmployeeTrainingRecord.employee_id == employee_id)
                       .order_by(EmployeeTrainingRecord.completed_on.desc(), EmployeeTrainingRecord.id.desc())).all()
@@ -805,7 +852,7 @@ def get_training(employee_id: int, user: User = Depends(get_current_user), db=De
 @router.post("/employees/{employee_id}/training", status_code=201)
 def create_training(employee_id: int, body: TrainingIn,
                     user: User = Depends(get_current_user), db=Depends(get_db)):
-    employee = _employee_scope(db, employee_id, user, "hr.training.write")
+    employee = _prestart_scope(db, employee_id, user, "hr.training.write")
     if body.document_id:
         doc = db.get(EmployeeDocument, body.document_id)
         if doc is None or doc.employee_id != employee_id or doc.is_deleted:

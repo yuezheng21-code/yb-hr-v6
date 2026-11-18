@@ -56,7 +56,8 @@ def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
             "role_tiers": org.ROLE_TIER, "site_types": org.SITE_TYPES, "places": org.PLACE_LABELS,
             "exempt_roles": sorted(org.EXEMPT_ROLES), "my_tier": org.tier_of_role(user.role),
             "position_roles": [[list(words), role] for words, role in org.POSITION_ROLES],
-            "positions": [{"id": p.id, "name": p.name, "role": p.role or "", "tier": p.tier} for p in positions.ordered(db)],
+            "positions": [{"id": p.id, "name": p.name, "name_de": p.name_de or "", "role": p.role or "", "tier": p.tier}
+                          for p in positions.ordered(db)],
             "head_roles": list(dept.HEAD_ROLES)}
 
 
@@ -243,7 +244,8 @@ def list_positions(user: User = Depends(get_current_user), db: Session = Depends
     if user.role in EXTERNAL_ROLES:
         raise HTTPException(403, "Forbidden")
     can_edit = user.role in positions.EDITOR_ROLES
-    return {"positions": [{"id": p.id, "name": p.name, "role": p.role or "", "tier": p.tier, "sort_order": p.sort_order,
+    return {"positions": [{"id": p.id, "name": p.name, "name_de": p.name_de or "", "role": p.role or "", "tier": p.tier,
+                           "sort_order": p.sort_order,
                            "members": positions.members(db, p.name)} for p in positions.ordered(db)],
             "can_edit": can_edit, "can_set_roles": user.role in positions.ROLE_SETTERS,
             "roles": list(positions.POSITION_ROLES), "unlisted": positions.unlisted(db) if can_edit else []}
@@ -267,10 +269,10 @@ def update_position(position_id: int, body: dict = Body(...), user: User = Depen
     row = db.scalar(select(Position).where(Position.id == position_id).with_for_update())
     if row is None:
         raise HTTPException(404, "职位不存在")
-    before = {"name": row.name, "role": row.role, "tier": row.tier, "sort_order": row.sort_order}
+    before = {"name": row.name, "name_de": row.name_de, "role": row.role, "tier": row.tier, "sort_order": row.sort_order}
     positions.apply(db, row, body, user)
     moved = positions.rename_records(db, before["name"], row.name)
-    after = {"name": row.name, "role": row.role, "tier": row.tier, "sort_order": row.sort_order}
+    after = {"name": row.name, "name_de": row.name_de, "role": row.role, "tier": row.tier, "sort_order": row.sort_order}
     changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
     if changes:
         positions.audit(db, user, "position.update", row.id, {"changes": changes, "employees_renamed": moved})
