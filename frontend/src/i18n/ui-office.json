@@ -19573,5 +19573,62 @@
   },
   "未归属客户": {
     "de": "Keinem Kunden zugeordnet"
+  },
+  "休息不足，{0} 后才能派工": {
+    "de": "Ruhezeit zu kurz, Einsatz erst ab {0}"
+  },
+  "已到上限，必须下班": {
+    "de": "Höchstgrenze erreicht, muss ausstempeln"
+  },
+  "最晚 {0} 下班": {
+    "de": "spätestens {0} Feierabend"
+  },
+  "为什么没有按时换下来？以后怎么避免？（至少 10 个字）": {
+    "de": "Warum wurde nicht rechtzeitig abgelöst? Wie wird das künftig vermieden? (mindestens 10 Zeichen)"
+  },
+  "到点必须下班：工作满每日上限、或离上一班不足 11 小时的人不能再派工（只在紧急时临时关闭；提醒和记录照常）": {
+    "de": "Pünktlicher Feierabend: Wer die tägliche Höchstarbeitszeit erreicht hat oder weniger als 11 Stunden Ruhezeit hatte, wird nicht mehr eingeteilt (nur im Notfall vorübergehend abschalten; Hinweise und Aufzeichnung bleiben)"
+  },
+  "安排接班": {
+    "de": "Ablösung organisieren"
+  },
+  "超时未下班": {
+    "de": "Über die Höchstgrenze, nicht ausgestempelt"
+  },
+  "休息不足 11 小时": {
+    "de": "Ruhezeit unter 11 Stunden"
+  },
+  "{0} 上班，已工作 {1} 小时：现在必须下班，活交给接班的人": {
+    "de": "Beginn {0}, {1} Stunden gearbeitet: muss jetzt ausstempeln, Arbeit an die Ablösung übergeben"
+  },
+  "{0} {1} 上班，已工作 {2} 小时，过了 {3} 小时上限还没有下班。驻仓经理写明为什么没有按时换下来": {
+    "de": "{0}, Beginn {1}: {2} Stunden gearbeitet, über die Höchstgrenze von {3} Stunden hinaus nicht ausgestempelt. Die Lagerleitung hält schriftlich fest, warum nicht rechtzeitig abgelöst wurde"
+  },
+  "{0} 上班，已工作 {1} 小时，最晚 {2} 下班": {
+    "de": "Beginn {0}, {1} Stunden gearbeitet, spätestens {2} Feierabend"
+  },
+  "{0} 上班，已工作 {1} 小时，最晚 {2} 必须下班：现在安排接班的人": {
+    "de": "Beginn {0}, {1} Stunden gearbeitet, muss spätestens {2} ausstempeln: jetzt die Ablösung einteilen"
+  },
+  "{0} 上班，离上一班下班只有 {1} 小时（§ {2} ArbZG）：{3} 以前不能派工，请让他下班休息": {
+    "de": "Beginn {0}, nur {1} Stunden seit dem letzten Feierabend (§ {2} ArbZG): vor {3} kein Einsatz, bitte nach Hause schicken"
+  },
+  "已到每日 {0} 小时上限": {
+    "de": "Tägliche Höchstgrenze von {0} Stunden erreicht"
+  },
+  "工时接近每日 {0} 小时上限": {
+    "de": "Arbeitszeit nahe der täglichen Höchstgrenze von {0} Stunden"
+  },
+  "休息不足 {0} 小时就上班": {
+    "de": "Arbeitsbeginn nach weniger als {0} Stunden Ruhezeit"
+  },
+  "这个案件要由驻仓经理（或区域经理、运营总监）写明原因后关闭": {
+    "de": "Diesen Fall schließt die Lagerleitung (oder Regionalleitung, Betriebsleitung) mit schriftlicher Begründung"
+  },
+  "请写明为什么没有按时换下来、以后怎么避免（至少 {0} 个字）": {
+    "de": "Bitte begründen, warum nicht rechtzeitig abgelöst wurde und wie das künftig vermieden wird (mindestens {0} Zeichen)"
+  },
+  "到点必须下班：工作满 {0} 小时通知组长安排接班，{1} 小时提醒工人本人，{2} 小时报警；过了上限 {3} 分钟还没下班，记成驻仓经理名下的案件，写明原因才能关闭。": {
+    "de": "Pünktlicher Feierabend: Nach {0} Stunden wird die Teamleitung informiert, die Ablösung zu organisieren, nach {1} Stunden die Person selbst, nach {2} Stunden gibt es einen Alarm; wer {3} Minuten nach der Höchstgrenze noch nicht ausgestempelt hat, wird zum Fall der Lagerleitung, der nur mit schriftlicher Begründung geschlossen wird."
   }
 }

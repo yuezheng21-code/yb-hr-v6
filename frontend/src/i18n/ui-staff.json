@@ -2813,5 +2813,20 @@
     "de": "Überstunden-Analyse",
     "en": "Overtime analysis",
     "ar": "تحليل ساعات العمل الزائدة"
+  },
+  "离上一班下班不到 11 小时：{time} 以后才能开工，请找驻仓经理。": {
+    "de": "Weniger als 11 Stunden seit dem letzten Feierabend: Arbeit erst ab {time} möglich, bitte an die Lagerleitung wenden.",
+    "en": "Less than 11 hours since your last clock-out: you can start work from {time}. Please see the site manager.",
+    "ar": "أقل من 11 ساعة منذ آخر تسجيل خروج: يمكنك بدء العمل من الساعة {time}. يرجى مراجعة مدير الموقع."
+  },
+  "今天已经工作满 {limit} 小时：请交接后现在打下班卡。": {
+    "de": "Heute sind {limit} Stunden erreicht: bitte übergeben und jetzt ausstempeln.",
+    "en": "You have reached {limit} hours today: please hand over and clock out now.",
+    "ar": "لقد بلغت {limit} ساعات اليوم: يرجى تسليم العمل وتسجيل الخروج الآن."
+  },
+  "今天已经工作 {hours} 小时，最晚 {time} 必须下班。": {
+    "de": "Heute schon {hours} Stunden gearbeitet, spätestens um {time} ausstempeln.",
+    "en": "{hours} hours worked today. You must clock out by {time}.",
+    "ar": "عملت اليوم {hours} ساعة. يجب تسجيل الخروج قبل الساعة {time}."
   }
 }

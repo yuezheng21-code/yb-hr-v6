@@ -108,6 +108,16 @@ export function JobsContent({ d, wms = [], opening, badge, pauseFor, openPda, se
         </div>
         <CameraScanButton big label={d.on_site ? ui("扫码下班") : ui("扫码上班")} title={d.on_site ? ui("扫码下班") : ui("扫码上班")} onScan={v => setQr(qrTokenFrom(v))} />
       </div>
+      {/* 到点必须下班 (services/shift_limits): hours worked today and by when to clock out */}
+      {d.on_site && d.shift && (d.shift.rest_short || d.shift.level) && (
+        <div className={`mj-limit${d.shift.level === 'relief' && !d.shift.rest_short ? '' : ' bad'}`} role="status">
+          {d.shift.rest_short
+            ? ui("离上一班下班不到 11 小时：{time} 以后才能开工，请找驻仓经理。", { time: clockText(d.shift.rest_ok_at, lang) })
+            : d.shift.level === 'limit'
+              ? ui("今天已经工作满 {limit} 小时：请交接后现在打下班卡。", { limit: formatNumber(d.shift.limit_hours, lang) })
+              : ui("今天已经工作 {hours} 小时，最晚 {time} 必须下班。", { hours: formatNumber(d.shift.worked_hours, lang, { maximumFractionDigits: 1 }), time: clockText(d.shift.must_leave_at, lang) })}
+        </div>
+      )}
       <div className="mj-alt">{ui("门口没有二维码？")}<button type="button" className="mj-link" onClick={() => navigate('/clock')}>{ui("用定位打卡")}</button>
         <span> · </span><button type="button" className="mj-link" onClick={showBadge}><IdCard size={13} />{ui("我的工牌")}</button></div>
       {badge && <div className="mj-badge" onClick={() => setBadge(null)}>

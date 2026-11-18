@@ -558,6 +558,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .myjobs { display: flex; flex-direction: column; gap: 10px; }
 .mj-site { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1px dashed var(--line2); border-radius: 8px; }
 .mj-site.on { border: 1.5px solid var(--tx); }
+.mj-limit { margin-top: 8px; padding: 10px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--tx); border: 1px solid var(--warn); }
+.mj-limit.bad { background: color-mix(in srgb, var(--bad) 12%, transparent); border-color: var(--bad); }
 .mj-site div { display: flex; flex-direction: column; } .mj-site span { font-size: 12px; color: var(--tx3); }
 .mj-active { border: 2px solid var(--tx); border-radius: 10px; padding: 14px; background: var(--card, #fff); }
 .mj-k { font-size: 11px; letter-spacing: .12em; color: var(--brass); font-weight: 700; }
@@ -651,6 +653,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .sd-person.roll { display: inline-flex; align-items: center; gap: 6px; }
 .sd-person .sd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
 .sd-person.here .sd-dot { background: var(--ok); }
+.sd-person .sd-limit { font-style: normal; font-size: 11px; margin-inline-start: 6px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.sd-person .sd-limit.bad { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.sd-person:disabled { opacity: .6; cursor: not-allowed; }
 
 /* 客户仓 WMS: one card per deployment, three entrances */
 .wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }

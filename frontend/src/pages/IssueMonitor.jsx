@@ -14,11 +14,11 @@ const OWNER_ROLES = ['admin', 'mgr', 'wh', 'operations_director', 'regional_mana
 const BONES = [
   ['time', '时效', ['job_overdue', 'job_risk', 'job_stalled']],
   ['people', '人员', ['job_unstaffed']],
-  ['hours', '工时合规', ['long_shift_limit', 'long_shift', 'no_break', 'missing_clock_out']],
+  ['hours', '工时合规', ['overtime_case', 'long_shift_limit', 'short_rest', 'long_shift', 'relief_due', 'no_break', 'missing_clock_out']],
   ['data', '数据', ['ops_unmatched', 'feed_silent']],
 ];
 const SHORT = { job_overdue: '超时', job_risk: '有超时风险', job_stalled: '停滞', job_unstaffed: '无人开工',
-  long_shift_limit: '到 10 小时上限', long_shift: '接近上限', no_break: '6 小时未休', missing_clock_out: '漏打下班卡', ops_unmatched: '记录未匹配', feed_silent: '数据中断' };
+  overtime_case: '超时未下班', long_shift_limit: '到 10 小时上限', short_rest: '休息不足 11 小时', long_shift: '接近上限', relief_due: '安排接班', no_break: '6 小时未休', missing_clock_out: '漏打下班卡', ops_unmatched: '记录未匹配', feed_silent: '数据中断' };
 
 const ago = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`; };
 
@@ -45,7 +45,12 @@ export default function IssueMonitor({ token }) {
     if (action === 'assign') {
       if (!body.owners?.length) return toast('请先选一个人', 'err');
     }
-    if (action === 'resolve') { const note = window.prompt('怎么处理的？'); if (!note) return; body.note = note; }
+    if (action === 'resolve') {
+      // 超时未下班 is a case in the site manager's name: closed with the reason in writing (at least 10 characters)
+      const note = window.prompt(row.category === 'overtime_case' ? '为什么没有按时换下来？以后怎么避免？（至少 10 个字）' : '怎么处理的？');
+      if (!note) return;
+      body.note = note;
+    }
     try { await api(`/api/v1/work-jobs/issues/${row.id}`, { method: 'POST', token, body }); setAssign(null); load(); } catch (e) { toast(e.message, 'err'); }
   };
   // a site problem that is really a system fault (data break, unmatched records) goes to IT as a ticket, with the context filled in
@@ -73,7 +78,7 @@ export default function IssueMonitor({ token }) {
   return (
     <div className={`mz im${screen ? ' im-screen' : ''}`} ref={box}>
       <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-        <div><h2 style={{ margin: 0 }}>问题监控</h2><div className="tm" style={{ marginTop: 6 }}>每 15 秒检查：超时、停滞、无人开工、工时上限、漏打卡、数据中断，原因消失会自动关闭。分三级：「实时」只限阻断性问题（如到每日 10 小时上限），15 分钟没人认领通知驻仓经理、45 分钟升级到区域经理；其余进「收班清单」，两天还没处理才通知驻仓经理；「周报」只看趋势，不含姓名。系统不监控个人是否在作业。</div></div>
+        <div><h2 style={{ margin: 0 }}>问题监控</h2><div className="tm" style={{ marginTop: 6 }}>每 15 秒检查：超时、停滞、无人开工、工时上限、漏打卡、数据中断，原因消失会自动关闭。分三级：「实时」只限阻断性问题（如到每日 10 小时上限），15 分钟没人认领通知驻仓经理、45 分钟升级到区域经理；其余进「收班清单」，两天还没处理才通知驻仓经理；「周报」只看趋势，不含姓名。系统不监控个人是否在作业。</div><div className="tm" style={{ marginTop: 4 }}>到点必须下班：工作满 9 小时通知组长安排接班，9.5 小时提醒工人本人，10 小时报警；过了上限 15 分钟还没下班，记成驻仓经理名下的案件，写明原因才能关闭。</div></div>
         <div className="ab" style={{ gap: 8 }}>
           <button className={`mz-btn mz-btn-s${tab === 'open' ? ' mz-btn-p' : ''}`} onClick={() => setTab('open')}>进行中</button>
           <button className={`mz-btn mz-btn-s${tab === 'closed' ? ' mz-btn-p' : ''}`} onClick={() => setTab('closed')}>今天已关闭</button>
