@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { IdCard, Printer, QrCode, UserPlus, X } from 'lucide-react';
 import { api, apiClient } from '../services/api.js';
@@ -43,7 +44,7 @@ export default function SiteDispatch({ token }) {
     if (!wh) return;
     api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}${showDone ? '&status=done&days=14' : ''}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
   }, [wh, token, showDone]);
-  useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+  usePolling(load, 20000);
   useEffect(() => {
     if (wh) api(`/api/v1/work-jobs/packages?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPackages).catch(() => setPackages([]));
   }, [wh, token]);

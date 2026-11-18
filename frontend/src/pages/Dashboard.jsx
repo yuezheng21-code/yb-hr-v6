@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { formatMoney, formatNumber } from '../i18n/locale.js';
@@ -18,13 +19,13 @@ export default function Dashboard({ token, user }) {
   const [dispatchSummary, setDispatchSummary] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const refresh = useCallback(() => {
     const role = user?.role;
     const canFinance = ['admin', 'fin', 'ceo', 'chair'].includes(role);
     const canReferral = ['admin', 'hr', 'fin'].includes(role);
     const canCommission = ['admin', 'fin'].includes(role);
     const canDispatch = ['admin', 'hr', 'fin'].includes(role);
-    const refresh = () => Promise.all([
+    const load = () => Promise.all([
       api('/api/v1/dashboard/stats', { token }).catch(() => null),
       api('/api/v1/dashboard/charts', { token }).catch(() => null),
       canFinance ? api('/api/v1/dashboard/margin-analysis?months=' + MARGIN_ANALYSIS_MONTHS, { token }).catch(() => null) : Promise.resolve(null),
@@ -35,10 +36,9 @@ export default function Dashboard({ token, user }) {
       setStats(s); setCharts(c); setMargin(m); setReferralSummary(r);
       setCommissionSummary(com); setDispatchSummary(dis);
     }).finally(() => setLoading(false));
-    refresh();
-    const timer = window.setInterval(refresh, 60000);
-    return () => window.clearInterval(timer);
+    return load();
   }, [token, user?.role]);
+  usePolling(refresh, 60000);
 
   if (loading) return <Loading />;
   return <DashboardView {...{ stats, charts, margin, referralSummary, commissionSummary, dispatchSummary, user }} />;

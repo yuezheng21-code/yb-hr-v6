@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePolling } from '../context/PageTabContext.jsx';
 import { useNavigate } from 'react-router-dom';
 import { Boxes, ChevronDown, ChevronRight, ListChecks, MonitorSmartphone, PanelRightOpen, RefreshCw, Settings2, Warehouse } from 'lucide-react';
 import { api } from '../services/api.js';
@@ -91,7 +92,7 @@ export default function WarehouseOps({ token, user }) {
     return api(`/api/v1/warehouses/tree${inactive ? '?include_inactive=true' : ''}`, { token })
       .then(setTree).catch(e => setErr(e.message));
   }, [token, inactive, allowed]);
-  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
+  usePolling(load, 60000);
   useEffect(() => {
     if (POLICY_READERS.includes(user?.role)) api('/api/v1/wms/roster-name-policy', { token }).then(setPolicy).catch(() => setPolicy(null));
     if (POLICY_READERS.includes(user?.role)) api('/api/v1/wms/roster-sync', { token }).then(setRosterSync).catch(() => setRosterSync(null));

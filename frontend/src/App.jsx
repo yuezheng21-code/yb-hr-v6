@@ -1,8 +1,13 @@
-import { useState, useEffect } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext.jsx';
 import { useLang } from './context/LangContext.jsx';
 import { AppShell } from './components/layout/index.js';
+import TabBar from './components/layout/TabBar.jsx';
+import { PageTabContext, PageTabsControl } from './context/PageTabContext.jsx';
+import * as pageTabs from './services/pageTabs.js';
+import { NAV_ITEMS } from './router/index.jsx';
+import { uiText } from './i18n/uiText.js';
 import { pollHealth } from './services/api.js';
 import { logout } from './services/auth.js';
 import { brandCompanyName, brandSystemName } from './brand.js';
@@ -120,6 +125,131 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+/** Every page of the office app, for one location: the page on screen, or a page kept in a background tab
+ *  (services/pageTabs.js). Memoised, so a background tab does not render again while other tabs are used. */
+const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
+  const props = { token, user };
+  return (
+    <Routes location={loc}>
+    <Route path="/worker" element={<Navigate to="/" replace />} />
+    <Route path="/" element={<ProtectedRoute><Dashboard {...props} /></ProtectedRoute>} />
+    <Route path="/executive" element={<ProtectedRoute><ExecutiveDashboard {...props} /></ProtectedRoute>} />
+    <Route path="/relationship-scorecards" element={<ProtectedRoute><RelationshipScorecards {...props} /></ProtectedRoute>} />
+    <Route path="/employees" element={<ProtectedRoute><Attendance {...props} /></ProtectedRoute>} />
+    <Route path="/hr-management" element={<ProtectedRoute><HRManagement {...props} /></ProtectedRoute>} />
+    <Route path="/overtime-rewards" element={<ProtectedRoute><OvertimeRewards {...props} /></ProtectedRoute>} />
+    <Route path="/management-reports" element={<ProtectedRoute><ManagementReports {...props} /></ProtectedRoute>} />
+    <Route path="/employees/:id" element={<ProtectedRoute><PersonnelFile {...props} /></ProtectedRoute>} />
+    <Route path="/personnel-changes" element={<ProtectedRoute><PersonnelChanges {...props} /></ProtectedRoute>} />
+    <Route path="/finance" element={<ProtectedRoute><Finance {...props} /></ProtectedRoute>} />
+    <Route path="/cash-book" element={<ProtectedRoute><CashBook {...props} /></ProtectedRoute>} />
+    <Route path="/wage-policy" element={<ProtectedRoute><WagePolicy {...props} /></ProtectedRoute>} />
+    <Route path="/short-term" element={<ProtectedRoute><ShortTerm {...props} /></ProtectedRoute>} />
+    <Route path="/compliance-hub" element={<ProtectedRoute><ComplianceHub {...props} /></ProtectedRoute>} />
+    <Route path="/research" element={<ProtectedRoute><Research {...props} /></ProtectedRoute>} />
+    <Route path="/ui-translations" element={<ProtectedRoute><UiTranslations {...props} /></ProtectedRoute>} />
+    <Route path="/tickets" element={<ProtectedRoute><Tickets {...props} /></ProtectedRoute>} />
+    <Route path="/inbox" element={<ProtectedRoute><Inbox {...props} /></ProtectedRoute>} />
+    <Route path="/sla-reports" element={<ProtectedRoute><SlaReports {...props} /></ProtectedRoute>} />
+    <Route path="/ausbildung" element={<ProtectedRoute><Ausbildung {...props} /></ProtectedRoute>} />
+    <Route path="/skills" element={<ProtectedRoute><Skills {...props} /></ProtectedRoute>} />
+    <Route path="/mail" element={<ProtectedRoute><Mail {...props} /></ProtectedRoute>} />
+    <Route path="/group" element={<ProtectedRoute><Group {...props} /></ProtectedRoute>} />
+    <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
+    <Route path="/cost-model" element={<ProtectedRoute><CostModel {...props} /></ProtectedRoute>} />
+    <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
+    <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
+    <Route path="/live-board" element={<ProtectedRoute><LiveBoard {...props} /></ProtectedRoute>} />
+    <Route path="/issue-monitor" element={<ProtectedRoute><IssueMonitor {...props} /></ProtectedRoute>} />
+    <Route path="/wms-links" element={<ProtectedRoute><WmsLinks {...props} /></ProtectedRoute>} />
+    <Route path="/warehouse-ops" element={<ProtectedRoute><WarehouseOps {...props} /></ProtectedRoute>} />
+    <Route path="/work-stats" element={<ProtectedRoute><WorkStats {...props} /></ProtectedRoute>} />
+    <Route path="/site-dispatch" element={<ProtectedRoute><SiteDispatch {...props} /></ProtectedRoute>} />
+    <Route path="/record-gaps" element={<ProtectedRoute><RecordGaps {...props} /></ProtectedRoute>} />
+    <Route path="/site-access" element={<ProtectedRoute><SiteAccess {...props} /></ProtectedRoute>} />
+    <Route path="/org-chart" element={<ProtectedRoute><OrgChart {...props} /></ProtectedRoute>} />
+    <Route path="/apps" element={<ProtectedRoute><AppCenter {...props} keyToPath={KEY_TO_PATH} /></ProtectedRoute>} />
+    <Route path="/my-payslips" element={<ProtectedRoute><MyPayslips {...props} /></ProtectedRoute>} />
+    <Route path="/leads" element={<ProtectedRoute><Leads {...props} /></ProtectedRoute>} />
+    <Route path="/customer-projects" element={<ProtectedRoute><CustomerProjects {...props} /></ProtectedRoute>} />
+    <Route path="/templates" element={<ProtectedRoute><Templates {...props} /></ProtectedRoute>} />
+    <Route path="/sop" element={<ProtectedRoute><Sop {...props} /></ProtectedRoute>} />
+    <Route path="/timesheets" element={<ProtectedRoute><Timesheets {...props} /></ProtectedRoute>} />
+    <Route path="/clock-cases" element={<ProtectedRoute><ClockCorrectionCases {...props} /></ProtectedRoute>} />
+    <Route path="/clock-corrections" element={<ProtectedRoute><ClockCorrectionDesk {...props} /></ProtectedRoute>} />
+    <Route path="/verifications" element={<ProtectedRoute><Verifications {...props} /></ProtectedRoute>} />
+    <Route path="/schedules" element={<ProtectedRoute><Schedules {...props} /></ProtectedRoute>} />
+    <Route path="/clock" element={<ProtectedRoute><Clock {...props} /></ProtectedRoute>} />
+    <Route path="/permission-delegation" element={<ProtectedRoute><PermissionDelegation {...props} /></ProtectedRoute>} />
+    <Route path="/role-confirm" element={<ProtectedRoute><RoleConfirm {...props} /></ProtectedRoute>} />
+    <Route path="/prestart" element={<ProtectedRoute><Prestart {...props} /></ProtectedRoute>} />
+    <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
+    <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />
+    <Route path="/quotations" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />
+    <Route path="/cost-calc" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />
+    <Route path="/referrals" element={<ProtectedRoute><Referrals {...props} /></ProtectedRoute>} />
+    <Route path="/commissions" element={<ProtectedRoute><Commissions {...props} /></ProtectedRoute>} />
+    <Route path="/suppliers" element={<ProtectedRoute><Suppliers {...props} /></ProtectedRoute>} />
+    <Route path="/warehouses" element={<ProtectedRoute><WarehouseRates {...props} /></ProtectedRoute>} />
+    <Route path="/logs" element={<ProtectedRoute><AuditLogs {...props} /></ProtectedRoute>} />
+    <Route path="/dispatch" element={<ProtectedRoute><Dispatch {...props} /></ProtectedRoute>} />
+    <Route path="/talent" element={<ProtectedRoute><Talent {...props} /></ProtectedRoute>} />
+    <Route path="/recruit" element={<ProtectedRoute><Recruit {...props} /></ProtectedRoute>} />
+    <Route path="/messages" element={<ProtectedRoute><Messages {...props} /></ProtectedRoute>} />
+    <Route path="/integrations" element={<ProtectedRoute><Integrations {...props} /></ProtectedRoute>} />
+    <Route path="/client-bi" element={<ProtectedRoute><ClientBI {...props} /></ProtectedRoute>} />
+    <Route path="/client-preview" element={<ProtectedRoute><ClientBI {...props} /></ProtectedRoute>} />
+    <Route path="/operations" element={<ProtectedRoute><Operations {...props} /></ProtectedRoute>} />
+    <Route path="/performance" element={<ProtectedRoute><Performance {...props} /></ProtectedRoute>} />
+    <Route path="/admin" element={<ProtectedRoute><AdminDashboard {...props} /></ProtectedRoute>} />
+    <Route path="/admin-workspace" element={<ProtectedRoute><AdminWorkspace {...props} /></ProtectedRoute>} />
+    <Route path="/automation" element={<ProtectedRoute><AutomationCenter {...props} /></ProtectedRoute>} />
+    <Route path="/admin-flows" element={<ProtectedRoute><AdminFlows {...props} /></ProtectedRoute>} />
+    <Route path="/users" element={<ProtectedRoute><Users {...props} /></ProtectedRoute>} />
+    <Route path="/settings" element={<ProtectedRoute><Settings {...props} /></ProtectedRoute>} />
+    <Route path="/login" element={<Navigate to={entrancePath(new URLSearchParams(loc.search).get('entry'), user) || '/'} replace />} />
+    <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+});
+
+/** One open page. A page in a background tab stays mounted (its filters, inputs and scroll survive) but is hidden. */
+function PageTab({ tabKey, active, onTitle, children }) {
+  const setTitle = useCallback(title => onTitle(tabKey, title), [tabKey, onTitle]);
+  const value = useMemo(() => ({ active, setTitle }), [active, setTitle]);
+  return (
+    <PageTabContext.Provider value={value}>
+      <div className="ptab-panel" style={active ? undefined : { display: 'none' }}>{children}</div>
+    </PageTabContext.Provider>
+  );
+}
+
+function useMedia(query) {
+  const read = () => (typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia(query).matches);
+  const [matches, setMatches] = useState(read);
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener?.('change', update);
+    return () => media.removeEventListener?.('change', update);
+  }, [query]);
+  return matches;
+}
+
+// Paths that never become a tab: the sign-in redirect and the full-screen terminals.
+const NO_TAB = new Set(['/login', '/worker', '/warehouse-terminal', '/site-tablet']);
+function tabbable(pathname) {
+  const parts = pathname.split('/').filter(Boolean);
+  const top = '/' + (parts[0] || '');
+  if (!PATH_TO_KEY[top] || NO_TAB.has(top)) return false;
+  return parts.length <= 1 || (parts.length === 2 && pageTabs.DETAIL_PAGES.includes(top));
+}
+const knownTabPath = path => tabbable(path) && pageTabs.tabKeyOf(path) === path;
+function readStored(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function writeStored(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } }
+
 export default function App() {
   const { token, user, setAuth, clearAuth } = useAuth();
   const { t, lang } = useLang();
@@ -135,7 +265,62 @@ export default function App() {
 
   const currentPage = PATH_TO_KEY[location.pathname]
     || PATH_TO_KEY['/' + location.pathname.split('/')[1]] || 'dashboard';
-  const props = { token, user };
+
+  // ── 标签页 (services/pageTabs.js): desktop office screens only; a phone keeps one page at a time. ──
+  const wide = useMedia('(min-width: 769px)');
+  const tabsOn = wide && !!user && !['client', 'worker'].includes(user.role);
+  const userKey = user ? pageTabs.storageKey(user) : null;
+  const [tabs, setTabs] = useState([]);
+  const restoredFor = useRef(null);
+  const activeKey = tabbable(location.pathname) ? pageTabs.tabKeyOf(location.pathname) : null;
+  useEffect(() => {
+    if (!tabsOn || !userKey) return;
+    const saved = restoredFor.current !== userKey ? pageTabs.parseTabs(readStored(userKey), knownTabPath) : null;
+    restoredFor.current = userKey;
+    setTabs(prev => {
+      const base = saved || prev;
+      return activeKey ? pageTabs.upsertTab(base, location, { now: Date.now() }) : base;
+    });
+  }, [location, tabsOn, userKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (tabsOn && userKey && restoredFor.current === userKey && tabs.length) writeStored(userKey, pageTabs.serializeTabs(tabs));
+  }, [tabs, tabsOn, userKey]);
+  // The tab of a page just opened shows at once, before the effect above has stored it.
+  const shownTabs = activeKey && !tabs.some(tab => tab.key === activeKey) ? pageTabs.upsertTab(tabs, location) : tabs;
+  const tabsRef = useRef(shownTabs);
+  tabsRef.current = shownTabs;
+  const activeRef = useRef(activeKey);
+  activeRef.current = activeKey;
+  const mounted = useRef(new Set());
+  if (activeKey) mounted.current.add(activeKey);
+
+  const goTab = useCallback(tab => { if (tab.key !== activeRef.current) navigate(pageTabs.hrefOf(tab)); }, [navigate]);
+  const dropTab = useCallback((key, goTo = null) => {
+    const result = pageTabs.closeTab(tabsRef.current, key, activeRef.current, goTo);
+    mounted.current.delete(key);
+    setTabs(result.tabs);
+    if (result.go) navigate(result.go);
+  }, [navigate]);
+  const keepOnly = useCallback(next => {
+    const keys = new Set(next.map(tab => tab.key));
+    for (const key of [...mounted.current]) if (!keys.has(key)) mounted.current.delete(key);
+    setTabs(next);
+  }, []);
+  const tabTitle = useCallback((key, title) => setTabs(prev => pageTabs.setTitle(prev, key, title)), []);
+  const tabsControl = useMemo(() => ({ enabled: tabsOn, closeActive: goTo => activeRef.current && dropTab(activeRef.current, goTo) }), [tabsOn, dropTab]);
+  const labelOf = useCallback(tab => {
+    const item = NAV_ITEMS.find(n => n.key === PATH_TO_KEY[pageTabs.parentOf(tab.key)]);
+    const page = item?.label ? uiText(item.label) : item?.labelKey ? t(item.labelKey) : tab.key;
+    return pageTabs.isDetailKey(tab.key) ? (tab.title || `${page} · ${uiText('详情')}`) : page;
+  }, [t, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Each tab keeps its own scroll position in the shared content area.
+  const ctRef = useRef(null);
+  const scrolls = useRef({});
+  const onCtScroll = useCallback(e => { if (activeRef.current) scrolls.current[activeRef.current] = e.currentTarget.scrollTop; }, []);
+  useLayoutEffect(() => {
+    if (tabsOn && activeKey && ctRef.current) ctRef.current.scrollTop = scrolls.current[activeKey] || 0;
+  }, [activeKey, tabsOn]);
 
   useEffect(() => {
     return pollHealth(
@@ -219,94 +404,48 @@ export default function App() {
     return <Navigate to="/client-bi" replace />;
   }
 
+  // The page on screen, plus every tab opened before that is still open (mounted once shown, then kept).
+  const panels = (
+    <>
+      {!activeKey && <AppRoutes loc={location} token={token} user={user} />}
+      {shownTabs.filter(tab => tab.key === activeKey || mounted.current.has(tab.key)).map(tab => {
+        const on = tab.key === activeKey;
+        return (
+          <PageTab key={`${tab.key}#${tab.nonce || 0}`} tabKey={tab.key} active={on} onTitle={tabTitle}>
+            <AppRoutes loc={on ? location : (tab.loc || { pathname: tab.path, search: tab.search, hash: '', state: null, key: tab.key })} token={token} user={user} />
+          </PageTab>
+        );
+      })}
+    </>
+  );
+
   return (
+    <PageTabsControl.Provider value={tabsControl}>
     <AppShell
       user={user}
       currentPage={currentPage}
-      onNavigate={(key) => navigate(KEY_TO_PATH[key] || '/')}
+      onNavigate={(key) => {
+        // A page already open in a tab comes back as it was left (its query too).
+        const path = KEY_TO_PATH[key] || '/';
+        const open = tabsOn && tabsRef.current.find(tab => tab.key === path);
+        navigate(open ? pageTabs.hrefOf(open) : path);
+      }}
       onLogout={onLogout}
+      ctRef={ctRef}
+      onCtScroll={tabsOn ? onCtScroll : undefined}
+      tabBar={tabsOn ? (
+        <TabBar
+          tabs={shownTabs} activeKey={activeKey} labelOf={labelOf}
+          onSelect={goTab} onClose={tab => dropTab(tab.key)}
+          onRefresh={() => activeKey && setTabs(prev => pageTabs.refreshTab(prev, activeKey))}
+          onCloseOthers={() => keepOnly(pageTabs.closeOthers(tabsRef.current, activeKey))}
+          onCloseAll={() => { keepOnly(pageTabs.closeAll(tabsRef.current)); if (activeKey !== pageTabs.HOME_PATH) navigate(pageTabs.HOME_PATH); }}
+        />
+      ) : null}
     >
-      <Routes>
-        <Route path="/worker" element={<Navigate to="/" replace />} />
-        <Route path="/" element={<ProtectedRoute><Dashboard {...props} /></ProtectedRoute>} />
-        <Route path="/executive" element={<ProtectedRoute><ExecutiveDashboard {...props} /></ProtectedRoute>} />
-        <Route path="/relationship-scorecards" element={<ProtectedRoute><RelationshipScorecards {...props} /></ProtectedRoute>} />
-        <Route path="/employees" element={<ProtectedRoute><Attendance {...props} /></ProtectedRoute>} />
-        <Route path="/hr-management" element={<ProtectedRoute><HRManagement {...props} /></ProtectedRoute>} />
-        <Route path="/overtime-rewards" element={<ProtectedRoute><OvertimeRewards {...props} /></ProtectedRoute>} />
-        <Route path="/management-reports" element={<ProtectedRoute><ManagementReports {...props} /></ProtectedRoute>} />
-        <Route path="/employees/:id" element={<ProtectedRoute><PersonnelFile {...props} /></ProtectedRoute>} />
-        <Route path="/personnel-changes" element={<ProtectedRoute><PersonnelChanges {...props} /></ProtectedRoute>} />
-        <Route path="/finance" element={<ProtectedRoute><Finance {...props} /></ProtectedRoute>} />
-        <Route path="/cash-book" element={<ProtectedRoute><CashBook {...props} /></ProtectedRoute>} />
-        <Route path="/wage-policy" element={<ProtectedRoute><WagePolicy {...props} /></ProtectedRoute>} />
-        <Route path="/short-term" element={<ProtectedRoute><ShortTerm {...props} /></ProtectedRoute>} />
-        <Route path="/compliance-hub" element={<ProtectedRoute><ComplianceHub {...props} /></ProtectedRoute>} />
-        <Route path="/research" element={<ProtectedRoute><Research {...props} /></ProtectedRoute>} />
-        <Route path="/ui-translations" element={<ProtectedRoute><UiTranslations {...props} /></ProtectedRoute>} />
-        <Route path="/tickets" element={<ProtectedRoute><Tickets {...props} /></ProtectedRoute>} />
-        <Route path="/inbox" element={<ProtectedRoute><Inbox {...props} /></ProtectedRoute>} />
-        <Route path="/sla-reports" element={<ProtectedRoute><SlaReports {...props} /></ProtectedRoute>} />
-        <Route path="/ausbildung" element={<ProtectedRoute><Ausbildung {...props} /></ProtectedRoute>} />
-        <Route path="/skills" element={<ProtectedRoute><Skills {...props} /></ProtectedRoute>} />
-        <Route path="/mail" element={<ProtectedRoute><Mail {...props} /></ProtectedRoute>} />
-        <Route path="/group" element={<ProtectedRoute><Group {...props} /></ProtectedRoute>} />
-        <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
-        <Route path="/cost-model" element={<ProtectedRoute><CostModel {...props} /></ProtectedRoute>} />
-        <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
-        <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
-        <Route path="/live-board" element={<ProtectedRoute><LiveBoard {...props} /></ProtectedRoute>} />
-        <Route path="/issue-monitor" element={<ProtectedRoute><IssueMonitor {...props} /></ProtectedRoute>} />
-        <Route path="/wms-links" element={<ProtectedRoute><WmsLinks {...props} /></ProtectedRoute>} />
-        <Route path="/warehouse-ops" element={<ProtectedRoute><WarehouseOps {...props} /></ProtectedRoute>} />
-        <Route path="/work-stats" element={<ProtectedRoute><WorkStats {...props} /></ProtectedRoute>} />
-        <Route path="/site-dispatch" element={<ProtectedRoute><SiteDispatch {...props} /></ProtectedRoute>} />
-        <Route path="/record-gaps" element={<ProtectedRoute><RecordGaps {...props} /></ProtectedRoute>} />
-        <Route path="/site-access" element={<ProtectedRoute><SiteAccess {...props} /></ProtectedRoute>} />
-        <Route path="/org-chart" element={<ProtectedRoute><OrgChart {...props} /></ProtectedRoute>} />
-        <Route path="/apps" element={<ProtectedRoute><AppCenter {...props} keyToPath={KEY_TO_PATH} /></ProtectedRoute>} />
-        <Route path="/my-payslips" element={<ProtectedRoute><MyPayslips {...props} /></ProtectedRoute>} />
-        <Route path="/leads" element={<ProtectedRoute><Leads {...props} /></ProtectedRoute>} />
-        <Route path="/customer-projects" element={<ProtectedRoute><CustomerProjects {...props} /></ProtectedRoute>} />
-        <Route path="/templates" element={<ProtectedRoute><Templates {...props} /></ProtectedRoute>} />
-        <Route path="/sop" element={<ProtectedRoute><Sop {...props} /></ProtectedRoute>} />
-        <Route path="/timesheets" element={<ProtectedRoute><Timesheets {...props} /></ProtectedRoute>} />
-        <Route path="/clock-cases" element={<ProtectedRoute><ClockCorrectionCases {...props} /></ProtectedRoute>} />
-        <Route path="/clock-corrections" element={<ProtectedRoute><ClockCorrectionDesk {...props} /></ProtectedRoute>} />
-        <Route path="/verifications" element={<ProtectedRoute><Verifications {...props} /></ProtectedRoute>} />
-        <Route path="/schedules" element={<ProtectedRoute><Schedules {...props} /></ProtectedRoute>} />
-        <Route path="/clock" element={<ProtectedRoute><Clock {...props} /></ProtectedRoute>} />
-        <Route path="/permission-delegation" element={<ProtectedRoute><PermissionDelegation {...props} /></ProtectedRoute>} />
-        <Route path="/role-confirm" element={<ProtectedRoute><RoleConfirm {...props} /></ProtectedRoute>} />
-        <Route path="/prestart" element={<ProtectedRoute><Prestart {...props} /></ProtectedRoute>} />
-        <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
-        <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />
-        <Route path="/quotations" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />
-        <Route path="/cost-calc" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />
-        <Route path="/referrals" element={<ProtectedRoute><Referrals {...props} /></ProtectedRoute>} />
-        <Route path="/commissions" element={<ProtectedRoute><Commissions {...props} /></ProtectedRoute>} />
-        <Route path="/suppliers" element={<ProtectedRoute><Suppliers {...props} /></ProtectedRoute>} />
-        <Route path="/warehouses" element={<ProtectedRoute><WarehouseRates {...props} /></ProtectedRoute>} />
-        <Route path="/logs" element={<ProtectedRoute><AuditLogs {...props} /></ProtectedRoute>} />
-        <Route path="/dispatch" element={<ProtectedRoute><Dispatch {...props} /></ProtectedRoute>} />
-        <Route path="/talent" element={<ProtectedRoute><Talent {...props} /></ProtectedRoute>} />
-        <Route path="/recruit" element={<ProtectedRoute><Recruit {...props} /></ProtectedRoute>} />
-        <Route path="/messages" element={<ProtectedRoute><Messages {...props} /></ProtectedRoute>} />
-        <Route path="/integrations" element={<ProtectedRoute><Integrations {...props} /></ProtectedRoute>} />
-        <Route path="/client-bi" element={<ProtectedRoute><ClientBI {...props} /></ProtectedRoute>} />
-        <Route path="/client-preview" element={<ProtectedRoute><ClientBI {...props} /></ProtectedRoute>} />
-        <Route path="/operations" element={<ProtectedRoute><Operations {...props} /></ProtectedRoute>} />
-        <Route path="/performance" element={<ProtectedRoute><Performance {...props} /></ProtectedRoute>} />
-        <Route path="/admin" element={<ProtectedRoute><AdminDashboard {...props} /></ProtectedRoute>} />
-        <Route path="/admin-workspace" element={<ProtectedRoute><AdminWorkspace {...props} /></ProtectedRoute>} />
-        <Route path="/automation" element={<ProtectedRoute><AutomationCenter {...props} /></ProtectedRoute>} />
-        <Route path="/admin-flows" element={<ProtectedRoute><AdminFlows {...props} /></ProtectedRoute>} />
-        <Route path="/users" element={<ProtectedRoute><Users {...props} /></ProtectedRoute>} />
-        <Route path="/settings" element={<ProtectedRoute><Settings {...props} /></ProtectedRoute>} />
-        <Route path="/login" element={<Navigate to={entrancePath(new URLSearchParams(location.search).get('entry'), user) || '/'} replace />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      {tabsOn ? panels : <AppRoutes loc={location} token={token} user={user} />}
     </AppShell>
+    </PageTabsControl.Provider>
   );
 }
 

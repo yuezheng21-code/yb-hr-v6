@@ -1,4 +1,6 @@
+import { useContext } from 'react';
 import { roleLabel, uiText as ui } from '../../i18n/uiText.js';
+import { PageTabsControl } from '../../context/PageTabContext.jsx';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, LayoutGrid, Menu } from 'lucide-react';
 import { useLang } from '../../context/LangContext.jsx';
@@ -32,7 +34,10 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
   const { token } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const back = useBack();
+  const upOne = useBack();
+  const tabs = useContext(PageTabsControl);
+  // With tabs, 返回 on a record closes the record's tab and shows its list as it was left.
+  const back = () => (tabs.enabled && location.pathname.split('/').filter(Boolean).length > 1 ? tabs.closeActive('/' + location.pathname.split('/')[1]) : upOne());
   const layout = useNavLayout(token);
   const roleColor = user ? (ROLE_COLORS[user.role] || '#6a7498') : '#6a7498';
   const navItem = NAV_ITEMS.find(n => n.key === currentPage);
