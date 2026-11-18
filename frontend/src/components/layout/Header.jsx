@@ -11,6 +11,7 @@ import InstallApp from '../InstallApp.jsx';
 
 const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8' };
 const HOME = '/apps';
+const atHomeOf = pathname => pathname === HOME;
 
 /**
  * One navigation rule for every page:
@@ -38,6 +39,9 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
   const tabs = useContext(PageTabsControl);
   // With tabs, 返回 on a record closes the record's tab and shows its list as it was left.
   const back = () => (tabs.enabled && location.pathname.split('/').filter(Boolean).length > 1 ? tabs.closeActive('/' + location.pathname.split('/')[1]) : upOne());
+  // With tabs there is nothing to go back to on a page (the other pages stay open in their tabs): 返回 only on a record,
+  // where it closes the record and shows its list.
+  const showBack = !atHomeOf(location.pathname) && (!tabs.enabled || location.pathname.split('/').filter(Boolean).length > 1);
   const layout = useNavLayout(token);
   const roleColor = user ? (ROLE_COLORS[user.role] || '#6a7498') : '#6a7498';
   const navItem = NAV_ITEMS.find(n => n.key === currentPage);
@@ -66,14 +70,14 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
           // even where tap→click conversion is unreliable, without firing twice.
           onTouchEnd={e => { e.preventDefault(); onMobileMenuOpen(); }}
         ><Menu size={20} strokeWidth={1.75} /></button>
-        {!atHome && <button type="button" className="nav-back" aria-label={ui("返回")} onClick={back}><ArrowLeft size={18} strokeWidth={1.75} /></button>}
+        {showBack && <button type="button" className="nav-back" aria-label={ui("返回")} onClick={back}><ArrowLeft size={18} strokeWidth={1.75} /></button>}
         <h1 style={{ fontSize:14,fontWeight:600 }}>{depth > 1 ? `${pageLabel} · ${ui('详情')}` : pageLabel}</h1>
         <InstallApp compact />
         {!atHome && <button type="button" className="nav-home" aria-label={ui("应用中心")} onClick={() => navigate(HOME)}><LayoutGrid size={18} strokeWidth={1.6} /></button>}
       </div>
       <div className="hdr" data-no-i18n>
         <div className="hdr-l">
-          {!atHome && <button type="button" className="nav-back" onClick={back} title={ui("返回上一级")}><ArrowLeft size={16} strokeWidth={1.75} />{ui("返回")}</button>}
+          {showBack && <button type="button" className="nav-back" onClick={back} title={ui("返回上一级")}><ArrowLeft size={16} strokeWidth={1.75} />{ui("返回")}</button>}
           <div>
             {crumbs}
             <h1>{depth > 1 ? `${pageLabel} · ${ui('详情')}` : pageLabel}</h1>

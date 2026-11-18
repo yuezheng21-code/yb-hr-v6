@@ -135,9 +135,14 @@ body {
   text-align: start; white-space: nowrap; cursor: pointer;
 }
 .ptabs-menu button:hover { background: var(--bg3); }
+.ptabs-menu-t { padding: 6px 10px 4px; font-size: 11px; color: var(--tx3); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [dir="rtl"] .ptabs { padding: 0 20px 0 12px; }
 [dir="rtl"] .ptabs-menu { right: auto; left: 0; }
-@media (max-width: 768px) { .ptabs { display: none; } }
+@media (max-width: 768px) {
+  .ptabs { height: 36px; padding: 0 6px 0 8px; gap: 2px; }
+  .ptab { padding: 0 4px 0 10px; max-width: 160px; font-size: 12.5px; }
+  .ptab-x { width: 24px; height: 24px; }
+}
 
 /* ── Sidebar ────────────────────────────────────────────────────────── */
 .sb-hd { padding: 0 18px; height: 56px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--bd); flex-shrink: 0; }

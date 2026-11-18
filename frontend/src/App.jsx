@@ -224,20 +224,6 @@ function PageTab({ tabKey, active, onTitle, children }) {
   );
 }
 
-function useMedia(query) {
-  const read = () => (typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia(query).matches);
-  const [matches, setMatches] = useState(read);
-  useEffect(() => {
-    if (!window.matchMedia) return undefined;
-    const media = window.matchMedia(query);
-    const update = () => setMatches(media.matches);
-    update();
-    media.addEventListener?.('change', update);
-    return () => media.removeEventListener?.('change', update);
-  }, [query]);
-  return matches;
-}
-
 // Paths that never become a tab: the sign-in redirect and the full-screen terminals.
 const NO_TAB = new Set(['/login', '/worker', '/warehouse-terminal', '/site-tablet']);
 function tabbable(pathname) {
@@ -266,41 +252,63 @@ export default function App() {
   const currentPage = PATH_TO_KEY[location.pathname]
     || PATH_TO_KEY['/' + location.pathname.split('/')[1]] || 'dashboard';
 
-  // ── 标签页 (services/pageTabs.js): desktop office screens only; a phone keeps one page at a time. ──
-  const wide = useMedia('(min-width: 769px)');
-  const tabsOn = wide && !!user && !['client', 'worker'].includes(user.role);
+  // ── 标签页 (services/pageTabs.js): every office screen, phones too (the worker app and the site tablet are apps of
+  // their own; a client account has two pages) ──
+  const tabsOn = !!user && !['client', 'worker'].includes(user.role);
   const userKey = user ? pageTabs.storageKey(user) : null;
   const [tabs, setTabs] = useState([]);
   const restoredFor = useRef(null);
-  const activeKey = tabbable(location.pathname) ? pageTabs.tabKeyOf(location.pathname) : null;
+  const mounted = useRef(new Set());
+  // Which tab this location is shown in, decided once per navigation (pageTabs.resolveTab): the tab it names, the tab
+  // on screen when a page navigates within itself, else an open tab of that page or a new one.
+  const resolved = useRef({ locKey: null, key: null });
+  const lastActive = useRef(null);
+  let activeKey = null;
+  if (tabsOn && tabbable(location.pathname)) {
+    if (resolved.current.locKey !== location.key) {
+      resolved.current = { locKey: location.key, key: pageTabs.resolveTab(tabs, location, lastActive.current, k => mounted.current.has(k)) };
+    }
+    activeKey = resolved.current.key;
+    lastActive.current = activeKey;
+  } else if (!tabsOn && tabbable(location.pathname)) {
+    activeKey = pageTabs.tabKeyOf(location.pathname);
+  }
   useEffect(() => {
     if (!tabsOn || !userKey) return;
     const saved = restoredFor.current !== userKey ? pageTabs.parseTabs(readStored(userKey), knownTabPath) : null;
     restoredFor.current = userKey;
     setTabs(prev => {
       const base = saved || prev;
-      return activeKey ? pageTabs.upsertTab(base, location, { now: Date.now() }) : base;
+      return activeKey ? pageTabs.upsertTab(base, location, { key: activeKey, now: Date.now() }) : base;
     });
-  }, [location, tabsOn, userKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [location, activeKey, tabsOn, userKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (tabsOn && userKey && restoredFor.current === userKey && tabs.length) writeStored(userKey, pageTabs.serializeTabs(tabs));
   }, [tabs, tabsOn, userKey]);
   // The tab of a page just opened shows at once, before the effect above has stored it.
-  const shownTabs = activeKey && !tabs.some(tab => tab.key === activeKey) ? pageTabs.upsertTab(tabs, location) : tabs;
+  const shownTabs = activeKey && !tabs.some(tab => tab.key === activeKey) ? pageTabs.upsertTab(tabs, location, { key: activeKey }) : tabs;
   const tabsRef = useRef(shownTabs);
   tabsRef.current = shownTabs;
   const activeRef = useRef(activeKey);
   activeRef.current = activeKey;
-  const mounted = useRef(new Set());
   if (activeKey) mounted.current.add(activeKey);
 
-  const goTab = useCallback(tab => { if (tab.key !== activeRef.current) navigate(pageTabs.hrefOf(tab)); }, [navigate]);
+  // a navigation that names its tab, so the right one of several tabs of a page is shown
+  const showTab = useCallback(tab => navigate(pageTabs.hrefOf(tab), { state: { ptab: tab.key } }), [navigate]);
+  const goTab = useCallback(tab => { if (tab.key !== activeRef.current) showTab(tab); }, [showTab]);
   const dropTab = useCallback((key, goTo = null) => {
     const result = pageTabs.closeTab(tabsRef.current, key, activeRef.current, goTo);
     mounted.current.delete(key);
     setTabs(result.tabs);
-    if (result.go) navigate(result.go);
-  }, [navigate]);
+    if (typeof result.go === 'string') navigate(result.go);
+    else if (result.go) showTab(result.go);
+  }, [navigate, showTab]);
+  const copyTab = useCallback(tab => {
+    const result = pageTabs.duplicateTab(tabsRef.current, tab.key);
+    if (!result.key) return;
+    setTabs(result.tabs);
+    showTab(result.tabs.find(t => t.key === result.key));
+  }, [showTab]);
   const keepOnly = useCallback(next => {
     const keys = new Set(next.map(tab => tab.key));
     for (const key of [...mounted.current]) if (!keys.has(key)) mounted.current.delete(key);
@@ -311,7 +319,9 @@ export default function App() {
   const labelOf = useCallback(tab => {
     const item = NAV_ITEMS.find(n => n.key === PATH_TO_KEY[pageTabs.parentOf(tab.key)]);
     const page = item?.label ? uiText(item.label) : item?.labelKey ? t(item.labelKey) : tab.key;
-    return pageTabs.isDetailKey(tab.key) ? (tab.title || `${page} · ${uiText('详情')}`) : page;
+    const label = pageTabs.isDetailKey(tab.key) ? (tab.title || `${page} · ${uiText('详情')}`) : page;
+    const n = pageTabs.instanceOf(tab.key);
+    return n > 1 ? `${label} (${n})` : label;
   }, [t, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Each tab keeps its own scroll position in the shared content area.
@@ -427,8 +437,8 @@ export default function App() {
       onNavigate={(key) => {
         // A page already open in a tab comes back as it was left (its query too).
         const path = KEY_TO_PATH[key] || '/';
-        const open = tabsOn && tabsRef.current.find(tab => tab.key === path);
-        navigate(open ? pageTabs.hrefOf(open) : path);
+        const open = tabsOn && tabsRef.current.filter(tab => pageTabs.baseOf(tab.key) === path).sort((a, b) => (b.used || 0) - (a.used || 0))[0];
+        if (open) showTab(open); else navigate(path);
       }}
       onLogout={onLogout}
       ctRef={ctRef}
@@ -436,9 +446,14 @@ export default function App() {
       tabBar={tabsOn ? (
         <TabBar
           tabs={shownTabs} activeKey={activeKey} labelOf={labelOf}
-          onSelect={goTab} onClose={tab => dropTab(tab.key)}
-          onRefresh={() => activeKey && setTabs(prev => pageTabs.refreshTab(prev, activeKey))}
-          onCloseOthers={() => keepOnly(pageTabs.closeOthers(tabsRef.current, activeKey))}
+          onSelect={goTab} onClose={tab => dropTab(tab.key)} onDuplicate={copyTab}
+          onRefresh={tab => setTabs(prev => pageTabs.refreshTab(prev, tab.key))}
+          onCloseOthers={tab => { keepOnly(pageTabs.closeOthers(tabsRef.current, tab.key)); if (tab.key !== activeKey) showTab(tab); }}
+          onCloseRight={tab => {
+            const next = pageTabs.closeRight(tabsRef.current, tab.key);
+            keepOnly(next);
+            if (activeKey && !next.some(t => t.key === activeKey)) showTab(tab);
+          }}
           onCloseAll={() => { keepOnly(pageTabs.closeAll(tabsRef.current)); if (activeKey !== pageTabs.HOME_PATH) navigate(pageTabs.HOME_PATH); }}
         />
       ) : null}

@@ -2798,5 +2798,15 @@
     "de": "Alle Tabs schließen",
     "en": "Close all tabs",
     "ar": "إغلاق كل علامات التبويب"
+  },
+  "在新标签页再开一个": {
+    "de": "In neuem Tab noch einmal öffnen",
+    "en": "Open again in a new tab",
+    "ar": "فتحها مرة أخرى في علامة تبويب جديدة"
+  },
+  "关闭右侧标签": {
+    "de": "Tabs rechts schließen",
+    "en": "Close tabs to the right",
+    "ar": "إغلاق علامات التبويب على اليمين"
   }
 }
