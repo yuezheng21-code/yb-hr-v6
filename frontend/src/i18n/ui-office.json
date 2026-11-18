@@ -19372,5 +19372,86 @@
   },
   "建立入职任务清单": {
     "de": "Einarbeitungsliste anlegen"
+  },
+  "{0} 个关联了员工档案的账号，姓名、邮箱、仓库或登录状态和花名册不一致。以后花名册一改，账号自动跟着改；这些是以前留下的。": {
+    "de": "{0} mit einer Personalakte verknüpfte Konten weichen beim Namen, der E-Mail, dem Lager oder dem Login von der Personalliste ab. Künftig folgt das Konto jeder Änderung der Personalliste automatisch; diese Abweichungen stammen von früher."
+  },
+  "显示全部账号": {
+    "de": "Alle Konten anzeigen"
+  },
+  "只看不一致的": {
+    "de": "Nur Abweichungen anzeigen"
+  },
+  "全部按花名册同步": {
+    "de": "Alle nach der Personalliste abgleichen"
+  },
+  "与花名册不一致": {
+    "de": "Weicht von der Personalliste ab"
+  },
+  "显示名称 · 邮箱（跟着花名册）": {
+    "de": "Anzeigename · E-Mail (aus der Personalliste)"
+  },
+  "关联了员工档案的账号，姓名、邮箱、仓库都以花名册为准：在员工档案里改，账号自动跟着变。": {
+    "de": "Bei einem mit einer Personalakte verknüpften Konto gelten Name, E-Mail und Lager aus der Personalliste: In der Personalakte ändern, das Konto folgt automatisch."
+  },
+  "打开员工档案": {
+    "de": "Personalakte öffnen"
+  },
+  "档案上还没有邮箱：下面填的邮箱会写进员工档案。": {
+    "de": "In der Personalakte steht noch keine E-Mail: Die hier eingetragene E-Mail wird in die Personalakte übernommen."
+  },
+  "和花名册不一致": {
+    "de": "Weicht von der Personalliste ab"
+  },
+  "账号上": {
+    "de": "Im Konto"
+  },
+  "花名册上": {
+    "de": "In der Personalliste"
+  },
+  "同步时": {
+    "de": "Beim Abgleich"
+  },
+  "写进员工档案": {
+    "de": "In die Personalakte übernehmen"
+  },
+  "账号改成花名册的": {
+    "de": "Konto übernimmt den Wert der Personalliste"
+  },
+  "按花名册同步": {
+    "de": "Nach der Personalliste abgleichen"
+  },
+  "在职状态也跟着花名册：离职执行时登录自动关闭（离职审批时可选保留，用来看工资条），重新签合同回来时自动恢复。下面的「停用账号」只是临时锁定登录。": {
+    "de": "Auch der Beschäftigungsstatus folgt der Personalliste: Beim Austritt wird der Login automatisch gesperrt (bei der Genehmigung kann er für die Lohnabrechnungen erhalten bleiben), bei einem neuen Vertrag wieder geöffnet. „Konto deaktivieren“ unten sperrt den Login nur vorübergehend."
+  },
+  "绑定仓库（跟着花名册的主仓库）": {
+    "de": "Zugeordnetes Lager (Hauptlager aus der Personalliste)"
+  },
+  "在员工档案里改主仓库，或走人员变动单「调仓」；账号自动跟着变。": {
+    "de": "Das Hauptlager in der Personalakte ändern oder per Personaländerung „Lagerwechsel“; das Konto folgt automatisch."
+  },
+  "已按花名册同步": {
+    "de": "Nach der Personalliste abgeglichen"
+  },
+  "已同步 {0} 个账号": {
+    "de": "{0} Konten abgeglichen"
+  },
+  "把 {0} 个账号按花名册同步？\n账号的姓名、邮箱、仓库改成员工档案上的；档案上空着、账号上有的（例如只在这里填过的邮箱），写进员工档案。": {
+    "de": "{0} Konten nach der Personalliste abgleichen?\nName, E-Mail und Lager der Konten werden aus der Personalakte übernommen; was nur im Konto steht und in der Akte fehlt (z. B. eine nur hier eingetragene E-Mail), wird in die Personalakte übernommen."
+  },
+  "这个账号没有关联员工档案": {
+    "de": "Dieses Konto ist mit keiner Personalakte verknüpft"
+  },
+  "已因离职关闭": {
+    "de": "Wegen Austritt gesperrt"
+  },
+  "登录": {
+    "de": "Login"
+  },
+  "仓库（花名册）": {
+    "de": "Lager (Personalliste)"
+  },
+  "工人账号不绑定仓库：按花名册的主仓库和次仓库打卡、派工。": {
+    "de": "Konten von Lagerhelfern sind an kein Lager gebunden: Stempeln und Einsatz nach Haupt- und Nebenlager aus der Personalliste."
   }
 }

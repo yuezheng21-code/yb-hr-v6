@@ -457,6 +457,8 @@ def create_employee(
     ensure_onboarding_tasks(db, emp, user.display_name)
     _audit_changes(db, user, emp, {k: None for k, v in emp_data.items() if v not in (None, "")}, "employee.create")
     role_change = follow_position(db, emp, user)   # the account takes the position's role (an office role: confirmed)
+    from backend.services.account_sync import follow_record
+    follow_record(db, emp, user, why="新建员工")   # 花名册 → 账号: name, e-mail, warehouse
 
     db.commit()
     db.refresh(emp)
@@ -537,12 +539,15 @@ def update_employee(
         )
         from backend.services.role_sync import follow_position
         role_change = follow_position(db, emp, user)
+        from backend.services.account_sync import follow_record
+        follow_record(db, emp, user, why="补建账号")
     elif account_username or account_password:
         raise HTTPException(409, "员工账号已存在，请在用户管理中修改账号或密码")
     else:
-        linked_account = db.get(User, emp.user_id)
-        if linked_account:
-            linked_account.display_name = emp.name
+        # 花名册 → 账号: what changed here (name, e-mail, home warehouse) moves to the linked account
+        from backend.services.account_sync import follow_record
+        follow_record(db, emp, user, changed=[k for k in ("name", "email", "primary_warehouse")
+                                              if k in data and data[k] != before.get(k)], why="花名册编辑")
 
     emp.updated_at = datetime.utcnow()
     db.commit()

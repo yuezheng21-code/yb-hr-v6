@@ -338,6 +338,10 @@ def _set_role(db: Session, account, role: str, actor, why: str) -> None:
         account.bound_warehouse, account.bound_zone = None, None
     elif tier == "region":
         account.bound_warehouse = None
+    from backend.services.account_sync import follow_record, record_of
+    record = record_of(db, account)
+    if record is not None:
+        follow_record(db, record, actor, changed=["role"], why=why)   # a site role takes the record's home warehouse
     from backend.models.audit_log import AuditLog
     db.add(AuditLog(username=getattr(actor, "username", "system"), user_display=getattr(actor, "display_name", None),
                     action="user_role_synced", target_table="users", target_id=str(account.id),
