@@ -83,6 +83,9 @@ DEFAULTS: dict[str, Any] = {
     # 岗前准备 (services/prestart, owner 2026-11-18): an own site worker's first clock-in waits until the onboarding
     # papers, trainings and PPE are done in the system. Off only in an emergency (then the 岗前准备 list still shows it).
     "prestart_gate": True,
+    # 到点必须下班 (services/shift_limits, owner 2026-11-18): nobody is dispatched or starts a job once the day's 10 h are
+    # reached, or before the 11 h rest is over. Off only in an emergency (§ 14 ArbZG); the reminders and findings stay.
+    "shift_limit_gate": True,
     "auto_break_policy": "declared",
     "planned_break_minutes": 30,   # 1.7: 「Pause genommen: 30 min?」 — the break the clock-out asks about
     "invoice_payment_days": 14,

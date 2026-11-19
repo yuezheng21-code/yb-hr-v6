@@ -558,6 +558,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .myjobs { display: flex; flex-direction: column; gap: 10px; }
 .mj-site { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1px dashed var(--line2); border-radius: 8px; }
 .mj-site.on { border: 1.5px solid var(--tx); }
+.mj-limit { margin-top: 8px; padding: 10px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--tx); border: 1px solid var(--warn); }
+.mj-limit.bad { background: color-mix(in srgb, var(--bad) 12%, transparent); border-color: var(--bad); }
 .mj-site div { display: flex; flex-direction: column; } .mj-site span { font-size: 12px; color: var(--tx3); }
 .mj-active { border: 2px solid var(--tx); border-radius: 10px; padding: 14px; background: var(--card, #fff); }
 .mj-k { font-size: 11px; letter-spacing: .12em; color: var(--brass); font-weight: 700; }
@@ -651,6 +653,32 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .sd-person.roll { display: inline-flex; align-items: center; gap: 6px; }
 .sd-person .sd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
 .sd-person.here .sd-dot { background: var(--ok); }
+.sd-person .sd-limit { font-style: normal; font-size: 11px; margin-inline-start: 6px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.sd-person .sd-limit.bad { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.sd-person:disabled { opacity: .6; cursor: not-allowed; }
+/* 替岗 (components/ReliefPanel.jsx) */
+.rp-gap { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); font-size: 13px; }
+.rp-gap ul { margin: 6px 0 0; padding-inline-start: 18px; } .rp-gap li { margin-top: 2px; }
+.rp-req { padding: 8px 0; border-top: 1px solid var(--bd); font-size: 13px; }
+.rp-people { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.rp-person { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--bd); color: var(--tx2); }
+.rp-person.accepted { border-color: var(--warn); color: var(--tx); } .rp-person.accepted.here { border-color: var(--ok); }
+.rp-person.declined, .rp-person.closed, .rp-person.withdrawn { opacity: .6; }
+.rp-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.rp-form label { display: grid; gap: 4px; font-size: 12px; color: var(--tx3); }
+.rp-preview { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg3); font-size: 13px; }
+.rp-pool { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 14px; }
+.rp-pool label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+/* worker phone: relief offers (pages/MyJobs.jsx) */
+.mj-relief { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--bd); border-radius: 8px; display: grid; gap: 10px; }
+.mj-offer { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--bg3); }
+.mj-offer.accepted { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.mj-offer b { font-size: 15px; } .mj-offer small { color: var(--tx3); font-size: 12px; }
+.mj-offer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mj-offer-actions button { flex: 1 1 120px; min-height: 44px; border-radius: 8px; border: 1px solid var(--bd); background: var(--bg2); color: var(--tx); font: inherit; font-weight: 600; cursor: pointer; }
+.mj-offer-actions button.go { background: var(--tx); color: var(--bg2, #fff); border-color: var(--tx); }
+.mj-relief-opt { display: flex; align-items: center; gap: 10px; font-size: 14px; } .mj-relief-opt input { width: 20px; height: 20px; }
+.mj-relief-note { font-size: 12px; color: var(--tx3); }
 
 /* 客户仓 WMS: one card per deployment, three entrances */
 .wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }

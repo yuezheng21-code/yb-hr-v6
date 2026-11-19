@@ -19453,5 +19453,371 @@
   },
   "工人账号不绑定仓库：按花名册的主仓库和次仓库打卡、派工。": {
     "de": "Konten von Lagerhelfern sind an kein Lager gebunden: Stempeln und Einsatz nach Haupt- und Nebenlager aus der Personalliste."
+  },
+  "超时是哪来的：哪些仓库、星期几、哪个客户的活、哪些人。按每人每天的工时记录算（一个人一天在几个仓库的工时加在一起；被驳回的不算）。只看不改。": {
+    "de": "Woher die Überstunden kommen: welche Lager, welche Wochentage, die Arbeit welches Kunden, welche Personen. Gerechnet aus den erfassten Arbeitszeiten je Person und Tag (Stunden einer Person an mehreren Lagern am selben Tag werden addiert; abgelehnte Einträge zählen nicht). Nur Ansicht, keine Änderung."
+  },
+  "近 {0} 周": {
+    "de": "Letzte {0} Wochen"
+  },
+  "这段时间没有工时记录。": {
+    "de": "Für diesen Zeitraum gibt es keine Arbeitszeiteinträge."
+  },
+  "人天": {
+    "de": "Personentage"
+  },
+  "超过 {0} 小时": {
+    "de": "Über {0} Stunden"
+  },
+  "超过 {0} 小时（法定上限）": {
+    "de": "Über {0} Stunden (gesetzliche Höchstgrenze)"
+  },
+  "超出 {0} 小时的部分，要补休": {
+    "de": "Stunden über {0} Stunden, auszugleichen"
+  },
+  "超过 {0} 小时的占比": {
+    "de": "Anteil über {0} Stunden"
+  },
+  "超出 {0} 小时的部分": {
+    "de": "Stunden über {0} Stunden"
+  },
+  "主要原因（粗略判断）": {
+    "de": "Hauptursache (grobe Einschätzung)"
+  },
+  "没有超过 {0} 小时的": {
+    "de": "Keine Tage über {0} Stunden"
+  },
+  "班次本身排得长": {
+    "de": "Schichten sind zu lang geplant"
+  },
+  "多数是人手少的日子": {
+    "de": "Meist an Tagen mit zu wenig Personal"
+  },
+  "多数是活多或货来晚的日子": {
+    "de": "Meist an Tagen mit viel Arbeit oder verspäteter Ware"
+  },
+  "超时 {0} 天：人少 {1} 天，人齐 {2} 天": {
+    "de": "{0} Tage mit Überstunden: {1} mit zu wenig Personal, {2} voll besetzt"
+  },
+  "星期几": {
+    "de": "Wochentag"
+  },
+  "星期": {
+    "de": "Wochentag"
+  },
+  "周一": {
+    "de": "Mo"
+  },
+  "周二": {
+    "de": "Di"
+  },
+  "周三": {
+    "de": "Mi"
+  },
+  "周四": {
+    "de": "Do"
+  },
+  "周五": {
+    "de": "Fr"
+  },
+  "周六": {
+    "de": "Sa"
+  },
+  "周日": {
+    "de": "So"
+  },
+  "哪个客户的活": {
+    "de": "Arbeit für welchen Kunden"
+  },
+  "按工时记录上的工作包算；没有工作包的，仓库只服务一个客户时算给这个客户。": {
+    "de": "Nach dem Arbeitspaket des Zeiteintrags; ohne Arbeitspaket zählt der Tag zum Kunden, wenn das Lager nur einen Kunden bedient."
+  },
+  "原因和对应的做法": {
+    "de": "Ursachen und was dagegen hilft"
+  },
+  "这个仓库超过四成的人天都在 {0} 小时以上：不是偶然，是班排长了。把班次改成 {1} 小时，或固定加一个 {2}–{3} 小时的接力班。": {
+    "de": "In diesem Lager liegen über 40 % der Personentage über {0} Stunden: kein Zufall, die Schichten sind zu lang geplant. Schichten auf {1} Stunden umstellen oder fest eine Ablöseschicht von {2}–{3} Stunden einplanen."
+  },
+  "超时的那些天，到岗的人比平时同一个星期几少：缺勤或没排够。要有随叫随到的替岗人员。": {
+    "de": "An den Tagen mit Überstunden waren weniger Personen da als sonst am selben Wochentag: Ausfälle oder zu knapp geplant. Es braucht kurzfristig abrufbare Ablösekräfte."
+  },
+  "人到齐了还是超时：活多了或货来晚了。中午就看进度提前叫人，并用这张表跟客户谈截止时间和加急费。": {
+    "de": "Voll besetzt und trotzdem Überstunden: mehr Arbeit oder verspätete Ware. Schon mittags den Fortschritt prüfen und früh Verstärkung holen; mit dieser Auswertung beim Kunden Annahmeschluss und Eilzuschlag verhandeln."
+  },
+  "原因是按数据粗略判断的，只作参考：超时那天到岗人数低于这个仓库同一个星期几平时人数的 {0}%，算「人少」。": {
+    "de": "Die Ursache ist eine grobe Einschätzung aus den Daten, nur als Hinweis: Liegt die Besetzung an einem Überstundentag unter {0} % der üblichen Besetzung dieses Lagers am selben Wochentag, gilt der Tag als „zu wenig Personal“."
+  },
+  "超过 {0} 小时最多的人": {
+    "de": "Personen mit den meisten Tagen über {0} Stunden"
+  },
+  "没有人超过 {0} 小时。": {
+    "de": "Niemand war über {0} Stunden."
+  },
+  "上班天数": {
+    "de": "Arbeitstage"
+  },
+  "超过 {0} 小时的天数": {
+    "de": "Tage über {0} Stunden"
+  },
+  "最长的一天": {
+    "de": "Längster Tag"
+  },
+  "平均每周工时": {
+    "de": "Ø Stunden je Woche"
+  },
+  "还有 {0} 人超过 {1} 小时，没有列出。": {
+    "de": "Weitere {0} Personen über {1} Stunden sind nicht aufgeführt."
+  },
+  "平均每周工时按这个人在这段时间里第一天到最后一天上班之间算；法律要求 {0} 个月平均不超过每周 {1} 小时（§ {2} ArbZG）。": {
+    "de": "Die durchschnittlichen Wochenstunden werden zwischen dem ersten und dem letzten Arbeitstag der Person im Zeitraum gerechnet; gesetzlich gilt: im Durchschnitt von {0} Monaten höchstens {1} Stunden je Woche (§ {2} ArbZG)."
+  },
+  "未归属客户": {
+    "de": "Keinem Kunden zugeordnet"
+  },
+  "休息不足，{0} 后才能派工": {
+    "de": "Ruhezeit zu kurz, Einsatz erst ab {0}"
+  },
+  "已到上限，必须下班": {
+    "de": "Höchstgrenze erreicht, muss ausstempeln"
+  },
+  "最晚 {0} 下班": {
+    "de": "spätestens {0} Feierabend"
+  },
+  "为什么没有按时换下来？以后怎么避免？（至少 10 个字）": {
+    "de": "Warum wurde nicht rechtzeitig abgelöst? Wie wird das künftig vermieden? (mindestens 10 Zeichen)"
+  },
+  "到点必须下班：工作满每日上限、或离上一班不足 11 小时的人不能再派工（只在紧急时临时关闭；提醒和记录照常）": {
+    "de": "Pünktlicher Feierabend: Wer die tägliche Höchstarbeitszeit erreicht hat oder weniger als 11 Stunden Ruhezeit hatte, wird nicht mehr eingeteilt (nur im Notfall vorübergehend abschalten; Hinweise und Aufzeichnung bleiben)"
+  },
+  "安排接班": {
+    "de": "Ablösung organisieren"
+  },
+  "超时未下班": {
+    "de": "Über die Höchstgrenze, nicht ausgestempelt"
+  },
+  "休息不足 11 小时": {
+    "de": "Ruhezeit unter 11 Stunden"
+  },
+  "{0} 上班，已工作 {1} 小时：现在必须下班，活交给接班的人": {
+    "de": "Beginn {0}, {1} Stunden gearbeitet: muss jetzt ausstempeln, Arbeit an die Ablösung übergeben"
+  },
+  "{0} {1} 上班，已工作 {2} 小时，过了 {3} 小时上限还没有下班。驻仓经理写明为什么没有按时换下来": {
+    "de": "{0}, Beginn {1}: {2} Stunden gearbeitet, über die Höchstgrenze von {3} Stunden hinaus nicht ausgestempelt. Die Lagerleitung hält schriftlich fest, warum nicht rechtzeitig abgelöst wurde"
+  },
+  "{0} 上班，已工作 {1} 小时，最晚 {2} 下班": {
+    "de": "Beginn {0}, {1} Stunden gearbeitet, spätestens {2} Feierabend"
+  },
+  "{0} 上班，已工作 {1} 小时，最晚 {2} 必须下班：现在安排接班的人": {
+    "de": "Beginn {0}, {1} Stunden gearbeitet, muss spätestens {2} ausstempeln: jetzt die Ablösung einteilen"
+  },
+  "{0} 上班，离上一班下班只有 {1} 小时（§ {2} ArbZG）：{3} 以前不能派工，请让他下班休息": {
+    "de": "Beginn {0}, nur {1} Stunden seit dem letzten Feierabend (§ {2} ArbZG): vor {3} kein Einsatz, bitte nach Hause schicken"
+  },
+  "已到每日 {0} 小时上限": {
+    "de": "Tägliche Höchstgrenze von {0} Stunden erreicht"
+  },
+  "工时接近每日 {0} 小时上限": {
+    "de": "Arbeitszeit nahe der täglichen Höchstgrenze von {0} Stunden"
+  },
+  "休息不足 {0} 小时就上班": {
+    "de": "Arbeitsbeginn nach weniger als {0} Stunden Ruhezeit"
+  },
+  "这个案件要由驻仓经理（或区域经理、运营总监）写明原因后关闭": {
+    "de": "Diesen Fall schließt die Lagerleitung (oder Regionalleitung, Betriebsleitung) mit schriftlicher Begründung"
+  },
+  "请写明为什么没有按时换下来、以后怎么避免（至少 {0} 个字）": {
+    "de": "Bitte begründen, warum nicht rechtzeitig abgelöst wurde und wie das künftig vermieden wird (mindestens {0} Zeichen)"
+  },
+  "到点必须下班：工作满 {0} 小时通知组长安排接班，{1} 小时提醒工人本人，{2} 小时报警；过了上限 {3} 分钟还没下班，记成驻仓经理名下的案件，写明原因才能关闭。": {
+    "de": "Pünktlicher Feierabend: Nach {0} Stunden wird die Teamleitung informiert, die Ablösung zu organisieren, nach {1} Stunden die Person selbst, nach {2} Stunden gibt es einen Alarm; wer {3} Minuten nach der Höchstgrenze noch nicht ausgestempelt hat, wird zum Fall der Lagerleitung, der nur mit schriftlicher Begründung geschlossen wird."
+  },
+  "替岗 · 要人": {
+    "de": "Ablösung · Personal anfordern"
+  },
+  "人手不够时点「要人」：系统把这个班发到愿意接临时班的自有员工手机上，谁先接谁上。休息不够、工时会超的人不会被问。": {
+    "de": "Bei Personalmangel „Personal anfordern“: Die Schicht geht an die Handys der eigenen Beschäftigten, die Zusatzschichten übernehmen möchten – wer zuerst zusagt, bekommt sie. Wer nicht genug Ruhezeit hat oder die Höchstarbeitszeit überschreiten würde, wird nicht gefragt."
+  },
+  "人员池 {0} / {1}": {
+    "de": "Pool {0} / {1}"
+  },
+  "人员池": {
+    "de": "Pool"
+  },
+  "要人": {
+    "de": "Personal anfordern"
+  },
+  "人手缺口：还缺 {0} 人": {
+    "de": "Personallücke: es fehlen {0} Personen"
+  },
+  "按这个缺口要人": {
+    "de": "Für diese Lücke anfordern"
+  },
+  "照现在的进度，{0} 个任务到 {1} 干不完，还差 {2} 个工时。现在叫人还来得及。": {
+    "de": "Beim jetzigen Tempo werden {0} Aufgaben bis {1} nicht fertig, es fehlen {2} Arbeitsstunden. Jetzt ist noch Zeit, Verstärkung zu holen."
+  },
+  "照现在的进度，{0} 个任务到 {1} 干不完，还差 {2} 个工时：现在叫人还来得及": {
+    "de": "Beim jetzigen Tempo werden {0} Aufgaben bis {1} nicht fertig, es fehlen {2} Arbeitsstunden: jetzt ist noch Zeit, Verstärkung zu holen"
+  },
+  "这两天还没有要过人。": {
+    "de": "In den letzten zwei Tagen wurde kein Personal angefordert."
+  },
+  "还在找人": {
+    "de": "Suche läuft"
+  },
+  "人已找齐": {
+    "de": "Besetzt"
+  },
+  "时间已过，没找齐": {
+    "de": "Abgelaufen, nicht besetzt"
+  },
+  "要 {0} 人 · 问了 {1} 人 · 已接 {2} · 到岗 {3}": {
+    "de": "{0} gesucht · {1} gefragt · {2} zugesagt · {3} da"
+  },
+  "还差 {0} 人": {
+    "de": "Es fehlen noch {0}"
+  },
+  "自有员工里没有人可以问了：请联系供应商。": {
+    "de": "Unter den eigenen Beschäftigten kann niemand mehr gefragt werden: bitte den Dienstleister anrufen."
+  },
+  "已到岗": {
+    "de": "ist da"
+  },
+  "已接，还没到": {
+    "de": "zugesagt, noch nicht da"
+  },
+  "等回复": {
+    "de": "wartet auf Antwort"
+  },
+  "已接": {
+    "de": "zugesagt"
+  },
+  "不来": {
+    "de": "kommt nicht"
+  },
+  "接了又取消": {
+    "de": "zugesagt und wieder abgesagt"
+  },
+  "工作包（可不选）": {
+    "de": "Arbeitspaket (optional)"
+  },
+  "作业类型（可不选）": {
+    "de": "Tätigkeit (optional)"
+  },
+  "说明（工人会看到，可不填）": {
+    "de": "Hinweis (für die Beschäftigten sichtbar, optional)"
+  },
+  "如：卸 TEMU 的柜子": {
+    "de": "z. B. TEMU-Container entladen"
+  },
+  "选了工作包，只问派驻在这个工作包上的人；选了作业类型，只问有这项资质的人。临时班是自愿的：工人可以不接。": {
+    "de": "Mit Arbeitspaket werden nur dort eingesetzte Personen gefragt, mit Tätigkeit nur Personen mit dieser Qualifikation. Zusatzschichten sind freiwillig: Ablehnen ist möglich."
+  },
+  "会问 {0} 人（{1} 小时的班）": {
+    "de": "{0} Personen werden gefragt (Schicht von {1} Stunden)"
+  },
+  "现在没有可以问的人": {
+    "de": "Im Moment kann niemand gefragt werden"
+  },
+  "不会问的人：": {
+    "de": "Nicht gefragt werden:"
+  },
+  "可以先在「人员池」里登记愿意接临时班的人，或者联系供应商。发出后这个需求会记下来。": {
+    "de": "Zuerst im „Pool“ eintragen, wer Zusatzschichten übernehmen möchte, oder den Dienstleister anrufen. Nach dem Absenden bleibt der Bedarf dokumentiert."
+  },
+  "先看会问谁": {
+    "de": "Vorschau: wer wird gefragt"
+  },
+  "发出邀请": {
+    "de": "Angebot senden"
+  },
+  "勾上的人，有临时班时会收到邀请。要本人同意才勾；本人也可以在手机「我的任务」里自己开关。": {
+    "de": "Wer angehakt ist, bekommt Angebote für Zusatzschichten. Nur mit Zustimmung der Person anhaken; sie kann es in der App unter „Meine Aufgaben“ selbst ein- und ausschalten."
+  },
+  "这个仓库还没有自有的现场员工。": {
+    "de": "An diesem Lager gibt es noch keine eigenen gewerblichen Beschäftigten."
+  },
+  "· 没有登录账号，收不到邀请": {
+    "de": "· kein Login, bekommt keine Angebote"
+  },
+  "已发给 {0} 人，等他们在手机上回复": {
+    "de": "An {0} Personen gesendet, Antwort kommt über die App"
+  },
+  "已记下，但现在没有可以问的人": {
+    "de": "Dokumentiert, aber im Moment kann niemand gefragt werden"
+  },
+  "人手缺口": {
+    "de": "Personallücke"
+  },
+  "替岗未到": {
+    "de": "Ablösung nicht erschienen"
+  },
+  "替岗的人没到": {
+    "de": "Ablösung ist nicht erschienen"
+  },
+  "接了 {0}–{1} 的临时班，开始 {2} 分钟后还没有打上班卡：打电话问一下，来不了就再要人": {
+    "de": "Hat die Zusatzschicht {0}–{1} angenommen und {2} Minuten nach Beginn noch nicht eingestempelt: bitte anrufen und, falls die Person nicht kommt, erneut anfordern"
+  },
+  "没有登记愿意接临时班": {
+    "de": "Nicht für Zusatzschichten eingetragen"
+  },
+  "没有可用的登录账号，收不到邀请": {
+    "de": "Kein aktives Login, bekommt keine Angebote"
+  },
+  "当天请假": {
+    "de": "An dem Tag im Urlaub / abwesend"
+  },
+  "正在上班": {
+    "de": "Arbeitet gerade"
+  },
+  "这段时间已经接了别的临时班": {
+    "de": "Hat in dieser Zeit schon eine andere Zusatzschicht angenommen"
+  },
+  "休息不足 {0} 小时（上一班 {1} 下班）": {
+    "de": "Ruhezeit unter {0} Stunden (letzter Feierabend {1})"
+  },
+  "当天会超过 {0} 小时（已工作 {1} 小时）": {
+    "de": "Würde an dem Tag {0} Stunden überschreiten (schon {1} Stunden gearbeitet)"
+  },
+  "这一周会超过 {0} 小时": {
+    "de": "Würde in der Woche {0} Stunden überschreiten"
+  },
+  "近 {0} 周平均已到每天 {1} 小时，要先补休": {
+    "de": "Durchschnitt der letzten {0} Wochen liegt schon bei {1} Stunden je Werktag, erst Ausgleich nötig"
+  },
+  "短期用工的天数已满": {
+    "de": "Tage der kurzfristigen Beschäftigung sind ausgeschöpft"
+  },
+  "岗前手续还没办完": {
+    "de": "Unterlagen vor Arbeitsbeginn noch nicht vollständig"
+  },
+  "没有派驻到这个工作包": {
+    "de": "Nicht auf diesem Arbeitspaket eingesetzt"
+  },
+  "只有驻仓经理、组长及授权管理人员可以要人": {
+    "de": "Nur Lagerleitung, Teamleitung und berechtigte Führungskräfte können Personal anfordern"
+  },
+  "这个时间段已经过去了": {
+    "de": "Dieser Zeitraum liegt schon in der Vergangenheit"
+  },
+  "临时班最短 {0} 小时，最长 {1} 小时": {
+    "de": "Eine Zusatzschicht dauert mindestens {0} und höchstens {1} Stunden"
+  },
+  "日期只能是今天到两周以内": {
+    "de": "Das Datum muss zwischen heute und zwei Wochen liegen"
+  },
+  "这个需求已经结束": {
+    "de": "Dieser Bedarf ist bereits abgeschlossen"
+  },
+  "还剩 {0}，每人每小时 {1}，要 {2} 个工时，现有的人只够 {3} 个工时": {
+    "de": "noch {0} offen, {1} je Person und Stunde, {2} Arbeitsstunden nötig, die jetzige Besetzung schafft nur {3}"
+  },
+  "取消这个要人需求？": {
+    "de": "Diese Personalanforderung absagen?"
+  },
+  "已经接了的人会收到取消通知。": {
+    "de": "Wer schon zugesagt hat, wird über die Absage informiert."
+  },
+  "当天有派遣派驻：要人时选上他派驻的工作包才能问他": {
+    "de": "An dem Tag in Arbeitnehmerüberlassung eingesetzt: nur mit dem Arbeitspaket des Einsatzes kann die Person gefragt werden"
   }
 }

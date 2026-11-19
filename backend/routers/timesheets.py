@@ -338,6 +338,29 @@ def arbzg_findings(
              "findings": json.loads(t.arbzg_flags or "[]"), "ack_reason": t.arbzg_ack_reason} for t in rows]
 
 
+OVERTIME_ANALYSIS_ROLES = {"admin", "hr", "fin", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager",
+                           "ceo", "chair"}
+
+
+@router.get("/overtime-analysis")
+def overtime_analysis(
+    date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """超时分析 (services/overtime_analysis): long days by site, weekday, customer and person over a period (default: the
+    last 13 weeks, at most a year), from the recorded working time of the caller's sites."""
+    from backend.services import overtime_analysis as analysis
+    if user.role not in OVERTIME_ANALYSIS_ROLES:
+        raise HTTPException(403, "无权查看超时分析")
+    start, end = analysis.default_range(business_date())
+    date_from, date_to = date_from or start, date_to or end
+    if date_from > date_to or (date_to - date_from).days > 366:
+        raise HTTPException(400, "日期范围无效（最多一年）")
+    stmt = _apply_row_filter(select(Timesheet).where(
+        Timesheet.work_date >= date_from, Timesheet.work_date <= date_to, Timesheet.approval_status != "rejected"), user, db)
+    return analysis.analyse(db, db.scalars(stmt).all(), date_from, date_to, daily_limit=float(ARBZG["daily_hard_limit"]))
+
+
 @router.post("", response_model=TimesheetOut, status_code=201)
 def create_timesheet(
     body: TimesheetCreate,

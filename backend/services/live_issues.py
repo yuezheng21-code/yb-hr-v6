@@ -13,8 +13,18 @@ stored per person. The dispatch view shows who has arrived and has no job yet, l
 
 Rules
 - job_overdue (bad) / job_risk / job_stalled / job_unstaffed: active jobs against their time limit
-- long_shift (9.5 h, warn) / long_shift_limit (10 h, § 3 ArbZG: realtime) / no_break (6 h without a break pause,
-  § 4 ArbZG; not at warehouses that run a WMS, where the work and its pauses are not recorded in HR)
+- staff_gap (services/staffing_gap): at the present pace the site's jobs will not be done in time — how many people are
+  short from now; the site leads are told at once (once a day per site), so the relief is called while it can still come
+- 到点必须下班 (services/shift_limits, owner 2026-11-18), on the working time of the day (punched breaks are not
+  counted): relief_due (9 h: the site leads arrange the relief, told at once) / long_shift (9.5 h: the worker's phone is
+  told by when to clock out) / long_shift_limit (10 h, § 3 ArbZG: realtime, site leads and operations director told at
+  once) / overtime_case (15 min past the limit and still clocked in: a case in the site manager's name, which stays
+  open until the reason is written — STICKY) / short_rest (first clock-in less than 11 h after the last clock-out,
+  § 5 ArbZG: realtime, told at once). This replaces 1.9's 「near the limit is not pushed within the shift」.
+- no_show (services/relief): somebody accepted a relief shift and has not clocked in 15 min after its start (realtime,
+  site leads told at once)
+- no_break (6 h without a break pause, § 4 ArbZG; not at warehouses that run a WMS, where the work and its pauses are
+  not recorded in HR)
 - missing_clock_out (bad): clocked in 14+ h ago and never out
 - ops_unmatched: today's operation records that could not be matched to an employee (data break)
 - feed_silent (bad): a WMS / client feed with open jobs sent nothing for 20 min (data break)"""
@@ -38,14 +48,22 @@ from backend.services.work_jobs import job_view, utcnow
 LOCAL_TZ = None  # set lazily from the clock router to avoid an import cycle
 CATEGORY_LABELS = {
     "job_overdue": "任务超时", "job_risk": "任务有超时风险", "job_stalled": "任务停滞", "job_unstaffed": "任务无人开工",
-    "long_shift": "工时接近上限", "long_shift_limit": "已到每日 10 小时上限", "no_break": "超 6 小时未休息",
+    "staff_gap": "人手缺口", "no_show": "替岗未到",
+    "relief_due": "安排接班", "long_shift": "工时接近上限", "long_shift_limit": "已到每日 10 小时上限",
+    "overtime_case": "超时未下班", "short_rest": "休息不足 11 小时", "no_break": "超 6 小时未休息",
     "missing_clock_out": "漏打下班卡", "ops_unmatched": "作业记录未匹配员工", "feed_silent": "数据中断",
 }
 # 1.9: only blocking problems are pushed and escalated within the shift. The names reserved for the blocking rules of
 # later items (not on the nomination letter, AÜG workers at a struck site, Werk shift without a lead, work without a
 # placement, safety, no-show 15 min after the planned start) are listed so that they land in this tier when added.
-REALTIME_CATEGORIES = {"long_shift_limit", "not_nominated", "strike_aueg", "no_shift_lead", "unplaced_work", "safety",
-                       "no_show"}
+REALTIME_CATEGORIES = {"long_shift_limit", "overtime_case", "short_rest", "not_nominated", "strike_aueg", "no_shift_lead",
+                       "unplaced_work", "safety", "no_show"}
+# told the moment they are found (scan → _announce), not after the escalation delay
+ANNOUNCED_CATEGORIES = {"relief_due", "staff_gap", "long_shift", "long_shift_limit", "overtime_case", "short_rest", "no_show"}
+# a case, not a state: it does not close itself when the person has clocked out — the site manager closes it with the
+# written reason (routers/work_jobs.act_on_issue)
+STICKY_CATEGORIES = {"overtime_case"}
+CASE_ROLES = {"admin", "warehouse_manager", "wh", "mgr", "regional_manager", "operations_director"}
 SHIFT_END_ESCALATION = timedelta(days=2)
 RETIRED_CATEGORIES = ("idle",)  # person-level activity findings: removed with their stored rows
 
@@ -92,8 +110,18 @@ def findings(db: Session, now: datetime) -> list[dict]:
             if due - now < timedelta(minutes=30):
                 add(f"job_unstaffed:{job.id}", "job_unstaffed", "bad" if due < now else "warn", job.warehouse_code,
                     f"还没人开工：{name}", f"截止 {hhmm(due)}", job_id=job.id)
-    # people on site: last clock event per employee in the last two days
     today = datetime.now(_tz()).date()
+    from backend.services import staffing_gap
+    for site in staffing_gap.site_gaps(db, now):
+        add(f"staff_gap:{site['warehouse_code']}:{today}", "staff_gap", "warn", site["warehouse_code"],
+            f"人手缺口：还缺 {site['people_short']} 人",
+            f"照现在的进度，{len(site['jobs'])} 个任务到 {hhmm(site['until'])} 干不完，还差 {site['short_hours']:g} 个工时：现在叫人还来得及")
+    from backend.services import relief
+    for request, offer, employee in relief.no_shows(db, now):
+        add(f"no_show:relief:{offer.id}", "no_show", "bad", request.warehouse_code, "替岗的人没到",
+            f"接了 {hhmm(request.start_at)}–{hhmm(request.end_at)} 的临时班，开始 15 分钟后还没有打上班卡：打电话问一下，来不了就再要人",
+            person=employee.name, employee_id=employee.id)
+    # people on site: last clock event per employee in the last two days
     last: dict[int, ClockEvent] = {}
     for e in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.work_date >= today - timedelta(days=1))
                         .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all():
@@ -102,7 +130,7 @@ def findings(db: Session, now: datetime) -> list[dict]:
     for emp_id in exempt_employee_ids(db, list(last)):   # 组织层级: 董事长 / CEO are not subject to time recording
         last.pop(emp_id, None)
     on_site = {emp_id: e for emp_id, e in last.items() if e.clock_type == "in"}
-    from backend.services import shifts
+    from backend.services import shift_limits, shifts
     for emp_id, e in last.items():   # 1.1: a break that never ended is a 「漏打下班卡」
         if shifts.is_break(e) and shifts.state(db, emp_id, now.replace(tzinfo=timezone.utc))["state"] == "missing_clock_out":
             add(f"missing_clock_out:{e.id}", "missing_clock_out", "bad", e.warehouse_code, "漏打下班卡（休息后没回来）",
@@ -122,12 +150,30 @@ def findings(db: Session, now: datetime) -> list[dict]:
             if hours >= 14:
                 add(f"missing_clock_out:{e.id}", "missing_clock_out", "bad", e.warehouse_code, "漏打下班卡", f"{e.work_date} {e.clock_time[:5]} 上班后一直没有下班打卡", person=name, employee_id=emp_id)
                 continue
-            if hours >= 10:
-                add(f"long_shift_limit:{e.id}", "long_shift_limit", "bad", e.warehouse_code, "已到每日 10 小时上限",
-                    f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
-            elif hours >= 9.5:
-                add(f"long_shift:{e.id}", "long_shift", "warn", e.warehouse_code, "工时接近每日 10 小时上限",
-                    f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
+            # 到点必须下班: the day's working time (punched breaks not counted) against the daily limit. The key is the
+            # shift's first clock-in, so a break or a 换包 does not make a new finding (and no second message).
+            day = shift_limits.status(db, emp_id, now, e.work_date)
+            worked = day["worked_hours"] if day else hours
+            limit = shift_limits.daily_limit()
+            anchor, began = (start.id, start.clock_time[:5]) if start is not None else (e.id, e.clock_time[:5])
+            leave = shift_limits.local_hhmm(day["must_leave_at"]) if day else ""
+            if worked >= limit:
+                add(f"long_shift_limit:{anchor}", "long_shift_limit", "bad", e.warehouse_code, f"已到每日 {limit:g} 小时上限",
+                    f"{began} 上班，已工作 {worked:.1f} 小时：现在必须下班，活交给接班的人", person=name, employee_id=emp_id)
+                if worked >= limit + shift_limits.CASE_AFTER.total_seconds() / 3600:
+                    add(f"overtime_case:{anchor}", "overtime_case", "bad", e.warehouse_code, "超时未下班",
+                        f"{e.work_date} {began} 上班，已工作 {worked:.1f} 小时，过了 {limit:g} 小时上限还没有下班。"
+                        "驻仓经理写明为什么没有按时换下来", person=name, employee_id=emp_id)
+            elif worked >= shift_limits.warn_at():
+                add(f"long_shift:{anchor}", "long_shift", "warn", e.warehouse_code, f"工时接近每日 {limit:g} 小时上限",
+                    f"{began} 上班，已工作 {worked:.1f} 小时，最晚 {leave} 下班", person=name, employee_id=emp_id)
+            elif worked >= shift_limits.relief_at():
+                add(f"relief_due:{anchor}", "relief_due", "warn", e.warehouse_code, "安排接班",
+                    f"{began} 上班，已工作 {worked:.1f} 小时，最晚 {leave} 必须下班：现在安排接班的人", person=name, employee_id=emp_id)
+            if day and day["rest_short"] and now < day["rest_ok_at"]:
+                add(f"short_rest:{anchor}", "short_rest", "bad", e.warehouse_code, f"休息不足 {shift_limits.rest_minimum():g} 小时就上班",
+                    f"{began} 上班，离上一班下班只有 {day['rest_hours']:g} 小时（§ 5 ArbZG）："
+                    f"{shift_limits.local_hhmm(day['rest_ok_at'])} 以前不能派工，请让他下班休息", person=name, employee_id=emp_id)
             # § 4 ArbZG reminder from HR's own job sessions: meaningless where the work runs in a WMS (1.9)
             if hours >= 6 and e.warehouse_code not in wms_sites and not any(s.pause_reason == "break" for s in mine):
                 add(f"no_break:{e.id}", "no_break", "warn", e.warehouse_code, "超过 6 小时未登记休息", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
@@ -184,6 +230,73 @@ def _notify(db: Session, issue: LiveIssue, level: int) -> None:
     push_channels(db, f"{'【升级】' if level > 1 else ''}【问题监控·{label}】{issue.title}\n{body}")
 
 
+_WORKER_TEXT = {   # the worker reads the message in the language of the account (others: English)
+    "zh": ("请在 {leave} 前下班", "你今天已经工作 {worked} 小时。法律规定每天最多工作 {limit} 小时：请在 {leave} 前交接并打下班卡。"),
+    "de": ("Bitte bis {leave} ausstempeln", "Du hast heute schon {worked} Stunden gearbeitet. Gesetzlich sind höchstens {limit} Stunden am Tag erlaubt: bitte bis {leave} übergeben und ausstempeln."),
+    "en": ("Please clock out by {leave}", "You have worked {worked} hours today. The law allows at most {limit} hours a day: please hand over and clock out by {leave}."),
+    "ar": ("يرجى تسجيل الخروج قبل {leave}", "لقد عملت اليوم {worked} ساعة. يسمح القانون بـ {limit} ساعات في اليوم كحد أقصى: يرجى تسليم العمل وتسجيل الخروج قبل {leave}."),
+}
+
+
+def _site_managers(db: Session, issue: LiveIssue) -> list:
+    return [u for u in site_leads(db, issue) if u.role == "warehouse_manager"]
+
+
+def _tell_leads(db: Session, issue: LiveIssue, extra: str = "", urgent: bool = False) -> None:
+    """The site leads now (HR for an office clock point), naming the person; the team chat too."""
+    label = CATEGORY_LABELS.get(issue.category, issue.category)
+    who = f"{issue.person}（{issue.warehouse_code or '—'}）" if issue.person else f"{issue.warehouse_code or '—'}：{issue.title}"
+    body = f"{issue.person + '：' if issue.person else ''}{issue.detail or ''}。" + (f"\n{extra}" if extra else "")
+    message = dict(sender="system", sender_display="问题监控", subject=f"[{label}] {who}"[:200], body=body, msg_type="alert",
+                   priority="urgent" if urgent else "high")
+    from backend.services.org import office_codes
+    if (issue.warehouse_code or "").upper() in office_codes(db):
+        db.add(SystemMessage(recipient_role="hr", **message))
+    else:
+        for u in site_leads(db, issue):
+            db.add(SystemMessage(recipient=u.username, **message))
+    from backend.services.notify import push_channels
+    push_channels(db, f"【问题监控·{label}】{who}\n{body}")
+
+
+def _announce(db: Session, issue: LiveIssue) -> None:
+    """到点必须下班 / 替岗: who is told the moment the finding appears (once per finding)."""
+    from backend.services import shift_limits
+    label = CATEGORY_LABELS.get(issue.category, issue.category)
+    who = f"{issue.person or ''}（{issue.warehouse_code or '—'}）"
+    if issue.category in ("relief_due", "staff_gap"):
+        _tell_leads(db, issue, "在「现场派工」里点「要人」：系统先问愿意接临时班的自有员工。")
+    elif issue.category == "long_shift":
+        employee = db.get(Employee, issue.employee_id) if issue.employee_id else None
+        account = db.get(User, employee.user_id) if employee is not None and employee.user_id else None
+        state = shift_limits.status(db, employee.id, utcnow()) if employee is not None else None
+        if account is not None and account.is_active and state is not None and state["must_leave_at"] is not None:
+            subject, body = _WORKER_TEXT.get(account.lang or "zh") or _WORKER_TEXT["en"]
+            values = {"leave": shift_limits.local_hhmm(state["must_leave_at"]), "worked": f"{state['worked_hours']:.1f}",
+                      "limit": f"{state['limit_hours']:g}"}
+            db.add(SystemMessage(sender="system", sender_display="问题监控", recipient=account.username, msg_type="alert",
+                                 priority="high", subject=subject.format(**values)[:200], body=body.format(**values)))
+    elif issue.category in ("long_shift_limit", "short_rest", "no_show"):
+        _tell_leads(db, issue, urgent=True)      # now, not after 15 minutes
+        issue.escalation = 1
+        from backend.services.org import office_codes
+        if issue.category == "long_shift_limit" and (issue.warehouse_code or "").upper() not in office_codes(db):
+            db.add(SystemMessage(sender="system", sender_display="问题监控", recipient_role="operations_director", msg_type="alert",
+                                 priority="urgent", subject=f"[{label}] {who}"[:200], body=f"{issue.person or ''}：{issue.detail or ''}"))
+    elif issue.category == "overtime_case":
+        managers = _site_managers(db, issue)
+        issue.escalation = 1                     # told now; unanswered after 45 minutes it goes up (scan)
+        issue.owner = "、".join(u.display_name or u.username for u in managers)[:100] or None
+        body = (f"{issue.person or ''}：{issue.detail or ''}。\n这个案件记在你名下：到「问题监控」点「处理完」，"
+                "写明为什么没有按时换下来、以后怎么避免。写了原因才能关闭。")
+        for u in managers:
+            db.add(SystemMessage(sender="system", sender_display="问题监控", recipient=u.username, msg_type="task", priority="urgent",
+                                 subject=f"[{label}] {who}：请写明原因"[:200], body=body))
+        if not managers:   # a site without a manager: the operations director takes it
+            db.add(SystemMessage(sender="system", sender_display="问题监控", recipient_role="operations_director", msg_type="task",
+                                 priority="urgent", subject=f"[{label}] {who}：这个仓库没有驻仓经理"[:200], body=body))
+
+
 def invalidate() -> None:
     """A job or shift changed: the next look at the monitor recomputes instead of waiting for the 20 s cache."""
     global _last_scan
@@ -200,18 +313,23 @@ def scan(db: Session, force: bool = False) -> None:
     # 1.9: no person-level activity history — retired rules' rows are deleted, not kept as closed history
     if db.scalar(select(func.count(LiveIssue.id)).where(LiveIssue.category.in_(RETIRED_CATEGORIES))):
         db.execute(delete(LiveIssue).where(LiveIssue.category.in_(RETIRED_CATEGORIES)))
+    from backend.services import relief
+    relief.expire(db, now)     # relief requests whose shift is over
     current = {f["key"]: f for f in findings(db, now)}
     rows = {r.key: r for r in db.scalars(select(LiveIssue).where(LiveIssue.key.in_(list(current) or ["-"]))).all()}
     for key, f in current.items():
         row = rows.get(key)
         if row is None:
-            db.add(LiveIssue(**f, status="open", first_seen=now, last_seen=now))
+            row = LiveIssue(**f, status="open", first_seen=now, last_seen=now)
+            db.add(row)
+            if row.category in ANNOUNCED_CATEGORIES:
+                _announce(db, row)
             continue
         if row.status == "auto_closed":  # came back
             row.status, row.first_seen, row.escalation, row.closed_at, row.closed_by = "open", now, 0, None, None
         row.last_seen, row.severity, row.title, row.detail, row.person, row.employee_id = now, f["severity"], f["title"], f["detail"], f["person"], f["employee_id"]
     for row in db.scalars(select(LiveIssue).where(LiveIssue.status.in_(["open", "acked"]))).all():
-        if row.key not in current:
+        if row.key not in current and row.category not in STICKY_CATEGORIES:   # a sticky case stays until closed with the reason
             row.status, row.closed_at, row.closed_by = "auto_closed", now, "系统（原因已消失）"
         elif row.status == "open":
             age = now - row.first_seen

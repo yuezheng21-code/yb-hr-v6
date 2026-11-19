@@ -9,11 +9,17 @@ import { Parallel } from '../components/viz/index.jsx';
 import JobCorrection from '../components/JobCorrection.jsx';
 import BadgeCards from '../components/BadgeCards.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
+import ReliefPanel from '../components/ReliefPanel.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
 const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, work_package_id: '', employee_ids: [] };
 
 /** 现场派工: the site manager creates jobs, assigns workers and watches each crew; also prints the clock-in QR. */
+// 到点必须下班: what the dispatcher sees on a person near the daily limit (GET /work-jobs/people)
+const limitNote = p => (p.rest_ok_at ? `休息不足，${p.rest_ok_at} 后才能派工`
+  : p.shift_level === 'limit' ? '已到上限，必须下班'
+    : p.shift_level && p.must_leave_at ? `最晚 ${p.must_leave_at} 下班` : '');
+
 export default function SiteDispatch({ token }) {
   const toast = useToast();
   const location = useLocation();
@@ -135,6 +141,9 @@ export default function SiteDispatch({ token }) {
         </div>
       </div>
 
+      {/* 替岗 (F-45 / F-46): the staffing gap forecast, 要人, the answers, the pool */}
+      <ReliefPanel token={token} warehouse={wh} packages={packages} types={siteTypes} />
+
       {showQr && (
         <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
           <div className="ab" style={{ justifyContent: 'space-between' }}><b>{wh} 打卡二维码</b>
@@ -165,6 +174,8 @@ export default function SiteDispatch({ token }) {
                   onClick={() => setPicked(x => x.includes(p.id) ? x.filter(i => i !== p.id) : [...x, p.id])}
                   title={p.on_site ? `${p.since} 上班${p.recorded_by ? `（${p.recorded_by} 代打）` : ''}` : p.on_site_elsewhere ? `在 ${p.on_site_elsewhere} 上班` : '今天未上班'}>
             <i className="sd-dot" />{p.name}{p.on_site ? ` · ${p.since}` : p.on_site_elsewhere ? ` · 在${p.on_site_elsewhere}` : ''}
+            {/* 到点必须下班: near or at the daily limit, or the 11 h rest not over (services/shift_limits) */}
+            {p.on_site && limitNote(p) && <em className={`sd-limit ${p.shift_level === 'limit' || p.rest_ok_at ? 'bad' : 'warn'}`}>{limitNote(p)}</em>}
           </button>
         ))}</div>
         <div className="tm" style={{ marginTop: 6 }}>绿点 = 今天已在本仓上班 · 已上班 {sitePeople.filter(p => p.on_site).length} / {sitePeople.length}</div>
@@ -188,7 +199,9 @@ export default function SiteDispatch({ token }) {
         </div>
         <div className="sd-people">{sitePeople.map(p => (
           <button key={p.id} type="button" className={`sd-person${form.employee_ids.includes(p.id) ? ' on' : ''}`}
-                  onClick={() => set('employee_ids', form.employee_ids.includes(p.id) ? form.employee_ids.filter(x => x !== p.id) : [...form.employee_ids, p.id])}>{p.name}</button>
+                  disabled={p.shift_level === 'limit' || !!p.rest_ok_at} title={limitNote(p) || undefined}
+                  onClick={() => set('employee_ids', form.employee_ids.includes(p.id) ? form.employee_ids.filter(x => x !== p.id) : [...form.employee_ids, p.id])}>{p.name}
+            {limitNote(p) && <em className={`sd-limit ${p.shift_level === 'limit' || p.rest_ok_at ? 'bad' : 'warn'}`}>{limitNote(p)}</em>}</button>
         ))}{!sitePeople.length && <span className="tm">该仓库还没有分配员工</span>}</div>
         <div className="ab" style={{ gap: 10, marginTop: 10 }}>
           <label className="ab" style={{ gap: 6 }}><input type="checkbox" checked={form.self_pick} onChange={e => set('self_pick', e.target.checked)} />本仓已上班的工人可以自己领</label>

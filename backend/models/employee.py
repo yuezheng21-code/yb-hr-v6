@@ -76,6 +76,9 @@ class Employee(Base):
     permit_restriction: Mapped[Optional[str]] = mapped_column(String(300))    # Nebenbestimmung (e.g. only for employer X)
     whatsapp: Mapped[Optional[str]] = mapped_column(String(30))
     wechat: Mapped[Optional[str]] = mapped_column(String(50))
+    # 替岗 (services/relief): the person said they take extra shifts at short notice — only then are they offered one.
+    # Voluntary (§ 12 TzBfG); set by the worker on the phone or by HR / the site lead on their word. NULL = no.
+    relief_available: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, unique=True)
     tax_mode: Mapped[Optional[str]] = mapped_column(String(50))   # 我方报税 / 供应商报税
     referrer_emp_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True)

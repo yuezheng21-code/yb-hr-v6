@@ -143,6 +143,7 @@ def _employees_for(db: Session, warehouse_code: str, ids: list[int], user: Optio
             raise HTTPException(400, f"{e.name} 未分配到仓库 {warehouse_code}，也没有派驻到这里的工作包")
     _require_placed(db, people, package_id)
     _refuse_aueg_unpackaged(db, package_id, people)   # 0.14
+    _refuse_past_limit(db, people)
     return list(people)
 
 
@@ -151,6 +152,16 @@ def _refuse_aueg_unpackaged(db: Session, package_id: Optional[int], people, day:
     refusal = unpackaged_aueg_refusal(db, package_id, people, day or datetime.now(OPERATIONAL_TIMEZONE).date())
     if refusal:
         raise HTTPException(403, refusal)
+
+
+def _refuse_past_limit(db: Session, people, *, to_worker: bool = False) -> None:
+    """到点必须下班 (services/shift_limits): nobody who has reached the day's 10 h, or whose 11 h rest before today's
+    first clock-in is not over, is dispatched or starts a job (off with the setting shift_limit_gate)."""
+    from backend.services import shift_limits
+    now = utcnow()
+    refusals = [r for r in (shift_limits.dispatch_refusal(db, e, now, to_worker=to_worker) for e in people) if r]
+    if refusals:
+        raise HTTPException(409, {"code": "shift_limit", "message": "；".join(refusals)})
 
 
 def _assign(db: Session, job: WorkJob, people: list[Employee], by: Optional[str]) -> None:
@@ -168,14 +179,21 @@ def site_people(warehouse_code: str, user: User = Depends(get_current_user), db:
     _dispatcher(user)
     code = require_site_scope(db, user, warehouse_code)
     _, person_ok = _team_filter(db, user)
+    from backend.services import shift_limits
+    now = utcnow()
     out = []
     for e in db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.name)).all():
         if code not in employee_site_codes(db, e) or not person_ok(e.id):
             continue
         clock = _on_site(db, e)
+        # 到点必须下班: hours worked today, and by when the person has to clock out (services/shift_limits)
+        day = shift_limits.status(db, e.id, now, clock.work_date) if clock else None
         out.append({"id": e.id, "name": e.name, "emp_no": e.emp_no, "source_type": e.source_type,
                     "on_site": bool(clock and clock.warehouse_code == code), "on_site_elsewhere": clock.warehouse_code if clock and clock.warehouse_code != code else None,
-                    "since": clock.clock_time[:5] if clock else None, "recorded_by": clock.recorded_by if clock else None})
+                    "since": clock.clock_time[:5] if clock else None, "recorded_by": clock.recorded_by if clock else None,
+                    "worked_hours": day["worked_hours"] if day else None, "shift_level": day["level"] if day else None,
+                    "must_leave_at": shift_limits.local_hhmm(day["must_leave_at"]) if day and day["must_leave_at"] else None,
+                    "rest_ok_at": shift_limits.local_hhmm(day["rest_ok_at"]) if day and day["rest_short"] and now < day["rest_ok_at"] else None})
     return out
 
 
@@ -883,7 +901,14 @@ def my_jobs(user: User = Depends(get_current_user), db: Session = Depends(get_db
                                 and (placement(db, employee.id, j.work_package_id) if j.work_package_id else not aueg_today))]
     active = db.scalar(select(WorkSession).where(WorkSession.employee_id == employee.id, WorkSession.ended_at.is_(None)))
     now = utcnow()
+    from backend.services import shift_limits
+    day = shift_limits.status(db, employee.id, now, clock.work_date) if clock else None
     return {"on_site": {"warehouse_code": clock.warehouse_code, "since": clock.clock_time} if clock else None,
+            # 到点必须下班: hours worked today and by when to clock out (level relief / warn / limit once near the limit)
+            "shift": {"worked_hours": day["worked_hours"], "limit_hours": day["limit_hours"], "level": day["level"],
+                      "must_leave_at": day["must_leave_at"].isoformat() + "Z" if day["must_leave_at"] else None,
+                      "rest_short": bool(day["rest_short"] and now < day["rest_ok_at"]),
+                      "rest_ok_at": day["rest_ok_at"].isoformat() + "Z" if day["rest_ok_at"] else None} if day else None,
             "active_job_id": active.job_id if active else None,
             "active_since": active.started_at.isoformat() + "Z" if active else None,
             # 0.14: the reasons of the job being worked on (pause applies to it): AÜG 「等指令」, else 「等甲方放行 / 工单」
@@ -905,6 +930,8 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
         raise HTTPException(409, "请先扫码上班打卡")
     if clock.warehouse_code != job.warehouse_code:
         raise HTTPException(409, f"你在 {clock.warehouse_code} 打卡，这个任务在 {job.warehouse_code}")
+    if not any(s.job_id == job.id for s in open_sessions(db, employee_id=employee.id)):
+        _refuse_past_limit(db, [employee], to_worker=True)   # the job being worked on can still be paused and finished
     member = db.scalar(select(WorkJobMember).where(WorkJobMember.job_id == job.id, WorkJobMember.employee_id == employee.id))
     if not member:
         if not job.self_pick:
@@ -1053,6 +1080,8 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
         crew_people = db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all()
         _require_placed(db, crew_people, job.work_package_id)
         _refuse_aueg_unpackaged(db, job.work_package_id, crew_people)   # 0.14
+        if body.action == "start":
+            _refuse_past_limit(db, crew_people)   # recording finished work afterwards stays possible
         warnings = _require_qualified(db, crew_people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
@@ -1209,6 +1238,39 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
     return {"generated_at": now.isoformat() + "Z", "pulse_from": slots[0].isoformat() + "Z", "warehouses": out}
 
 
+# ── 人手缺口 ────────────────────────────────────────────────────────────────
+
+@router.get("/gaps")
+def staffing_gaps(warehouse_code: Optional[str] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """人手缺口预测 (services/staffing_gap): per site of the caller, how many people are short from now until when at the
+    present pace, and the jobs behind it. A forecast from the live job data; nothing is stored."""
+    from backend.services import shift_limits, staffing_gap
+    _dispatcher(user)
+    visible = site_warehouse_codes(db, user)
+    codes = None if visible is None else set(visible)
+    if warehouse_code:
+        codes = {require_site_scope(db, user, warehouse_code)}
+    job_ok, _ = _team_filter(db, user)
+    names: dict[int, str] = {}
+    out = []
+    for site in staffing_gap.site_gaps(db, utcnow(), codes):
+        jobs = [g for g in site["jobs"] if job_ok(db.get(WorkJob, g["job_id"]))]
+        if not jobs:
+            continue
+        for g in jobs:
+            for person in g["leaving"]:
+                if person["employee_id"] not in names:
+                    employee = db.get(Employee, person["employee_id"])
+                    names[person["employee_id"]] = employee.name if employee else "?"
+        out.append({"warehouse_code": site["warehouse_code"], "people_short": sum(g["people_short"] for g in jobs),
+                    "short_hours": round(sum(g["short_hours"] for g in jobs), 1),
+                    "until": max(g["due_at"] for g in jobs).isoformat() + "Z",
+                    "jobs": [{**g, "due_at": g["due_at"].isoformat() + "Z",
+                              "leaving": [{"name": names[p["employee_id"]], "at": shift_limits.local_hhmm(p["at"])} for p in g["leaving"]]}
+                             for g in jobs]})
+    return out
+
+
 # ── problem monitor ─────────────────────────────────────────────────────────
 
 def _issue_dict(row: LiveIssue, screen: bool) -> dict:
@@ -1319,6 +1381,13 @@ def act_on_issue(issue_id: int, body: IssueActionIn, user: User = Depends(get_cu
         else:
             raise HTTPException(400, "请选择负责人")
     if body.action == "resolve":
+        from backend.services.live_issues import CASE_ROLES, STICKY_CATEGORIES
+        if row.category in STICKY_CATEGORIES:
+            # 超时未下班: in the site manager's name — closed by a manager, with the reason in writing
+            if user.role not in CASE_ROLES:
+                raise HTTPException(403, "这个案件要由驻仓经理（或区域经理、运营总监）写明原因后关闭")
+            if len((body.note or "").strip()) < 10:
+                raise HTTPException(400, "请写明为什么没有按时换下来、以后怎么避免（至少 10 个字）")
         if not (body.note or "").strip():
             raise HTTPException(400, "请写明处理结果")
         row.status, row.closed_by, row.closed_at = "resolved", _actor(user), now

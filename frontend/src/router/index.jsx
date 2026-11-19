@@ -35,6 +35,8 @@ export const NAV_ITEMS = [
   { group: '运营 · 工时考勤' },
   { key: 'schedules',       icon: Hourglass, labelKey: 'nav.schedules',        roles: ['admin','hr','mgr'] },
   { key: 'timesheets',      icon: Clock3, labelKey: 'nav.timesheets',       roles: ['admin','hr','wh','fin','mgr','sup'] },
+  // 超时分析 (F-43): long days by site / weekday / customer / person; backend OVERTIME_ANALYSIS_ROLES
+  { key: 'overtime_analysis', icon: BarChart3, label: '超时分析', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','ceo','chair'] },
   { key: 'clock_corrections', icon: Clock3, label: '打卡更正', roles: ['admin','hr','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager'] },
   { key: 'clock_cases', icon: ClipboardList, label: '工时更正案件', roles: ['admin','chair','ceo','operations_director','regional_manager','warehouse_manager','mgr','wh'] },
   { key: 'verifications',   icon: ClipboardList, label: '三方核验', roles: ['admin','hr','wh','fin','mgr','sup','worker','client'] },

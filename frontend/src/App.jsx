@@ -78,6 +78,7 @@ import SiteTablet from './pages/SiteTablet.jsx';
 import PermissionDelegation from './pages/PermissionDelegation.jsx';
 import RoleConfirm from './pages/RoleConfirm.jsx';
 import Prestart from './pages/Prestart.jsx';
+import OvertimeAnalysis from './pages/OvertimeAnalysis.jsx';
 import AppCenter from './pages/AppCenter.jsx';
 import OrgChart from './pages/OrgChart.jsx';
 import LiveBoard from './pages/LiveBoard.jsx';
@@ -109,6 +110,7 @@ const PATH_TO_KEY = {
   '/permission-delegation': 'permission_delegation',
   '/role-confirm': 'role_confirm',
   '/prestart': 'prestart',
+  '/overtime-analysis': 'overtime_analysis',
   '/record-gaps': 'record_gaps',   // 0.14 零计件与待归属
   '/site-access': 'site_access',   // 0.6 进场与待归属
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
@@ -183,6 +185,7 @@ const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
     <Route path="/permission-delegation" element={<ProtectedRoute><PermissionDelegation {...props} /></ProtectedRoute>} />
     <Route path="/role-confirm" element={<ProtectedRoute><RoleConfirm {...props} /></ProtectedRoute>} />
     <Route path="/prestart" element={<ProtectedRoute><Prestart {...props} /></ProtectedRoute>} />
+    <Route path="/overtime-analysis" element={<ProtectedRoute><OvertimeAnalysis {...props} /></ProtectedRoute>} />
     <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
     <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />
     <Route path="/quotations" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />
