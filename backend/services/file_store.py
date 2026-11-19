@@ -54,6 +54,63 @@ def _clean_name(name: str) -> str:
     return base[:200]
 
 
+def _s3_config() -> dict:
+    """Resolve optional S3 / Cloudflare R2 object storage settings.
+    Prefers FILE_S3_* variables and optionally reuses BACKUP_S3_* credentials when FILE_S3_BUCKET is set
+    or FILE_S3_REUSE_BACKUP_BUCKET=1 is enabled.
+    """
+    reuse_backup = os.getenv("FILE_S3_REUSE_BACKUP_BUCKET", "").strip().lower() in {"1", "true", "yes", "on"}
+    bucket = (os.getenv("FILE_S3_BUCKET") or (os.getenv("BACKUP_S3_BUCKET") if reuse_backup else "") or "").strip()
+    access_key = (os.getenv("FILE_S3_ACCESS_KEY_ID") or os.getenv("BACKUP_S3_ACCESS_KEY_ID") or "").strip()
+    secret_key = (os.getenv("FILE_S3_SECRET_ACCESS_KEY") or os.getenv("BACKUP_S3_SECRET_ACCESS_KEY") or "").strip()
+    endpoint = (os.getenv("FILE_S3_ENDPOINT") or os.getenv("BACKUP_S3_ENDPOINT") or "").strip() or None
+    region = (os.getenv("FILE_S3_REGION") or os.getenv("BACKUP_S3_REGION") or "").strip() or None
+    style = (os.getenv("FILE_S3_URL_STYLE") or os.getenv("BACKUP_S3_URL_STYLE") or "auto").strip().lower()
+    if style == "virtual-host":
+        style = "virtual"
+    if style not in {"auto", "path", "virtual"}:
+        style = "auto"
+    prefix = (os.getenv("FILE_S3_PREFIX") or "yb-hr-files").strip("/")
+    enabled = bool(bucket and access_key and secret_key)
+    return {
+        "enabled": enabled,
+        "bucket": bucket,
+        "access_key": access_key,
+        "secret_key": secret_key,
+        "endpoint": endpoint,
+        "region": region,
+        "style": style,
+        "prefix": f"{prefix}/" if prefix else "",
+    }
+
+
+def _s3_client(cfg: dict):
+    import boto3
+    from botocore.config import Config
+    return boto3.client(
+        "s3",
+        endpoint_url=cfg["endpoint"],
+        region_name=cfg["region"],
+        aws_access_key_id=cfg["access_key"],
+        aws_secret_access_key=cfg["secret_key"],
+        config=Config(s3={"addressing_style": cfg["style"]}),
+    )
+
+
+def read_bytes(blob: FileBlob) -> bytes:
+    """Return raw file bytes from inline DB column or S3/R2 object storage."""
+    if blob.data is not None:
+        return bytes(blob.data)
+    if blob.storage_key:
+        cfg = _s3_config()
+        if not cfg["enabled"]:
+            raise HTTPException(500, "文件对象存储未配置，无法读取外部存储文件")
+        resp = _s3_client(cfg).get_object(Bucket=cfg["bucket"], Key=blob.storage_key)
+        body = resp["Body"].read()
+        return bytes(body)
+    return b""
+
+
 def store_bytes(db: Session, data: bytes, filename: str, content_type: Optional[str], user_name: str,
                 max_bytes: int = MAX_BYTES) -> FileBlob:
     name = _clean_name(filename)
@@ -68,8 +125,29 @@ def store_bytes(db: Session, data: bytes, filename: str, content_type: Optional[
     if sigs and not any(data.startswith(s) for s in sigs):
         raise HTTPException(400, f"文件内容与扩展名 {ext} 不符")
     ctype = mimetypes.guess_type(name)[0] or content_type or "application/octet-stream"
-    blob = FileBlob(filename=name, content_type=ctype, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
-                    data=data, uploaded_by=user_name)
+    digest = hashlib.sha256(data).hexdigest()
+
+    storage_key: Optional[str] = None
+    inline_data: Optional[bytes] = data
+    cfg = _s3_config()
+    if cfg["enabled"]:
+        day_prefix = datetime.utcnow().strftime("%Y/%m")
+        candidate_key = f"{cfg['prefix']}{day_prefix}/{digest[:16]}_{uuid4().hex[:8]}{ext}"
+        try:
+            _s3_client(cfg).put_object(
+                Bucket=cfg["bucket"],
+                Key=candidate_key,
+                Body=data,
+                ContentType=ctype,
+            )
+            storage_key = candidate_key
+            inline_data = None
+        except Exception as exc:
+            # Never fail an employee/finance upload over transient object-storage errors: fall back to PostgreSQL.
+            print(f"⚠ File S3 upload failed ({type(exc).__name__}), falling back to database blob")
+
+    blob = FileBlob(filename=name, content_type=ctype, size=len(data), sha256=digest,
+                    storage_key=storage_key, data=inline_data, uploaded_by=user_name)
     db.add(blob)
     db.flush()
     return blob
@@ -83,7 +161,7 @@ async def store_upload(db: Session, upload: UploadFile, user_name: str) -> FileB
 def file_response(blob: FileBlob, inline: bool = False) -> Response:
     disp = "inline" if inline and blob.content_type in ("application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif", "text/plain") else "attachment"
     return Response(
-        content=blob.data, media_type=blob.content_type,
+        content=read_bytes(blob), media_type=blob.content_type,
         headers={
             "Content-Disposition": f"{disp}; filename*=UTF-8''{quote(blob.filename)}",
             "X-Content-Type-Options": "nosniff",

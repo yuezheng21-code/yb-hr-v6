@@ -279,7 +279,31 @@ def switch_acting(
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response):
+def logout(
+    request: Request,
+    response: Response,
+    db: Optional[Session] = Depends(get_db),
+):
+    auth_header = request.headers.get("authorization", "")
+    raw_token = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ")
+        else request.cookies.get(SESSION_COOKIE_NAME)
+    )
+    if raw_token and isinstance(db, Session):
+        try:
+            from backend.middleware.auth import _decode_token
+            payload = _decode_token(raw_token)
+            uid = payload.get("sub")
+            if uid is not None:
+                account = db.get(User, int(uid))
+                if account is not None:
+                    now_ts = int(time.time())
+                    auth_ts = int(payload.get("auth_time") or payload.get("iat") or now_ts)
+                    account.token_revoked_before = max(now_ts, auth_ts, int(account.token_revoked_before or 0))
+                    db.commit()
+        except Exception:
+            db.rollback()
     response.delete_cookie(
         key=SESSION_COOKIE_NAME,
         httponly=True,

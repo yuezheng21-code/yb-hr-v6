@@ -49,5 +49,7 @@ class User(Base):
     # Legacy PIN data is retained for backward-compatible migrations but is not used for authentication.
     pin: Mapped[Optional[str]] = mapped_column(String(4), nullable=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Unix timestamp before which all issued session tokens are revoked (updated on logout / forced sign-out).
+    token_revoked_before: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     last_login: Mapped[Optional[datetime]] = mapped_column(nullable=True)

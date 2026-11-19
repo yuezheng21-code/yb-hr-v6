@@ -308,6 +308,11 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "users", "avatar_color", "VARCHAR(20) DEFAULT '#4f6ef7'")
         # users.bound_biz_line — restrict user to a specific business line
         _add_column_if_missing(conn, "users", "bound_biz_line", "VARCHAR(10)")
+        _add_column_if_missing(conn, "users", "token_revoked_before", "INTEGER")
+        _add_column_if_missing(conn, "file_blobs", "storage_key", "VARCHAR(500)")
+        if conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name = 'file_blobs' "
+                             "AND column_name = 'data' AND is_nullable = 'NO'")).fetchone():
+            conn.execute(text("ALTER TABLE file_blobs ALTER COLUMN data DROP NOT NULL"))
         # Customer legal identity used by the company lookup and invoice snapshot flow
         _add_column_if_missing(conn, "customers", "company_number", "VARCHAR(80)")
         _add_column_if_missing(conn, "customers", "legal_form", "VARCHAR(80)")

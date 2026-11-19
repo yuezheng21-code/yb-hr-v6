@@ -76,7 +76,10 @@ def get_current_user(
     # Tokens issued before this check existed carry no "pv"; they simply expire within the session timeout.
     if "pv" in payload and payload["pv"] != password_fingerprint(user):
         raise HTTPException(status_code=401, detail="Session ended after a password change")
-    request.state.auth_time = int(payload.get("auth_time") or payload.get("iat") or time.time())
+    auth_time = int(payload.get("auth_time") or payload.get("iat") or time.time())
+    if user.token_revoked_before and auth_time <= int(user.token_revoked_before):
+        raise HTTPException(status_code=401, detail="Session has been signed out")
+    request.state.auth_time = auth_time
     request.state.acting_id = None
     if payload.get("act"):
         # 身份切换: the request runs in the appointment's function while it is valid, else in the account's own role
