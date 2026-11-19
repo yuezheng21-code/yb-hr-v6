@@ -91,10 +91,10 @@ export function resetSessionGuard() {
   _sessionExpired = false;
 }
 
-export async function downloadCsv(path, token, filename) {
-  const headers = { 'Content-Type': 'application/json', 'Accept-Language': currentLanguage() };
+async function _downloadFile(path, token, filename, extraHeaders = {}) {
+  const headers = { 'Accept-Language': currentLanguage(), ...extraHeaders };
   if (token) headers['Authorization'] = 'Bearer ' + token;
-  const res = await fetch(path, { method: 'GET', headers });
+  const res = await fetch(path, { method: 'GET', headers, credentials: 'same-origin' });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Download failed' }));
     throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
@@ -103,26 +103,17 @@ export async function downloadCsv(path, token, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename || 'export.csv';
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
 }
 
+export async function downloadCsv(path, token, filename) {
+  return _downloadFile(path, token, filename || 'export.csv', { 'Content-Type': 'application/json' });
+}
+
 export async function downloadBlob(path, token, filename) {
-  const headers = { 'Accept-Language': currentLanguage() };
-  if (token) headers['Authorization'] = 'Bearer ' + token;
-  const res = await fetch(path, { method: 'GET', headers });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Download failed' }));
-    throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
-  }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename || 'export';
-  a.click();
-  URL.revokeObjectURL(url);
+  return _downloadFile(path, token, filename || 'export');
 }
 
 export function pollHealth(onReady, onStatusUpdate) {

@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext.jsx';
 import { useLang } from './context/LangContext.jsx';
 import { AppShell } from './components/layout/index.js';
 import TabBar from './components/layout/TabBar.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { PageTabContext, PageTabsControl } from './context/PageTabContext.jsx';
 import * as pageTabs from './services/pageTabs.js';
 import { NAV_ITEMS } from './router/index.jsx';
@@ -11,87 +12,96 @@ import { uiText } from './i18n/uiText.js';
 import { pollHealth } from './services/api.js';
 import { logout } from './services/auth.js';
 import { brandCompanyName, brandSystemName } from './brand.js';
-import Login from './pages/Login.jsx';
-import PasswordRecovery from './pages/PasswordRecovery.jsx';
-import Dashboard from './pages/Dashboard.jsx';
-import ExecutiveDashboard from './pages/ExecutiveDashboard.jsx';
-import RelationshipScorecards from './pages/RelationshipScorecards.jsx';
-import Attendance from './pages/Attendance.jsx';
-import HRManagement from './pages/HRManagement.jsx';
-import OvertimeRewards from './pages/OvertimeRewards.jsx';
-import ManagementReports from './pages/ManagementReports.jsx';
-import Timesheets from './pages/Timesheets.jsx';
-import ClockCorrectionCases from './pages/ClockCorrectionCases.jsx';
-import ClockCorrectionDesk from './pages/ClockCorrectionDesk.jsx';
-import Verifications from './pages/Verifications.jsx';
-import Schedules from './pages/Schedules.jsx';
-import Clock from './pages/Clock.jsx';
-import Settlements from './pages/Settlements.jsx';
-import Containers from './pages/Containers.jsx';
-import Quotations from './pages/Quotations.jsx';
-import Referrals from './pages/Referrals.jsx';
-import Commissions from './pages/Commissions.jsx';
-import Suppliers from './pages/Suppliers.jsx';
-import WarehouseRates from './pages/WarehouseRates.jsx';
-import AuditLogs from './pages/AuditLogs.jsx';
-import Dispatch from './pages/Dispatch.jsx';
-import Talent from './pages/Talent.jsx';
-import Recruit from './pages/Recruit.jsx';
-import Messages from './pages/Messages.jsx';
-import AdminDashboard from './pages/admin/AdminDashboard.jsx';
-import AdminWorkspace from './pages/admin/AdminWorkspace.jsx';
-import AdminFlows from './pages/admin/AdminFlows.jsx';
-import AutomationCenter from './pages/AutomationCenter.jsx';
-import Users from './pages/admin/Users.jsx';
-import Settings from './pages/admin/Settings.jsx';
-import Integrations from './pages/Integrations.jsx';
-import Operations from './pages/Operations.jsx';
-import ClientBI from './pages/ClientBI.jsx';
-import Performance from './pages/Performance.jsx';
-import PersonnelFile from './pages/PersonnelFile.jsx';
-import Templates from './pages/Templates.jsx';
-import Sop from './pages/Sop.jsx';
-import Landing from './pages/Landing.jsx';
-import Leads from './pages/Leads.jsx';
-import CustomerProjects from './pages/CustomerProjects.jsx';
-import Finance from './pages/Finance.jsx';
-import CashBook from './pages/CashBook.jsx';
-import WagePolicy from './pages/WagePolicy.jsx';
-import ShortTerm from './pages/ShortTerm.jsx';
-import ComplianceHub from './pages/ComplianceHub.jsx';
-import Research from './pages/Research.jsx';
-import UiTranslations from './pages/admin/UiTranslations.jsx';
-import Tickets from './pages/Tickets.jsx';
-import Inbox from './pages/Inbox.jsx';
-import SlaReports from './pages/SlaReports.jsx';
-import Ausbildung from './pages/Ausbildung.jsx';
-import Skills from './pages/Skills.jsx';
-import Mail from './pages/Mail.jsx';
-import Group from './pages/Group.jsx';
-import DeliverySetup from './pages/DeliverySetup.jsx';
-import CostModel from './pages/CostModel.jsx';
-import StaffingAssignments from './pages/StaffingAssignments.jsx';
-import MyPayslips from './pages/MyPayslips.jsx';
-import PersonnelChanges from './pages/PersonnelChanges.jsx';
-import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
-import SiteTablet from './pages/SiteTablet.jsx';
-import PermissionDelegation from './pages/PermissionDelegation.jsx';
-import RoleConfirm from './pages/RoleConfirm.jsx';
-import Prestart from './pages/Prestart.jsx';
-import OvertimeAnalysis from './pages/OvertimeAnalysis.jsx';
-import AppCenter from './pages/AppCenter.jsx';
-import OrgChart from './pages/OrgChart.jsx';
-import LiveBoard from './pages/LiveBoard.jsx';
-import SiteDispatch from './pages/SiteDispatch.jsx';
-import RecordGaps from './pages/RecordGaps.jsx';   // 0.14 零计件与待归属
-import SiteAccess from './pages/SiteAccess.jsx';   // 0.6 进场与待归属
-import IssueMonitor from './pages/IssueMonitor.jsx';
-import WorkStats from './pages/WorkStats.jsx';
-import WmsLinks from './pages/WmsLinks.jsx';
-import WarehouseOps from './pages/WarehouseOps.jsx';
 import { entrancePath } from './services/entrances.js';
-import QrClock from './components/QrClock.jsx';
-import RelationNetwork from './pages/RelationNetwork.jsx';
+
+const Login = lazy(() => import('./pages/Login.jsx'));
+const PasswordRecovery = lazy(() => import('./pages/PasswordRecovery.jsx'));
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
+const ExecutiveDashboard = lazy(() => import('./pages/ExecutiveDashboard.jsx'));
+const RelationshipScorecards = lazy(() => import('./pages/RelationshipScorecards.jsx'));
+const Attendance = lazy(() => import('./pages/Attendance.jsx'));
+const HRManagement = lazy(() => import('./pages/HRManagement.jsx'));
+const OvertimeRewards = lazy(() => import('./pages/OvertimeRewards.jsx'));
+const ManagementReports = lazy(() => import('./pages/ManagementReports.jsx'));
+const Timesheets = lazy(() => import('./pages/Timesheets.jsx'));
+const ClockCorrectionCases = lazy(() => import('./pages/ClockCorrectionCases.jsx'));
+const ClockCorrectionDesk = lazy(() => import('./pages/ClockCorrectionDesk.jsx'));
+const Verifications = lazy(() => import('./pages/Verifications.jsx'));
+const Schedules = lazy(() => import('./pages/Schedules.jsx'));
+const Clock = lazy(() => import('./pages/Clock.jsx'));
+const Settlements = lazy(() => import('./pages/Settlements.jsx'));
+const Containers = lazy(() => import('./pages/Containers.jsx'));
+const Quotations = lazy(() => import('./pages/Quotations.jsx'));
+const Referrals = lazy(() => import('./pages/Referrals.jsx'));
+const Commissions = lazy(() => import('./pages/Commissions.jsx'));
+const Suppliers = lazy(() => import('./pages/Suppliers.jsx'));
+const WarehouseRates = lazy(() => import('./pages/WarehouseRates.jsx'));
+const AuditLogs = lazy(() => import('./pages/AuditLogs.jsx'));
+const Dispatch = lazy(() => import('./pages/Dispatch.jsx'));
+const Talent = lazy(() => import('./pages/Talent.jsx'));
+const Recruit = lazy(() => import('./pages/Recruit.jsx'));
+const Messages = lazy(() => import('./pages/Messages.jsx'));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard.jsx'));
+const AdminWorkspace = lazy(() => import('./pages/admin/AdminWorkspace.jsx'));
+const AdminFlows = lazy(() => import('./pages/admin/AdminFlows.jsx'));
+const AutomationCenter = lazy(() => import('./pages/AutomationCenter.jsx'));
+const Users = lazy(() => import('./pages/admin/Users.jsx'));
+const Settings = lazy(() => import('./pages/admin/Settings.jsx'));
+const Integrations = lazy(() => import('./pages/Integrations.jsx'));
+const Operations = lazy(() => import('./pages/Operations.jsx'));
+const ClientBI = lazy(() => import('./pages/ClientBI.jsx'));
+const Performance = lazy(() => import('./pages/Performance.jsx'));
+const PersonnelFile = lazy(() => import('./pages/PersonnelFile.jsx'));
+const Templates = lazy(() => import('./pages/Templates.jsx'));
+const Sop = lazy(() => import('./pages/Sop.jsx'));
+const Landing = lazy(() => import('./pages/Landing.jsx'));
+const Leads = lazy(() => import('./pages/Leads.jsx'));
+const CustomerProjects = lazy(() => import('./pages/CustomerProjects.jsx'));
+const Finance = lazy(() => import('./pages/Finance.jsx'));
+const CashBook = lazy(() => import('./pages/CashBook.jsx'));
+const WagePolicy = lazy(() => import('./pages/WagePolicy.jsx'));
+const ShortTerm = lazy(() => import('./pages/ShortTerm.jsx'));
+const ComplianceHub = lazy(() => import('./pages/ComplianceHub.jsx'));
+const Research = lazy(() => import('./pages/Research.jsx'));
+const UiTranslations = lazy(() => import('./pages/admin/UiTranslations.jsx'));
+const Tickets = lazy(() => import('./pages/Tickets.jsx'));
+const Inbox = lazy(() => import('./pages/Inbox.jsx'));
+const SlaReports = lazy(() => import('./pages/SlaReports.jsx'));
+const Ausbildung = lazy(() => import('./pages/Ausbildung.jsx'));
+const Skills = lazy(() => import('./pages/Skills.jsx'));
+const Mail = lazy(() => import('./pages/Mail.jsx'));
+const Group = lazy(() => import('./pages/Group.jsx'));
+const DeliverySetup = lazy(() => import('./pages/DeliverySetup.jsx'));
+const CostModel = lazy(() => import('./pages/CostModel.jsx'));
+const StaffingAssignments = lazy(() => import('./pages/StaffingAssignments.jsx'));
+const MyPayslips = lazy(() => import('./pages/MyPayslips.jsx'));
+const PersonnelChanges = lazy(() => import('./pages/PersonnelChanges.jsx'));
+const WorkerMobilePortal = lazy(() => import('./pages/WorkerMobilePortal.jsx'));
+const SiteTablet = lazy(() => import('./pages/SiteTablet.jsx'));
+const PermissionDelegation = lazy(() => import('./pages/PermissionDelegation.jsx'));
+const RoleConfirm = lazy(() => import('./pages/RoleConfirm.jsx'));
+const Prestart = lazy(() => import('./pages/Prestart.jsx'));
+const OvertimeAnalysis = lazy(() => import('./pages/OvertimeAnalysis.jsx'));
+const AppCenter = lazy(() => import('./pages/AppCenter.jsx'));
+const OrgChart = lazy(() => import('./pages/OrgChart.jsx'));
+const LiveBoard = lazy(() => import('./pages/LiveBoard.jsx'));
+const SiteDispatch = lazy(() => import('./pages/SiteDispatch.jsx'));
+const RecordGaps = lazy(() => import('./pages/RecordGaps.jsx'));   // 0.14 零计件与待归属
+const SiteAccess = lazy(() => import('./pages/SiteAccess.jsx'));   // 0.6 进场与待归属
+const IssueMonitor = lazy(() => import('./pages/IssueMonitor.jsx'));
+const WorkStats = lazy(() => import('./pages/WorkStats.jsx'));
+const WmsLinks = lazy(() => import('./pages/WmsLinks.jsx'));
+const WarehouseOps = lazy(() => import('./pages/WarehouseOps.jsx'));
+const QrClock = lazy(() => import('./components/QrClock.jsx'));
+const RelationNetwork = lazy(() => import('./pages/RelationNetwork.jsx'));
+
+function PageFallback() {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 220 }}>
+      <div style={{ width: 26, height: 26, border: '3px solid var(--bd)', borderTopColor: 'var(--ac)', borderRadius: '50%', animation: 'spin 1s linear infinite' }} />
+    </div>
+  );
+}
 
 const PATH_TO_KEY = {
   '/automation': 'automation',
@@ -132,6 +142,8 @@ function ProtectedRoute({ children }) {
 const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
   const props = { token, user };
   return (
+    <ErrorBoundary>
+    <Suspense fallback={<PageFallback />}>
     <Routes location={loc}>
     <Route path="/worker" element={<Navigate to="/" replace />} />
     <Route path="/" element={<ProtectedRoute><Dashboard {...props} /></ProtectedRoute>} />
@@ -213,6 +225,8 @@ const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
     <Route path="/login" element={<Navigate to={entrancePath(new URLSearchParams(loc.search).get('entry'), user) || '/'} replace />} />
     <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
+    </ErrorBoundary>
   );
 });
 
@@ -371,15 +385,19 @@ export default function App() {
   // Public website: '/' for visitors, '/site' always
   const isPublicPath = location.pathname === '/site' || (location.pathname === '/' && (!token || !user));
   if (isPublicPath) {
-    return <Landing onLogin={(entrance) => navigate(token && user ? (entrancePath(entrance, user) || '/') : `/login${entrance ? `?entry=${entrance}` : ''}`)} />;
+    return (
+      <ErrorBoundary><Suspense fallback={<PageFallback />}>
+        <Landing onLogin={(entrance) => navigate(token && user ? (entrancePath(entrance, user) || '/') : `/login${entrance ? `?entry=${entrance}` : ''}`)} />
+      </Suspense></ErrorBoundary>
+    );
   }
 
   if (location.pathname === '/forgot-password' || location.pathname === '/reset-password') {
-    return <PasswordRecovery />;
+    return <ErrorBoundary><Suspense fallback={<PageFallback />}><PasswordRecovery /></Suspense></ErrorBoundary>;
   }
 
   if (!token || !user) {
-    return <Login onLogin={onLogin} srvReady={srvReady} srvStatus={srvStatus} srvErrDetail={srvErrDetail} />;
+    return <ErrorBoundary><Suspense fallback={<PageFallback />}><Login onLogin={onLogin} srvReady={srvReady} srvStatus={srvStatus} srvErrDetail={srvErrDetail} /></Suspense></ErrorBoundary>;
   }
 
   if (!srvReady) {
@@ -400,16 +418,24 @@ export default function App() {
   // Site QR scanned with the phone camera: confirm clock-in / clock-out, then go to the worker's jobs.
   if (location.pathname === '/clock' && qrParam) {
     const done = () => { try { sessionStorage.removeItem('pending_qr'); } catch { /* ignore */ } navigate(user.role === 'worker' ? '/my-jobs' : '/'); };
-    return <div style={{ minHeight: '100dvh', background: 'var(--bg)', padding: 16 }}><QrClock token={token} qr={qrParam} onDone={done} onCancel={done} /></div>;
+    return (
+      <div style={{ minHeight: '100dvh', background: 'var(--bg)', padding: 16 }}>
+        <ErrorBoundary><Suspense fallback={<PageFallback />}><QrClock token={token} qr={qrParam} onDone={done} onCancel={done} /></Suspense></ErrorBoundary>
+      </div>
+    );
   }
 
   if (user.role === 'worker' && location.pathname !== '/clock') {
-    return <WorkerMobilePortal token={token} user={user} onLogout={onLogout} />;
+    return <ErrorBoundary><Suspense fallback={<PageFallback />}><WorkerMobilePortal token={token} user={user} onLogout={onLogout} /></Suspense></ErrorBoundary>;
   }
 
   if (location.pathname === '/warehouse-terminal' || location.pathname === '/site-tablet') {
     if (!SITE_TABLET_ROLES.includes(user.role)) return <Navigate to="/" replace />;
-    return <SiteTablet token={token} user={user} onLogout={onLogout} onBack={() => navigate(user.role === 'wh' ? '/site-dispatch' : '/apps')} />;
+    return (
+      <ErrorBoundary><Suspense fallback={<PageFallback />}>
+        <SiteTablet token={token} user={user} onLogout={onLogout} onBack={() => navigate(user.role === 'wh' ? '/site-dispatch' : '/apps')} />
+      </Suspense></ErrorBoundary>
+    );
   }
 
   // External client accounts only have the warehouse dashboard and scoped verification page.
