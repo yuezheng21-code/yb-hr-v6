@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 import backend.database as database
 from backend.config import CORS_ORIGINS
 from backend.middleware.nul_guard import NulGuard, SafeJSONResponse, http_exception_response, validation_error_response
@@ -22,12 +23,13 @@ _db_ready = False
 _db_failed = False   # True when initialisation has permanently failed
 _db_error: str = ""
 _db_status: str = "starting"
+_bg_stop: threading.Event | None = None
 _automation_stop = None
 _MAX_DB_ATTEMPTS = 40  # 40 × (5s connect_timeout + 5s sleep) ≈ 400s max DB wait
 
 
 def _init_db_background():
-    global _db_ready, _db_failed, _db_error, _db_status, _automation_stop
+    global _db_ready, _db_failed, _db_error, _db_status, _bg_stop, _automation_stop
     import traceback as _tb
 
     try:
@@ -120,25 +122,27 @@ def _init_db_background():
         with _db_lock:
             _db_ready = True
             _db_status = "ok"
+        stop_event = _bg_stop or threading.Event()
+        _bg_stop = stop_event
         try:
             from backend.services.terminations import start_termination_job
-            start_termination_job()
+            start_termination_job(stop_event)
             from backend.services.live_issues import start_monitor_loop
-            start_monitor_loop()
+            start_monitor_loop(stop_event=stop_event)
             try:
                 from backend.services.mail_sync import start_mail_sync
-                start_mail_sync()
+                start_mail_sync(stop_event)
             except Exception as exc:
                 print(f"⚠ Mail sync did not start: {type(exc).__name__}")
         except Exception as exc:
             print(f"⚠ Termination job did not start: {type(exc).__name__}")
         try:
             from backend.services.backup_jobs import start_backup_scheduler
-            start_backup_scheduler()
+            start_backup_scheduler(stop_event)
         except Exception as exc:
             print(f"⚠ Backup scheduler did not start: {type(exc).__name__}")
         from backend.services.automation import start_scheduler
-        _automation_stop = start_scheduler(database.SessionLocal)
+        _automation_stop = start_scheduler(database.SessionLocal, stop_event=stop_event)
         print("🚀 Application fully ready — Shenyi Industries operations platform")
     except Exception as exc:
         # Public summary only (shown on the login page); the full traceback is in the logs.
@@ -156,12 +160,15 @@ _init_thread: threading.Thread | None = None
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global _init_thread
+    global _init_thread, _bg_stop
+    _bg_stop = threading.Event()
     _init_thread = threading.Thread(target=_init_db_background, daemon=True)
     _init_thread.start()
     try:
         yield
     finally:
+        if _bg_stop is not None:
+            _bg_stop.set()
         if _automation_stop is not None:
             _automation_stop.set()
         if _init_thread is not None and _init_thread.is_alive():
@@ -169,7 +176,22 @@ async def lifespan(application: FastAPI):
             _init_thread.join(timeout=30)
 
 
-app = FastAPI(title="神益实业 · 仓储运营与人力服务平台", version="7.0.0", lifespan=lifespan, default_response_class=SafeJSONResponse)
+_enable_docs_env = os.environ.get("ENABLE_DOCS", "").strip().lower()
+_enable_docs = (
+    _enable_docs_env in {"1", "true", "yes", "on"}
+    if _enable_docs_env
+    else not bool(os.environ.get("DATABASE_URL", "").strip())
+)
+
+app = FastAPI(
+    title="神益实业 · 仓储运营与人力服务平台",
+    version="7.0.0",
+    lifespan=lifespan,
+    default_response_class=SafeJSONResponse,
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -178,6 +200,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 @app.middleware("http")
@@ -199,13 +222,21 @@ async def db_readiness_gate(request: Request, call_next):
                 content={"detail": "系统正在启动，请稍候…"},
             )
     try:
-        return await call_next(request)
+        response = await call_next(request)
     except Exception:
         # Unhandled errors would otherwise drop the connection; return a readable 500
         # so the frontend can show a message, and log the traceback for Railway logs.
         import traceback
         traceback.print_exc()
-        return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请稍后重试或联系管理员"})
+        response = JSONResponse(status_code=500, content={"detail": "服务器内部错误，请稍后重试或联系管理员"})
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), geolocation=(self), microphone=()")
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    if request.url.scheme == "https" or forwarded_proto == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 # F-27: the 422 answer can echo input that cannot be encoded (half an emoji): it is cleaned first; so is every other JSON answer
@@ -231,10 +262,9 @@ def health():
         "version": "7.0.0",
         "time": datetime.now().isoformat(),
     }
-    # Always return 200 so Railway marks the deployment healthy as soon as
-    # uvicorn is accepting connections.  The db_readiness_gate middleware
-    # still blocks /api/* calls with 503 + Retry-After until _db_ready is True.
-    return body
+    # Return 503 until schema init & seed complete so Railway's zero-downtime rolling deploy
+    # keeps serving traffic from the previous healthy instance until this replica is ready.
+    return JSONResponse(content=body, status_code=200 if ready else 503)
 
 
 # ── V7 Routers (/api/v1/) ────────────────────────────────────────────
@@ -374,12 +404,21 @@ from backend.routers import automation as automation_v1
 app.include_router(automation_v1.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
+class _ImmutableStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        return response
+
+
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))
 _DIST_DIR = os.path.join(_REPO_ROOT, "frontend", "dist")
+_NO_CACHE_FILES = {"index.html", "sw.js", "registerSW.js", "manifest.webmanifest"}
 
 os.makedirs(_DIST_DIR, exist_ok=True)
 _ASSETS_DIR = os.path.join(_DIST_DIR, "assets")
-app.mount("/assets", StaticFiles(directory=_ASSETS_DIR if os.path.isdir(_ASSETS_DIR) else _DIST_DIR), name="assets")
+app.mount("/assets", _ImmutableStaticFiles(directory=_ASSETS_DIR if os.path.isdir(_ASSETS_DIR) else _DIST_DIR), name="assets")
 
 
 @app.get("/{full_path:path}")
@@ -390,10 +429,17 @@ def catch_all(full_path: str):
         candidate = os.path.realpath(os.path.join(_DIST_DIR, full_path))
         dist_root = os.path.realpath(_DIST_DIR)
         if candidate.startswith(dist_root + os.sep) and os.path.isfile(candidate):
-            return FileResponse(candidate)
+            base = os.path.basename(candidate)
+            if base in _NO_CACHE_FILES or base.endswith(".webmanifest"):
+                cache_control = "no-cache"
+            elif base.startswith("workbox-") and base.endswith(".js"):
+                cache_control = "public, max-age=31536000, immutable"
+            else:
+                cache_control = "public, max-age=86400"
+            return FileResponse(candidate, headers={"Cache-Control": cache_control})
     index = os.path.join(_DIST_DIR, "index.html")
     if os.path.exists(index):
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
     return JSONResponse({"status": "ok", "version": "7.0.0"})
 
 

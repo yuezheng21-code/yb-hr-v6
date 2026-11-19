@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, date, timedelta
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func
+from sqlalchemy import case, select, func
 from backend.database import get_db
 from backend.models.user import User
 from backend.models.employee import Employee
@@ -243,34 +243,29 @@ def margin_analysis(
 def referral_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_global_roles(user, {"admin", "hr", "fin"})
     """Referral program summary for dashboard."""
-    total = db.scalar(select(func.count(ReferralRecord.id))) or 0
-    active = db.scalar(
-        select(func.count(ReferralRecord.id)).where(
-            ReferralRecord.status.not_in(["cancelled", "completed", "submitted"])
-        )
-    ) or 0
-    completed = db.scalar(
-        select(func.count(ReferralRecord.id)).where(ReferralRecord.status == "completed")
-    ) or 0
-    total_paid = db.scalar(select(func.coalesce(func.sum(ReferralRecord.reward_total_paid), 0.0))) or 0.0
-    total_pending = db.scalar(select(func.coalesce(func.sum(ReferralRecord.reward_total_pending), 0.0))) or 0.0
-
     now = datetime.utcnow()
     first_day = now.replace(day=1)
-    this_month = db.scalar(
-        select(func.count(ReferralRecord.id)).where(
-            ReferralRecord.submitted_at >= first_day,
-            ReferralRecord.status != "cancelled",
+    row = db.execute(
+        select(
+            func.count(ReferralRecord.id).label("total"),
+            func.coalesce(func.sum(case((ReferralRecord.status.not_in(["cancelled", "completed", "submitted"]), 1), else_=0)), 0).label("active"),
+            func.coalesce(func.sum(case((ReferralRecord.status == "completed", 1), else_=0)), 0).label("completed"),
+            func.coalesce(func.sum(ReferralRecord.reward_total_paid), 0.0).label("total_paid"),
+            func.coalesce(func.sum(ReferralRecord.reward_total_pending), 0.0).label("total_pending"),
+            func.coalesce(func.sum(case(
+                ((ReferralRecord.submitted_at >= first_day) & (ReferralRecord.status != "cancelled"), 1),
+                else_=0,
+            )), 0).label("this_month"),
         )
-    ) or 0
+    ).one()
 
     return {
-        "total": total,
-        "active": active,
-        "completed": completed,
-        "this_month": this_month,
-        "total_paid": round(float(total_paid), 2),
-        "total_pending": round(float(total_pending), 2),
+        "total": int(row.total or 0),
+        "active": int(row.active or 0),
+        "completed": int(row.completed or 0),
+        "this_month": int(row.this_month or 0),
+        "total_paid": round(float(row.total_paid or 0.0), 2),
+        "total_pending": round(float(row.total_pending or 0.0), 2),
     }
 
 
@@ -278,28 +273,28 @@ def referral_summary(user: User = Depends(get_current_user), db: Session = Depen
 def commission_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_global_roles(user, {"admin", "hr", "fin"})
     """Commission agreements summary for dashboard."""
-    total = db.scalar(select(func.count(CommissionRecord.id))) or 0
-    active = db.scalar(
-        select(func.count(CommissionRecord.id)).where(CommissionRecord.status == "active")
-    ) or 0
-    total_paid = db.scalar(select(func.coalesce(func.sum(CommissionRecord.total_paid), 0.0))) or 0.0
-    total_pending = db.scalar(select(func.coalesce(func.sum(CommissionRecord.total_pending), 0.0))) or 0.0
+    row = db.execute(
+        select(
+            func.count(CommissionRecord.id).label("total"),
+            func.coalesce(func.sum(case((CommissionRecord.status == "active", 1), else_=0)), 0).label("active"),
+            func.coalesce(func.sum(CommissionRecord.total_paid), 0.0).label("total_paid"),
+            func.coalesce(func.sum(CommissionRecord.total_pending), 0.0).label("total_pending"),
+        )
+    ).one()
 
-    tier_counts = {}
-    for tier in ["bronze", "silver", "gold", "platinum"]:
-        count = db.scalar(
-            select(func.count(CommissionRecord.id)).where(
-                CommissionRecord.status == "active",
-                CommissionRecord.tier == tier,
-            )
-        ) or 0
-        tier_counts[tier] = count
+    tier_rows = db.execute(
+        select(CommissionRecord.tier, func.count(CommissionRecord.id))
+        .where(CommissionRecord.status == "active")
+        .group_by(CommissionRecord.tier)
+    ).all()
+    tier_map = {tier: int(cnt) for tier, cnt in tier_rows}
+    tier_counts = {tier: tier_map.get(tier, 0) for tier in ["bronze", "silver", "gold", "platinum"]}
 
     return {
-        "total": total,
-        "active": active,
-        "total_paid": round(float(total_paid), 2),
-        "total_pending": round(float(total_pending), 2),
+        "total": int(row.total or 0),
+        "active": int(row.active or 0),
+        "total_paid": round(float(row.total_paid or 0.0), 2),
+        "total_pending": round(float(row.total_pending or 0.0), 2),
         "tier_breakdown": tier_counts,
     }
 

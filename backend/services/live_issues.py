@@ -369,23 +369,30 @@ def weekly_report(db: Session, weeks: int, codes: Optional[set] = None) -> list[
 _LOOP_STARTED = False
 
 
-def start_monitor_loop(interval_seconds: int = 60) -> None:
+_LIVE_ISSUES_LOCK_ID = 497782013
+
+
+def start_monitor_loop(interval_seconds: int = 60, stop_event=None):
     """Find problems and escalate unhandled ones every minute, whether or not anyone has the monitor open."""
     import threading
-    import time
     global _LOOP_STARTED
+    stop = stop_event or threading.Event()
     if _LOOP_STARTED:
-        return
+        return stop
     _LOOP_STARTED = True
 
     def loop():
         from backend.database import SessionLocal
-        while True:
+        from backend.services.pg_lock import try_advisory_lock
+        while not stop.is_set():
             try:
-                with SessionLocal() as db:
-                    scan(db, force=True)
+                with try_advisory_lock(_LIVE_ISSUES_LOCK_ID) as acquired:
+                    if acquired:
+                        with SessionLocal() as db:
+                            scan(db, force=True)
             except Exception as exc:  # never kill the process over the monitor
                 print(f"⚠ problem monitor loop failed: {type(exc).__name__}: {exc}")
-            time.sleep(interval_seconds)
+            stop.wait(interval_seconds)
 
     threading.Thread(target=loop, name="yb-live-issues", daemon=True).start()
+    return stop

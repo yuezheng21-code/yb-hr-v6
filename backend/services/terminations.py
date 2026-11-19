@@ -395,20 +395,29 @@ def _run_due_jobs(db) -> None:
             print(f"⚠ HR job {label} failed: {type(exc).__name__}: {exc}")
 
 
-def _loop() -> None:
+_HR_JOB_LOCK_ID = 497782012
+
+
+def _loop(stop_event: threading.Event | None = None) -> None:
     from backend.database import SessionLocal
-    while True:
+    from backend.services.pg_lock import try_advisory_lock
+    stop = stop_event or threading.Event()
+    while not stop.is_set():
         try:
-            with SessionLocal() as db:
-                _run_due_jobs(db)
+            with try_advisory_lock(_HR_JOB_LOCK_ID) as acquired:
+                if acquired:
+                    with SessionLocal() as db:
+                        _run_due_jobs(db)
         except Exception as exc:  # never kill the process over a housekeeping job
             print(f"⚠ HR job loop failed: {type(exc).__name__}: {exc}")
-        time.sleep(3600)
+        stop.wait(3600)
 
 
-def start_termination_job() -> None:
+def start_termination_job(stop_event: threading.Event | None = None) -> threading.Event:
     global _STARTED
+    stop = stop_event or threading.Event()
     if _STARTED:
-        return
+        return stop
     _STARTED = True
-    threading.Thread(target=_loop, name="yb-terminations", daemon=True).start()
+    threading.Thread(target=_loop, args=(stop,), name="yb-terminations", daemon=True).start()
+    return stop

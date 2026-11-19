@@ -29,7 +29,23 @@ def _build_url() -> str:
 _url = _build_url()
 _is_sqlite = _url.startswith("sqlite")
 
-_connect_args = {"check_same_thread": False} if _is_sqlite else {}
+if _is_sqlite:
+    _connect_args: dict = {"check_same_thread": False}
+    _engine_kwargs: dict = {}
+else:
+    _connect_args = {
+        "connect_timeout": int(os.environ.get("DB_CONNECT_TIMEOUT", "10")),
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
+    _engine_kwargs = {
+        "pool_size": int(os.environ.get("DB_POOL_SIZE", "10")),
+        "max_overflow": int(os.environ.get("DB_MAX_OVERFLOW", "10")),
+        "pool_recycle": int(os.environ.get("DB_POOL_RECYCLE", "1800")),
+        "pool_timeout": int(os.environ.get("DB_POOL_TIMEOUT", "30")),
+    }
 
 
 def json_serializer(value) -> str:
@@ -45,6 +61,7 @@ engine = create_engine(
     pool_pre_ping=True,
     echo=False,
     json_serializer=json_serializer,
+    **_engine_kwargs,
 )
 
 if _is_sqlite:
