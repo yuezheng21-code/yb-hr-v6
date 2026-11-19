@@ -2908,5 +2908,20 @@
     "de": "Seit dem letzten Feierabend sind erst {0} Stunden vergangen (mindestens {1} Stunden Ruhezeit), Arbeit erst ab {2}:{3} möglich: bitte an die Lagerleitung wenden",
     "en": "Only {0} hours since your last clock-out (at least {1} hours of rest are required). You can start work from {2}:{3}: please see the site manager",
     "ar": "مرّت {0} ساعات فقط منذ آخر تسجيل خروج (يجب {1} ساعة راحة على الأقل). يمكنك بدء العمل من {2}:{3}: يرجى مراجعة مدير الموقع"
+  },
+  "这个页面没能打开": {
+    "de": "Diese Seite konnte nicht geöffnet werden",
+    "en": "This page could not be opened",
+    "ar": "تعذّر فتح هذه الصفحة"
+  },
+  "系统刚更新过，或者网络断了。刷新后就能打开；别的页面里没保存的内容请先保存。": {
+    "de": "Das System wurde gerade aktualisiert oder die Verbindung ist unterbrochen. Nach dem Neuladen lässt sich die Seite öffnen; bitte vorher nicht gespeicherte Eingaben auf anderen Seiten speichern.",
+    "en": "The system has just been updated, or the connection was lost. The page opens after a reload; please save anything unsaved on other pages first.",
+    "ar": "تم تحديث النظام للتو أو انقطع الاتصال. ستُفتح الصفحة بعد إعادة التحميل؛ يُرجى حفظ ما لم يُحفظ في الصفحات الأخرى أولاً."
+  },
+  "刷新页面": {
+    "de": "Seite neu laden",
+    "en": "Reload page",
+    "ar": "إعادة تحميل الصفحة"
   }
 }

@@ -241,7 +241,7 @@ def refresh_token(
     auth_time = getattr(request.state, "auth_time", None) or int(time.time())
     if time.time() - auth_time > SESSION_MAX_AGE_SECONDS:
         raise HTTPException(status_code=401, detail="会话已超过最长期限，请重新登录")
-    token = token_for(user, auth_time, getattr(request.state, "acting_id", None))
+    token = token_for(user, auth_time, getattr(request.state, "acting_id", None), getattr(request.state, "session_id", None))
     _set_session_cookie(response, request, token)
     return {"access_token": token, "token_type": "bearer"}
 
@@ -273,7 +273,7 @@ def switch_acting(
                     target_table="department_assignments", target_id=str(wanted or ""),
                     detail=json.dumps({"from": before["id"] if before else None, "to": wanted or None}, ensure_ascii=False)))
     db.commit()
-    token = token_for(user, auth_time, wanted or None)
+    token = token_for(user, auth_time, wanted or None, getattr(request.state, "session_id", None))
     _set_session_cookie(response, request, token)
     return {"access_token": token, "token_type": "bearer"}
 
@@ -290,17 +290,17 @@ def logout(
         if auth_header.lower().startswith("bearer ")
         else request.cookies.get(SESSION_COOKIE_NAME)
     )
+    # This device's session ends on the server too (a copied token is worthless afterwards); the account's sessions on
+    # other devices go on. An expired or foreign token has nothing to end: the cookie is cleared all the same.
     if raw_token and isinstance(db, Session):
         try:
-            from backend.middleware.auth import _decode_token
+            from backend.middleware.auth import _decode_token, end_session
             payload = _decode_token(raw_token)
             uid = payload.get("sub")
             if uid is not None:
-                account = db.get(User, int(uid))
+                account = db.get(User, int(uid), with_for_update=True)   # two logouts at once must both be kept
                 if account is not None:
-                    now_ts = int(time.time())
-                    auth_ts = int(payload.get("auth_time") or payload.get("iat") or now_ts)
-                    account.token_revoked_before = max(now_ts, auth_ts, int(account.token_revoked_before or 0))
+                    end_session(account, payload)
                     db.commit()
         except Exception:
             db.rollback()

@@ -24,7 +24,7 @@ from backend.models.personnel import EmployeeDocument, FileBlob
 from backend.models.user import User
 from backend.services import mail_service as M
 from backend.services import mail_sync as SYNC
-from backend.services.file_store import file_response, store_bytes
+from backend.services.file_store import file_response, read_bytes, store_bytes
 from backend.services.sequence import make_prefix, next_sequence_no
 
 router = APIRouter(prefix="/api/v1/mail", tags=["mail"])

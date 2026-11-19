@@ -58,6 +58,10 @@ def _s3_config() -> dict:
     """Resolve optional S3 / Cloudflare R2 object storage settings.
     Prefers FILE_S3_* variables and optionally reuses BACKUP_S3_* credentials when FILE_S3_BUCKET is set
     or FILE_S3_REUSE_BACKUP_BUCKET=1 is enabled.
+
+    Off unless configured, and not ready to be switched on for personnel files (review of 2026-11-19): the bytes are
+    stored as they are (the backups are encrypted, these are not), and nothing removes an object when its row is
+    deleted or the data is cleared (services/clean_start), so an erased file would stay in the bucket.
     """
     reuse_backup = os.getenv("FILE_S3_REUSE_BACKUP_BUCKET", "").strip().lower() in {"1", "true", "yes", "on"}
     bucket = (os.getenv("FILE_S3_BUCKET") or (os.getenv("BACKUP_S3_BUCKET") if reuse_backup else "") or "").strip()

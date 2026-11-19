@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
+from backend.middleware.text_gzip import TextGZipMiddleware
 import backend.database as database
 from backend.config import CORS_ORIGINS
 from backend.middleware.nul_guard import NulGuard, SafeJSONResponse, http_exception_response, validation_error_response
@@ -200,7 +200,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+# text only: a stored PDF / picture / video gains nothing and would hold up the other requests while it is compressed
+app.add_middleware(TextGZipMiddleware, minimum_size=1000)
 
 
 @app.middleware("http")

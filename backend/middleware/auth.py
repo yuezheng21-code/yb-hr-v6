@@ -4,6 +4,8 @@
 from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
+import json
+import secrets
 import time
 from typing import Optional
 import jwt
@@ -39,14 +41,49 @@ def password_fingerprint(user: User) -> str:
     return hashlib.sha256((user.password_hash or "").encode()).hexdigest()[:16]
 
 
-def token_for(user: User, auth_time: Optional[int] = None, acting_id: Optional[int] = None) -> str:
-    """acting_id: the 兼任 appointment this session works in (services/acting.py); checked again on every request."""
+def token_for(user: User, auth_time: Optional[int] = None, acting_id: Optional[int] = None,
+              session_id: Optional[str] = None) -> str:
+    """acting_id: the 兼任 appointment this session works in (services/acting.py); checked again on every request.
+    session_id: one login on one device. A refreshed or switched token keeps it, so a logout ends exactly that session."""
     from backend.services.acting import primary_role
     claims = {"sub": str(user.id), "role": primary_role(user), "pv": password_fingerprint(user),
-              "auth_time": int(auth_time or time.time())}
+              "auth_time": int(auth_time or time.time()), "sid": session_id or secrets.token_hex(8)}
     if acting_id:
         claims["act"] = int(acting_id)
     return create_access_token(claims)
+
+
+# ── logout ends one session ─────────────────────────────────────────────────
+# A logout on one device must not sign the same account out everywhere (the site tablet keeps running while its manager
+# logs out at the desk). The ended sessions are kept on the user row, which every request loads anyway.
+MAX_ENDED_SESSIONS = 200
+
+
+def session_key(payload: dict) -> str:
+    """The session a token belongs to. Tokens from before the session id existed are told apart by their login second."""
+    return str(payload.get("sid") or f"t{int(payload.get('auth_time') or payload.get('iat') or 0)}")
+
+
+def ended_sessions(user: User) -> dict:
+    if not user.revoked_sessions:
+        return {}
+    try:
+        rows = json.loads(user.revoked_sessions)
+    except ValueError:
+        return {}
+    return rows if isinstance(rows, dict) else {}
+
+
+def end_session(user: User, payload: dict, now: Optional[float] = None) -> None:
+    """Remember the session of this token as ended, until none of its tokens can be valid any more: a session is
+    refreshed up to SESSION_MAX_AGE_SECONDS after the login and the last token then lives one more token lifetime."""
+    now = int(now or time.time())
+    auth_time = int(payload.get("auth_time") or payload.get("iat") or now)
+    rows = {key: until for key, until in ended_sessions(user).items() if isinstance(until, (int, float)) and until > now}
+    rows[session_key(payload)] = auth_time + SESSION_MAX_AGE_SECONDS + cfg.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    if len(rows) > MAX_ENDED_SESSIONS:   # the ones that expire last are the ones still worth refusing
+        rows = dict(sorted(rows.items(), key=lambda item: item[1])[-MAX_ENDED_SESSIONS:])
+    user.revoked_sessions = json.dumps(rows, separators=(",", ":"))
 
 
 def _decode_token(token: str) -> dict:
@@ -77,9 +114,10 @@ def get_current_user(
     if "pv" in payload and payload["pv"] != password_fingerprint(user):
         raise HTTPException(status_code=401, detail="Session ended after a password change")
     auth_time = int(payload.get("auth_time") or payload.get("iat") or time.time())
-    if user.token_revoked_before and auth_time <= int(user.token_revoked_before):
+    if user.revoked_sessions and session_key(payload) in ended_sessions(user):
         raise HTTPException(status_code=401, detail="Session has been signed out")
     request.state.auth_time = auth_time
+    request.state.session_id = session_key(payload)
     request.state.acting_id = None
     if payload.get("act"):
         # 身份切换: the request runs in the appointment's function while it is valid, else in the account's own role

@@ -122,7 +122,7 @@ class MenuTests(unittest.TestCase):
         page = read("pages/WarehouseOps.jsx")
         self.assertEqual(set(re.findall(r"'(\w+)'", re.search(r"export const OPS_ROLES = \[(.*?)\];", page).group(1))), wh_api.SITE_OPS_ROLES)
         app = read("App.jsx")
-        self.assertIn("import WarehouseOps from './pages/WarehouseOps.jsx';", app)
+        self.assertIn("const WarehouseOps = lazyPage(() => import('./pages/WarehouseOps.jsx'));", app)   # fetched when first opened
         self.assertIn('<Route path="/warehouse-ops" element={<ProtectedRoute><WarehouseOps {...props} /></ProtectedRoute>} />', app)
         self.assertIn("'/warehouse-ops': 'warehouse_ops'", app)
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import String, Boolean, Integer, ForeignKey
+from sqlalchemy import String, Boolean, Integer, ForeignKey, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.database import Base
 
@@ -49,7 +49,8 @@ class User(Base):
     # Legacy PIN data is retained for backward-compatible migrations but is not used for authentication.
     pin: Mapped[Optional[str]] = mapped_column(String(4), nullable=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Unix timestamp before which all issued session tokens are revoked (updated on logout / forced sign-out).
-    token_revoked_before: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Sessions ended by a logout, JSON {session key: unix time after which no token of it can be valid any more}
+    # (middleware/auth.end_session). One device's logout ends that device's session only.
+    revoked_sessions: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     last_login: Mapped[Optional[datetime]] = mapped_column(nullable=True)

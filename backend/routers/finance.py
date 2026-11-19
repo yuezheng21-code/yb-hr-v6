@@ -823,7 +823,7 @@ def _render_slip(db: Session, s: Payslip) -> bytes:
     if s.status == "issued" and s.document_id:
         d = db.get(EmployeeDocument, s.document_id)
         if d is not None:
-            return db.get(FileBlob, d.file_id).data
+            return read_bytes(db.get(FileBlob, d.file_id))
     emp = db.get(Employee, s.employee_id)
     return payslip_pdf(_company(db, _slip_employer(s, emp)), s, emp, json.loads(s.earnings or "[]"),
                        json.loads(s.statutory or "{}"), json.loads(s.other_deductions or "[]"))
