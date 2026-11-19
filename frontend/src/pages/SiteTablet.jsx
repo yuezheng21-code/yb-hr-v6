@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowLeftRight, Check, LogOut, Pause, Play, QrCode, ScanLine, Square, Users, Wifi, WifiOff, X } from 'lucide-react';
-import { api, apiClient } from '../services/api.js';
+import { api, fetchBlob } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
 import JobCorrection from '../components/JobCorrection.jsx';
@@ -95,10 +95,10 @@ function ClockWall({ token, wh }) {
     let alive = true, url = '';
     const load = async () => {
       try {
-        const r = await apiClient.get(`/api/v1/clock/kiosk/qr.png?warehouse_code=${encodeURIComponent(wh)}`, { responseType: 'blob', headers: { Authorization: `Bearer ${token}` } });
+        const blob = await fetchBlob(`/api/v1/clock/kiosk/qr.png?warehouse_code=${encodeURIComponent(wh)}`, token);
         if (!alive) return;
         if (url) URL.revokeObjectURL(url);
-        url = URL.createObjectURL(r.data);
+        url = URL.createObjectURL(blob);
         setImg(url);
       } catch { /* keep the last code; it stays valid for 90 s */ }
     };
