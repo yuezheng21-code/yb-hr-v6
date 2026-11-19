@@ -148,8 +148,9 @@ def list_backup_runs(db, limit: int = 30) -> list[dict]:
     return [_run_dict(row) for row in rows]
 
 
-def _scheduler_loop() -> None:
-    while True:
+def _scheduler_loop(stop_event: threading.Event | None = None) -> None:
+    stop = stop_event or threading.Event()
+    while not stop.is_set():
         cfg = configuration()
         if cfg["enabled"] and _SCHEDULER_LOCK.acquire(blocking=False):
             try:
@@ -179,13 +180,14 @@ def _scheduler_loop() -> None:
                 print(f"⚠ Scheduled backup check failed: {type(exc).__name__}")
             finally:
                 _SCHEDULER_LOCK.release()
-        threading.Event().wait(60)
+        stop.wait(60)
 
 
-def start_backup_scheduler() -> None:
+def start_backup_scheduler(stop_event: threading.Event | None = None) -> threading.Event:
     global _SCHEDULER_STARTED
+    stop = stop_event or threading.Event()
     if _SCHEDULER_STARTED or not configuration()["enabled"]:
-        return
+        return stop
     _SCHEDULER_STARTED = True
     try:
         db = SessionLocal()
@@ -195,4 +197,5 @@ def start_backup_scheduler() -> None:
             db.close()
     except Exception as exc:
         print(f"⚠ Stale backup run cleanup failed: {type(exc).__name__}")
-    threading.Thread(target=_scheduler_loop, name="yb-encrypted-backup", daemon=True).start()
+    threading.Thread(target=_scheduler_loop, args=(stop,), name="yb-encrypted-backup", daemon=True).start()
+    return stop

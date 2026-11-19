@@ -129,6 +129,8 @@ export default defineConfig({
         // under the 3 MiB precache ceiling (workbox.maximumFileSizeToCacheInBytes above).
         manualChunks(id) {
           if (/[\\/]src[\\/]i18n[\\/][^\\/]+\.json$/.test(id)) return 'i18n';
+          if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) return 'react-vendor';
+          if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) return 'icons';
           return undefined;
         },
       },

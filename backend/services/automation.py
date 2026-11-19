@@ -367,13 +367,19 @@ def run_due(session_factory, *, now=None):
                 logger.warning('scheduler_failed')
 
 
-def start_scheduler(session_factory):
+_AUTOMATION_LOCK_ID = 497782015
+
+
+def start_scheduler(session_factory, stop_event=None):
     import threading
-    stop = threading.Event()
+    from backend.services.pg_lock import try_advisory_lock
+    stop = stop_event or threading.Event()
     def loop():
         while not stop.is_set():
             try:
-                run_due(session_factory)
+                with try_advisory_lock(_AUTOMATION_LOCK_ID) as acquired:
+                    if acquired:
+                        run_due(session_factory)
             except Exception:
                 logger.warning('scheduler_failed')
             stop.wait(60)

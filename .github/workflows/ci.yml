@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend build & tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # the page tests render without a browser and read the global `navigator`, which Node has from 21 on
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run test:units
+      - run: npm run test:localization
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      # passlib / segno: the HR ↔ WMS tests start scripts of wms/, which need these two beyond the HR packages
+      # (the versions of wms/requirements.txt; its other pins differ from the HR ones and are not wanted here)
+      - run: pip install -r requirements.txt pytest pypdf passlib==1.7.4 segno==1.6.6
+      - name: Run backend test suite
+        env:
+          DISABLE_MAIL_SYNC: "1"
+        run: python -m pytest backend/tests -q

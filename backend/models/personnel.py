@@ -26,8 +26,10 @@ class FileBlob(Base):
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     size: Mapped[int] = mapped_column(Integer, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    # deferred: list queries never load file bytes
-    data: Mapped[bytes] = deferred(mapped_column(LargeBinary, nullable=False))
+    # Optional object-storage key (S3 / Cloudflare R2). When set, bytes live in the bucket instead of PostgreSQL.
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # deferred: list queries never load file bytes; nullable when offloaded to object storage
+    data: Mapped[Optional[bytes]] = deferred(mapped_column("data", LargeBinary, nullable=True))
     uploaded_by: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 

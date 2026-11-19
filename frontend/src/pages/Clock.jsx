@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
+import { useTabActive } from '../context/PageTabContext.jsx';
 import { hasPermission } from '../services/permissions.js';
 import ClockCorrections from '../components/ClockCorrections.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
@@ -97,10 +98,13 @@ export default function Clock({ token, user }) {
 
   useEffect(() => { loadOwn(); }, [loadOwn]);
 
+  const tabActive = useTabActive();
   useEffect(() => {
+    if (!tabActive) return undefined;
+    setNow(new Date());
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [tabActive]);
 
   useEffect(() => {
     if (!ownAvailable || !canReport) return;

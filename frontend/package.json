@@ -8,30 +8,28 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:localization": "node scripts/test-localization.mjs",
-    "test:units": "node --test scripts/test-automation-session.mjs scripts/test-offline-copy.mjs scripts/test-layout-guards.mjs scripts/test-clock-correction-form.mjs scripts/test-page-tabs.mjs",
+    "test:units": "node --test scripts/test-automation-session.mjs scripts/test-offline-copy.mjs scripts/test-layout-guards.mjs scripts/test-clock-correction-form.mjs scripts/test-page-tabs.mjs scripts/test-lazy-page.mjs",
     "audit:localization": "node scripts/audit-localization.cjs",
     "prebuild": "node scripts/generate-manifests.mjs",
     "generate:i18n": "node scripts/generate-ui-core.mjs"
   },
   "dependencies": {
     "@zxing/library": "^0.21.3",
-    "axios": "^1.7.0",
     "i18next": "^23.0.0",
     "lucide-react": "0.460.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-i18next": "^14.0.0",
-    "react-router-dom": "^6.26.2",
-    "zustand": "^4.5.0"
+    "react-router-dom": "^6.26.2"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.2",
+    "@babel/traverse": "7.29.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.0",
     "postcss": "^8.4.0",
     "tailwindcss": "^3.4.0",
     "vite": "^5.4.19",
-    "vite-plugin-pwa": "^1.2.0",
-    "@babel/parser": "7.29.2",
-    "@babel/traverse": "7.29.0"
+    "vite-plugin-pwa": "^1.2.0"
   }
 }

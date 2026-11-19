@@ -18,12 +18,18 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PORT=8000
 
-COPY requirements.txt .
+# Install OS packages before copying requirements.txt so dependency bumps keep this apt layer cached.
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY . .
+# Copy only runtime files needed by the HR service (excludes wms/, frontend/src/, backend/tests/, etc.).
+COPY backend/ ./backend/
+RUN rm -rf ./backend/tests
+COPY docs/ ./docs/
+COPY app.py start.sh ./
 # backend/main.py serves frontend/dist when present
 COPY --from=frontend /fe/dist ./frontend/dist
 RUN mkdir -p uploads && chmod +x start.sh

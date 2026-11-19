@@ -272,8 +272,8 @@ def list_employees(
     biz_line: Optional[str] = Query(None),
     source_type: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=5000),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

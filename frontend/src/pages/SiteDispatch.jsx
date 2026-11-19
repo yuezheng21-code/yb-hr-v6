@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { usePolling } from '../context/PageTabContext.jsx';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { IdCard, Printer, QrCode, UserPlus, X } from 'lucide-react';
-import { api, apiClient } from '../services/api.js';
+import { api, fetchBlob } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { JobBars } from './MyJobs.jsx';
 import { Parallel } from '../components/viz/index.jsx';
@@ -121,8 +121,8 @@ export default function SiteDispatch({ token }) {
     const w = window.open('', '_blank');  // open on the tap: after the download the browser would block it
     if (!w) { toast('浏览器拦截了打印窗口，请允许本站弹出窗口后重试', 'err'); return; }
     try {
-      const r = await apiClient.get(`/api/v1/clock/qr-codes/${q.id}/png`, { responseType: 'blob', headers: { Authorization: `Bearer ${token}` } });
-      const url = URL.createObjectURL(r.data);
+      const blob = await fetchBlob(`/api/v1/clock/qr-codes/${q.id}/png`, token);
+      const url = URL.createObjectURL(blob);
       w.document.write(`<title>打卡二维码 ${wh}</title><div style="font-family:sans-serif;text-align:center;padding:40px"><h1 style="letter-spacing:.2em">${wh} · 上下班打卡</h1><img src="${url}" style="width:360px"><p style="font-size:20px">用手机扫码 → 登录自己的账号 → 确认上班 / 下班</p><p style="color:#888">${q.label}</p></div>`);
       w.document.close();
       setTimeout(() => w.print(), 400);

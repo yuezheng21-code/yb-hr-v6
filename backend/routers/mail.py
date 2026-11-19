@@ -24,7 +24,7 @@ from backend.models.personnel import EmployeeDocument, FileBlob
 from backend.models.user import User
 from backend.services import mail_service as M
 from backend.services import mail_sync as SYNC
-from backend.services.file_store import file_response, store_bytes
+from backend.services.file_store import file_response, read_bytes, store_bytes
 from backend.services.sequence import make_prefix, next_sequence_no
 
 router = APIRouter(prefix="/api/v1/mail", tags=["mail"])
@@ -213,7 +213,7 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
         from backend.routers.personnel import _is_hr
         if not _is_hr(user) and _sick_file_ids(db, [blob.id]):
             raise HTTPException(404, "附件文件不存在")
-        return blob.filename, blob.data, blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
+        return blob.filename, read_bytes(blob), blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
     if kind == "invoice":
         from backend.routers.finance import _company
         from backend.services.finance_pdf import invoice_pdf
@@ -221,7 +221,7 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
         if inv is None:
             raise HTTPException(404, "发票不存在")
         if inv.file_id:
-            data = db.get(FileBlob, inv.file_id).data
+            data = read_bytes(db.get(FileBlob, inv.file_id))
         else:
             data = invoice_pdf(_company(db, inv.entity_id), inv, json.loads(inv.lines or "[]"), db.get(Customer, inv.customer_id))
         name = f"{inv.invoice_no or f'Entwurf_{inv.id}'}.pdf"
@@ -229,7 +229,7 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
     if kind == "document":
         doc = _personnel_document(db, user, oid)
         blob = db.get(FileBlob, doc.file_id)
-        return blob.filename, blob.data, blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
+        return blob.filename, read_bytes(blob), blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
     raise HTTPException(400, f"不支持的附件类型：{kind}")
 
 

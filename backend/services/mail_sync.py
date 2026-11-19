@@ -410,29 +410,38 @@ def sync_enabled_accounts(db: Session, limit: int = 100) -> dict[int, dict]:
     return out
 
 
-def _loop(minutes: int) -> None:
+_MAIL_SYNC_LOCK_ID = 497782014
+
+
+def _loop(minutes: int, stop_event: threading.Event | None = None) -> None:
     from backend.database import SessionLocal
-    while True:
+    from backend.services.pg_lock import try_advisory_lock
+    stop = stop_event or threading.Event()
+    while not stop.is_set():
         try:
-            with SessionLocal() as db:
-                res = sync_enabled_accounts(db)
-            new = sum(r["new"] for r in res.values())
-            errors = [f"{aid}: {r['error']}" for aid, r in res.items() if r["error"]]
-            if new or errors:
-                print(f"   mail sync: {new} new mail(s)" + (f"; errors: {'; '.join(errors)}" if errors else ""))
+            with try_advisory_lock(_MAIL_SYNC_LOCK_ID) as acquired:
+                if acquired:
+                    with SessionLocal() as db:
+                        res = sync_enabled_accounts(db)
+                    new = sum(r["new"] for r in res.values())
+                    errors = [f"{aid}: {r['error']}" for aid, r in res.items() if r["error"]]
+                    if new or errors:
+                        print(f"   mail sync: {new} new mail(s)" + (f"; errors: {'; '.join(errors)}" if errors else ""))
         except Exception as exc:  # never kill the process over a mailbox
             print(f"⚠ mail sync loop failed: {type(exc).__name__}: {exc}")
-        time.sleep(max(60, minutes * 60))
+        stop.wait(max(60, minutes * 60))
 
 
-def start_mail_sync() -> None:
+def start_mail_sync(stop_event: threading.Event | None = None) -> threading.Event:
     """Background IMAP sync every MAIL_SYNC_MINUTES (default 10). Skipped under tests or DISABLE_MAIL_SYNC=1."""
     global _STARTED
+    stop = stop_event or threading.Event()
     if _STARTED or os.environ.get("DISABLE_MAIL_SYNC") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
-        return
+        return stop
     _STARTED = True
     try:
         minutes = int(os.environ.get("MAIL_SYNC_MINUTES") or 10)
     except ValueError:
         minutes = 10
-    threading.Thread(target=_loop, args=(minutes,), name="yb-mail-sync", daemon=True).start()
+    threading.Thread(target=_loop, args=(minutes, stop), name="yb-mail-sync", daemon=True).start()
+    return stop

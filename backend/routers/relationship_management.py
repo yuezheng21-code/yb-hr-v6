@@ -29,7 +29,7 @@ from backend.models.timesheet import Timesheet
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.services.access import business_date, effective_warehouse_codes, scoped_employees
-from backend.services.file_store import normalize_upload_filename, store_bytes
+from backend.services.file_store import normalize_upload_filename, read_bytes, store_bytes
 
 
 router = APIRouter(prefix="/api/v1/relationships", tags=["relationship-management"])
@@ -823,7 +823,7 @@ def download_partner_document(
         raise HTTPException(404, "文件内容不存在")
     from urllib.parse import quote
     safe_name = quote(os.path.basename(blob.filename).replace('"', "").replace(chr(92), "_"))
-    return Response(content=blob.data, media_type=blob.content_type,
+    return Response(content=read_bytes(blob), media_type=blob.content_type,
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",
                              "X-Content-Type-Options": "nosniff"})
 

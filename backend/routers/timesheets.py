@@ -158,7 +158,7 @@ def list_timesheets(
     warehouse_code: Optional[str] = Query(None),
     employee_id: Optional[int] = Query(None),
     biz_line: Optional[str] = Query(None),
-    skip: int = 0, limit: int = 200,
+    skip: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=5000),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

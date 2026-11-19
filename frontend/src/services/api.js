@@ -2,42 +2,10 @@ import { currentLanguage } from '../i18n/locale.js';
 import { uiText } from '../i18n/uiText.js';
 /**
  * Unified API client for YB-HR-V7 backend.
- * Uses Axios with the HttpOnly session cookie.
+ * Uses native fetch with the HttpOnly session cookie.
  */
-import axios from 'axios';
 import { queueOfflineRequest } from './offlineQueue.js';
 
-// ── Axios instance ─────────────────────────────────────────────────
-export const apiClient = axios.create({
-  baseURL: '/',
-  timeout: 30000,
-  headers: { 'Content-Type': 'application/json' },
-});
-
-// Cookies authenticate ordinary requests; preserve an explicitly supplied bearer token.
-apiClient.interceptors.request.use((config) => {
-  config.headers['Accept-Language'] = currentLanguage();
-  const token = typeof config.headers.Authorization === 'string'
-    ? config.headers.Authorization.slice(7)
-    : null;
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
-
-// Auth error response interceptor
-apiClient.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      window.location.reload();
-    }
-    return Promise.reject(error);
-  }
-);
-
-// ── Legacy fetch-based api() for backward compatibility ────────────
 let _sessionExpired = false;
 
 export async function api(path, { method = 'GET', body, token, idempotencyKey, queueOnNetworkError = false, username } = {}) {
@@ -91,38 +59,37 @@ export function resetSessionGuard() {
   _sessionExpired = false;
 }
 
-export async function downloadCsv(path, token, filename) {
-  const headers = { 'Content-Type': 'application/json', 'Accept-Language': currentLanguage() };
+export async function fetchBlob(path, token, extraHeaders = {}) {
+  const headers = { 'Accept-Language': currentLanguage(), ...extraHeaders };
   if (token) headers['Authorization'] = 'Bearer ' + token;
-  const res = await fetch(path, { method: 'GET', headers });
+  const res = await fetch(path, { method: 'GET', headers, credentials: 'same-origin' });
   if (!res.ok) {
+    if (res.status === 401 && token && !_sessionExpired) {
+      _sessionExpired = true;
+      window.location.reload();
+    }
     const err = await res.json().catch(() => ({ detail: 'Download failed' }));
     throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
   }
-  const blob = await res.blob();
+  return res.blob();
+}
+
+async function _downloadFile(path, token, filename, extraHeaders = {}) {
+  const blob = await fetchBlob(path, token, extraHeaders);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename || 'export.csv';
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
 }
 
+export async function downloadCsv(path, token, filename) {
+  return _downloadFile(path, token, filename || 'export.csv', { 'Content-Type': 'application/json' });
+}
+
 export async function downloadBlob(path, token, filename) {
-  const headers = { 'Accept-Language': currentLanguage() };
-  if (token) headers['Authorization'] = 'Bearer ' + token;
-  const res = await fetch(path, { method: 'GET', headers });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Download failed' }));
-    throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
-  }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename || 'export';
-  a.click();
-  URL.revokeObjectURL(url);
+  return _downloadFile(path, token, filename || 'export');
 }
 
 export function pollHealth(onReady, onStatusUpdate) {

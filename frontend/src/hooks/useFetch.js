@@ -1,14 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
-import { apiClient } from '../services/api.js';
+import { api } from '../services/api.js';
 
 /**
- * Data-fetching hook backed by apiClient (Axios).
+ * Data-fetching hook backed by the unified fetch api() client.
  * Authentication is handled automatically by the HttpOnly session cookie, so no
  * token needs to be passed here.
  * @param {string} url  - API path to GET
- * @param {object} axiosConfig - Optional Axios request config (params, headers, etc.)
+ * @param {object} options - Optional api() options
  */
-export function useFetch(url, axiosConfig = {}) {
+export function useFetch(url, options = {}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -18,8 +18,8 @@ export function useFetch(url, axiosConfig = {}) {
     setLoading(true);
     setError(null);
     try {
-      const response = await apiClient.get(url, axiosConfig);
-      setData(response.data);
+      const response = await api(url, options);
+      setData(response);
     } catch (err) {
       setError(err.message || 'Fetch failed');
     } finally {
