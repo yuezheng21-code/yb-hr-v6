@@ -389,6 +389,8 @@ from backend.routers import work_jobs as work_jobs_v1  # noqa: E402
 app.include_router(work_jobs_v1.router)
 from backend.routers import relief as relief_v1  # noqa: E402
 app.include_router(relief_v1.router)   # 替岗: relief requests and offers to our own staff
+from backend.routers import onboarding_docs as onboarding_docs_v1  # noqa: E402
+app.include_router(onboarding_docs_v1.router)   # 入职材料: the new hire hands in, HR checks, the system follows up
 from backend.routers import wms_links as wms_links_v1  # noqa: E402
 app.include_router(wms_links_v1.router)
 from backend.routers import org as org_v1  # noqa: E402

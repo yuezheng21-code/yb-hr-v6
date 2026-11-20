@@ -18,6 +18,7 @@ from backend.models.audit_log import AuditLog
 from backend.models.first_attendance_case import FirstAttendanceCase
 from backend.models.clock_correction_case import ClockCorrectionCase
 from backend.models.admin_workspace import AdminWorkflowRequest
+from backend.models.onboarding_docs import OnboardingCase
 from backend.services.access import require_employee_access, require_permission
 
 PAGE_SIZE = 200
@@ -26,11 +27,12 @@ PAGE_SIZE = 200
 MAX_BATCHES = 5
 INTERVAL = timedelta(hours=1)
 MODELS = {'first_attendance': FirstAttendanceCase, 'clock_cases': ClockCorrectionCase,
-          'materials': AdminWorkflowRequest}
+          'materials': AdminWorkflowRequest, 'onboarding_docs': OnboardingCase}
 ROLES = {
     'first_attendance': {'admin', 'hr'},
     'clock_cases': {'admin', 'chair', 'ceo', 'operations_director', 'regional_manager', 'warehouse_manager', 'mgr', 'wh'},
     'materials': {'admin', 'hr', 'fin', 'mgr', 'wh', 'office_admin'},
+    'onboarding_docs': {'admin', 'hr'},
 }
 logger = logging.getLogger('yb_hr.automation')
 # T-20 workflow canvas: run history kept per subscription, the stages of each source process in order, and how many
@@ -42,6 +44,7 @@ STAGE_ORDER = {
     'first_attendance': ['verifying', 'contacting', 'awaiting_evidence', 'hr_review', 'resolved'],
     'clock_cases': ['open', 'waiting_policy', 'rejected', 'withdrawn'],
     'materials': ['regional_review', 'operations_forward', 'admin_processing', 'completed', 'returned', 'rejected'],
+    'onboarding_docs': ['collecting', 'checking', 'complete', 'cancelled'],
 }
 
 
@@ -54,7 +57,7 @@ def require_template(user, template):
         raise HTTPException(404, 'Unknown workflow template')
     if not user.is_active or user.role not in ROLES[template]:
         raise HTTPException(403, 'Workflow unavailable for this account')
-    if template == 'first_attendance':
+    if template in ('first_attendance', 'onboarding_docs'):
         require_permission(user, 'personnel.read')
         require_permission(user, 'employees.read')
 
@@ -85,6 +88,11 @@ def source_view(db, user, template, row):
             revision = str(case.version)
             href = f'/employees/{row.employee_id}'
             terminal = state == 'resolved'
+        elif template == 'onboarding_docs':
+            # 入职材料 (F-47): only the stage and the version — never which items or what was handed in
+            require_employee_access(db, row.employee_id, user)
+            state, stage, revision = row.status, row.status, str(row.version)
+            href, terminal = f'/onboarding-docs?open={row.id}', state in {'complete', 'cancelled'}
         elif template == 'clock_cases':
             from backend.services.clock_correction_cases import _scope
             _scope(db, user, row.warehouse_code)
@@ -304,7 +312,7 @@ def flow(db, user, template):
     order = STAGE_ORDER[template]
     ordered = [{'key': key, 'count': stages.get(key, 0)} for key in order]
     ordered += [{'key': key, 'count': n} for key, n in sorted(stages.items()) if key not in order]
-    terminal = {'resolved', 'rejected', 'withdrawn', 'completed', 'returned'}
+    terminal = {'resolved', 'rejected', 'withdrawn', 'completed', 'returned', 'complete', 'cancelled'}
     return {'config': _config(row, template), 'runs': runs,
             'stages': [{**s, 'terminal': s['key'] in terminal} for s in ordered],
             'tracked': tracked, 'open': sum(s['count'] for s in ordered if s['key'] not in terminal),

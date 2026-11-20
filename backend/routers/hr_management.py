@@ -682,6 +682,17 @@ def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = 
                       "warehouse": person.primary_warehouse, "position": person.position,
                       "join_date": person.join_date.isoformat() if person.join_date else None,
                       "started": has_started, "ready": not missing, "blockers": missing})
+    # 入职材料 (F-47): how far each person's documents are — counts only, also for a site manager
+    from backend.services.onboarding_docs import site_progress
+    documents = site_progress(db, [row["employee_id"] for row in items])
+    # 代交: the manager of the site, or who edits the personnel file (routers/onboarding_docs._for_person) — nobody else
+    from backend.services.access import permissions as granted
+    mine = granted(user)
+    may_hand_in = user.role in PRESTART_SITE_ROLES or "*" in mine or {"personnel.read", "employees.write"} <= mine
+    for row in items:
+        row["documents"] = documents.get(row["employee_id"])
+        if row["documents"] is not None and not may_hand_in:
+            row["documents"]["can_hand_in"] = False
     items.sort(key=lambda r: (r["ready"], r["started"], r["join_date"] or "9999"))
     return {"items": items, "gate_enabled": prestart.gate_enabled(),
             "open": sum(1 for r in items if not r["ready"] and not r["started"])}

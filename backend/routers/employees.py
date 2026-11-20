@@ -459,6 +459,8 @@ def create_employee(
     role_change = follow_position(db, emp, user)   # the account takes the position's role (an office role: confirmed)
     from backend.services.account_sync import follow_record
     follow_record(db, emp, user, why="新建员工")   # 花名册 → 账号: name, e-mail, warehouse
+    from backend.services.onboarding_docs import open_on_hire
+    open_on_hire(db, emp, user.display_name)       # 入职材料 (F-47): what the roster does not have yet is asked for
 
     db.commit()
     db.refresh(emp)

@@ -14,8 +14,9 @@ export const WORKFLOWS = {
   first_attendance: { title: '首次未到岗跟进', path: '/employees', source: '人事已登记的案件', description: '跟进人事已登记的案件；缺打卡不会自动判定未到岗。' },
   clock_cases: { title: '工时异常跟进', path: '/clock-cases', source: '已登记的工时案件', description: '跟进工时更正案件；结算与工资仍通过原业务入口处理。' },
   materials: { title: '物料申请跟进', path: '/admin-flows', source: '已提交的物料申请', description: '跟进物料申请及审批进度，保留区域运营与行政的处理职责。' },
+  onboarding_docs: { title: '入职材料跟进', path: '/onboarding-docs', source: '已发出清单的入职材料', description: '跟进新人的入职材料：等提交、等人事核对；提醒本人由入职材料流程按日期自动发出。' },
 };
-export const STAGES = { verifying: '核实中', contacting: '联系中', awaiting_evidence: '等待补件', hr_review: '人事审核', resolved: '案件已结案', open: '待复核', waiting_policy: '待处理规则确认', rejected: '已拒绝', withdrawn: '已撤回', returned: '已退回', regional_review: '区域审批', operations_forward: '运营转交', admin_processing: '行政办理', completed: '流程已完成' };
+export const STAGES = { verifying: '核实中', contacting: '联系中', awaiting_evidence: '等待补件', hr_review: '人事审核', resolved: '案件已结案', open: '待复核', waiting_policy: '待处理规则确认', rejected: '已拒绝', withdrawn: '已撤回', returned: '已退回', regional_review: '区域审批', operations_forward: '运营转交', admin_processing: '行政办理', completed: '流程已完成', collecting: '等提交', checking: '等人事核对', complete: '材料已齐', cancelled: '已取消' };
 
 // the canvas data of one workflow did not load (its /flow request failed): say so instead of looking like "never run"
 const LOAD_FAILED = '这个流程的运行数据没有加载出来，请点「刷新」再试。';

@@ -2923,5 +2923,435 @@
     "de": "Seite neu laden",
     "en": "Reload page",
     "ar": "إعادة تحميل الصفحة"
+  },
+  "入职材料": {
+    "de": "Einstellungsunterlagen",
+    "en": "Onboarding documents",
+    "ar": "مستندات التوظيف"
+  },
+  "入职材料还差 {n} 项": {
+    "de": "Es fehlen noch {n} Einstellungsunterlagen",
+    "en": "{n} onboarding documents still missing",
+    "ar": "ما زال ينقص {n} من مستندات التوظيف"
+  },
+  "已过期 {n} 天，请今天提交": {
+    "de": "Seit {n} Tagen überfällig – bitte heute einreichen",
+    "en": "{n} days overdue – please hand in today",
+    "ar": "متأخرة {n} يوماً – يرجى التقديم اليوم"
+  },
+  "请在 {date} 前提交": {
+    "de": "Bitte bis {date} einreichen",
+    "en": "Please hand in by {date}",
+    "ar": "يرجى التقديم قبل {date}"
+  },
+  "重新提交": {
+    "de": "Erneut einreichen",
+    "en": "Hand in again",
+    "ar": "إعادة التقديم"
+  },
+  "上传失败，请再试一次": {
+    "de": "Hochladen fehlgeschlagen, bitte erneut versuchen",
+    "en": "Upload failed, please try again",
+    "ar": "فشل الرفع، يرجى المحاولة مرة أخرى"
+  },
+  "待提交": {
+    "de": "Offen",
+    "en": "To hand in",
+    "ar": "بانتظار التقديم"
+  },
+  "等人事核对": {
+    "de": "Wird von der Personalabteilung geprüft",
+    "en": "Waiting for HR's check",
+    "ar": "بانتظار مراجعة الموارد البشرية"
+  },
+  "已通过": {
+    "de": "Geprüft",
+    "en": "Accepted",
+    "ar": "تمت الموافقة"
+  },
+  "被退回": {
+    "de": "Zurückgegeben",
+    "en": "Sent back",
+    "ar": "أُعيد"
+  },
+  "不需要": {
+    "de": "Nicht nötig",
+    "en": "Not needed",
+    "ar": "غير مطلوب"
+  },
+  "不需要（欧盟 / 欧洲经济区 / 瑞士公民）": {
+    "de": "Nicht erforderlich (EU / EWR / Schweiz)",
+    "en": "Not required (EU / EEA / Swiss citizen)",
+    "ar": "غير مطلوب (مواطن الاتحاد الأوروبي / المنطقة الاقتصادية الأوروبية / سويسرا)"
+  },
+  "居留许可": {
+    "de": "Aufenthaltserlaubnis",
+    "en": "Residence permit",
+    "ar": "تصريح إقامة"
+  },
+  "欧盟蓝卡": {
+    "de": "Blaue Karte EU",
+    "en": "EU Blue Card",
+    "ar": "البطاقة الزرقاء الأوروبية"
+  },
+  "永久居留": {
+    "de": "Niederlassungserlaubnis / Daueraufenthalt-EU",
+    "en": "Settlement permit / EU long-term residence",
+    "ar": "إقامة دائمة"
+  },
+  "签证": {
+    "de": "Visum",
+    "en": "Visa",
+    "ar": "تأشيرة"
+  },
+  "过渡证明（Fiktionsbescheinigung）": {
+    "de": "Fiktionsbescheinigung",
+    "en": "Provisional residence document (Fiktionsbescheinigung)",
+    "ar": "شهادة إقامة مؤقتة (Fiktionsbescheinigung)"
+  },
+  "容忍居留（Duldung）": {
+    "de": "Duldung",
+    "en": "Temporary suspension of deportation (Duldung)",
+    "ar": "إقامة متسامح بها (Duldung)"
+  },
+  "人事已经核对通过。要改的话请联系人事。": {
+    "de": "Von der Personalabteilung geprüft. Für Änderungen bitte an die Personalabteilung wenden.",
+    "en": "Checked by HR. To change it, please contact HR.",
+    "ar": "تمت مراجعته من الموارد البشرية. للتعديل يرجى التواصل مع الموارد البشرية."
+  },
+  "这一项你不用交。": {
+    "de": "Das brauchst du nicht einzureichen.",
+    "en": "You do not need to hand this in.",
+    "ar": "لا تحتاج إلى تقديم هذا البند."
+  },
+  "护照或身份证。拍照上传可以让人事核对得更快（可选）。": {
+    "de": "Reisepass oder Personalausweis. Ein Foto beschleunigt die Prüfung (freiwillig).",
+    "en": "Passport or ID card. A photo speeds up HR's check (optional).",
+    "ar": "جواز السفر أو بطاقة الهوية. رفع صورة يسرّع المراجعة (اختياري)."
+  },
+  "不是欧盟 / 欧洲经济区 / 瑞士公民的，请拍居留许可的正反面。": {
+    "de": "Wer nicht EU-, EWR- oder Schweizer Staatsbürger ist: bitte Vorder- und Rückseite des Aufenthaltstitels fotografieren.",
+    "en": "If you are not an EU / EEA / Swiss citizen, please photograph the front and back of your residence permit.",
+    "ar": "إذا لم تكن من مواطني الاتحاد الأوروبي / المنطقة الاقتصادية الأوروبية / سويسرا، يرجى تصوير وجهي تصريح الإقامة."
+  },
+  "税号是 11 位数字，在税务局寄来的信或工资单上。": {
+    "de": "Die Steuer-ID hat 11 Ziffern und steht im Schreiben des Finanzamts oder auf der Lohnabrechnung.",
+    "en": "The tax ID has 11 digits; it is in the letter from the tax office or on a payslip.",
+    "ar": "الرقم الضريبي مكوّن من 11 رقماً، وتجده في خطاب مصلحة الضرائب أو في كشف الراتب."
+  },
+  "社保号在社保证（Sozialversicherungsausweis）或以前的工资单上。": {
+    "de": "Die Sozialversicherungsnummer steht auf dem Sozialversicherungsausweis oder einer früheren Lohnabrechnung.",
+    "en": "The social security number is on your social security card (Sozialversicherungsausweis) or an earlier payslip.",
+    "ar": "رقم التأمين الاجتماعي موجود في بطاقة التأمين الاجتماعي (Sozialversicherungsausweis) أو في كشف راتب سابق."
+  },
+  "写医保公司的名字，例如 AOK、TK、Barmer。有会员证明可以一起上传（可选）。": {
+    "de": "Name der Krankenkasse, z. B. AOK, TK, Barmer. Eine Mitgliedsbescheinigung kann mit hochgeladen werden (freiwillig).",
+    "en": "The name of your health insurer, e.g. AOK, TK, Barmer. You can add the membership certificate (optional).",
+    "ar": "اسم شركة التأمين الصحي، مثل AOK أو TK أو Barmer. يمكن رفع شهادة العضوية أيضاً (اختياري)."
+  },
+  "发工资用的账户。": {
+    "de": "Das Konto für die Lohnzahlung.",
+    "en": "The account your pay goes to.",
+    "ar": "الحساب الذي يُحوَّل إليه الراتب."
+  },
+  "叉车证等资格证书，有的话请上传（可选）。": {
+    "de": "Staplerschein und andere Nachweise – falls vorhanden, bitte hochladen (freiwillig).",
+    "en": "Forklift licence and other certificates – please upload them if you have any (optional).",
+    "ar": "رخصة الرافعة الشوكية وغيرها من الشهادات – يرجى رفعها إن وُجدت (اختياري)."
+  },
+  "查看": {
+    "de": "Ansehen",
+    "en": "View",
+    "ar": "عرض"
+  },
+  "拍照 / 选文件": {
+    "de": "Foto aufnehmen / Datei wählen",
+    "en": "Take photo / choose file",
+    "ar": "التقاط صورة / اختيار ملف"
+  },
+  "给人事的备注（没有这个号码的话，请在这里说明）": {
+    "de": "Hinweis an die Personalabteilung (falls du die Nummer nicht hast, bitte hier erklären)",
+    "en": "Note to HR (if you do not have this number, please explain here)",
+    "ar": "ملاحظة للموارد البشرية (إن لم يكن لديك هذا الرقم، يرجى التوضيح هنا)"
+  },
+  "给人事的备注": {
+    "de": "Hinweis an die Personalabteilung",
+    "en": "Note to HR",
+    "ar": "ملاحظة للموارد البشرية"
+  },
+  "你没有要交的入职材料。": {
+    "de": "Du musst keine Einstellungsunterlagen einreichen.",
+    "en": "You have no onboarding documents to hand in.",
+    "ar": "ليس لديك مستندات توظيف لتقديمها."
+  },
+  "你的入职材料人事都核对通过了。": {
+    "de": "Deine Einstellungsunterlagen sind geprüft und vollständig.",
+    "en": "HR has checked all your onboarding documents.",
+    "ar": "راجعت الموارد البشرية جميع مستندات توظيفك."
+  },
+  "已交 {done} / {all} 项，请在 {date} 前交齐。": {
+    "de": "{done} von {all} eingereicht – bitte bis {date} vervollständigen.",
+    "en": "{done} of {all} handed in – please complete by {date}.",
+    "ar": "تم تقديم {done} من {all} – يرجى الإكمال قبل {date}."
+  },
+  "这些资料只给人事看，用于办理雇佣和工资。": {
+    "de": "Diese Angaben sieht nur die Personalabteilung; sie werden für das Arbeitsverhältnis und die Lohnabrechnung gebraucht.",
+    "en": "Only HR sees this data; it is needed for your employment and payroll.",
+    "ar": "هذه البيانات يراها قسم الموارد البشرية فقط وتُستخدم للتوظيف والرواتب."
+  },
+  "还没填：{fields}": {
+    "de": "Es fehlt noch: {fields}",
+    "en": "Still missing: {fields}",
+    "ar": "لم يُملأ بعد: {fields}"
+  },
+  "没有这个号码的话，请在备注里说明。": {
+    "de": "Falls du die Nummer nicht hast, erkläre es bitte im Hinweis.",
+    "en": "If you do not have this number, please explain in the note.",
+    "ar": "إن لم يكن لديك هذا الرقم، يرجى التوضيح في الملاحظة."
+  },
+  "请先上传文件": {
+    "de": "Bitte zuerst eine Datei hochladen",
+    "en": "Please upload a file first",
+    "ar": "يرجى رفع ملف أولاً"
+  },
+  "个人信息": {
+    "de": "Persönliche Daten",
+    "en": "Personal details",
+    "ar": "البيانات الشخصية"
+  },
+  "身份证件": {
+    "de": "Ausweisdokument",
+    "en": "ID card / passport",
+    "ar": "الهوية / جواز السفر"
+  },
+  "居留 / 工作许可": {
+    "de": "Aufenthalts- / Arbeitserlaubnis",
+    "en": "Residence / work permit",
+    "ar": "تصريح الإقامة / العمل"
+  },
+  "税号": {
+    "de": "Steuer-ID",
+    "en": "Tax ID",
+    "ar": "الرقم الضريبي"
+  },
+  "社保号": {
+    "de": "SV-Nr.",
+    "en": "Social security number",
+    "ar": "رقم التأمين الاجتماعي"
+  },
+  "医疗保险": {
+    "de": "Krankenversicherung",
+    "en": "Health insurance",
+    "ar": "التأمين الصحي"
+  },
+  "工资账户": {
+    "de": "Bankverbindung",
+    "en": "Bank account",
+    "ar": "الحساب البنكي"
+  },
+  "资格证书": {
+    "de": "Qualifikationsnachweise",
+    "en": "Certificates",
+    "ar": "الشهادات"
+  },
+  "出生日期": {
+    "de": "Geburtsdatum",
+    "en": "Date of birth",
+    "ar": "تاريخ الميلاد"
+  },
+  "住址": {
+    "de": "Anschrift",
+    "en": "Address",
+    "ar": "العنوان"
+  },
+  "证件号": {
+    "de": "Ausweisnummer",
+    "en": "Document number",
+    "ar": "رقم الوثيقة"
+  },
+  "证件有效期": {
+    "de": "Gültigkeit des Ausweises",
+    "en": "Document valid until",
+    "ar": "صلاحية الوثيقة حتى"
+  },
+  "许可类型": {
+    "de": "Art des Aufenthaltstitels",
+    "en": "Type of permit",
+    "ar": "نوع التصريح"
+  },
+  "许可号码": {
+    "de": "Nummer des Aufenthaltstitels",
+    "en": "Permit number",
+    "ar": "رقم التصريح"
+  },
+  "许可有效期": {
+    "de": "Gültigkeit der Arbeitserlaubnis",
+    "en": "Permit valid until",
+    "ar": "صلاحية التصريح حتى"
+  },
+  "税级": {
+    "de": "Steuerklasse",
+    "en": "Tax class",
+    "ar": "الفئة الضريبية"
+  },
+  "医保公司": {
+    "de": "Krankenkasse",
+    "en": "Health insurer",
+    "ar": "شركة التأمين الصحي"
+  },
+  "户名": {
+    "de": "Kontoinhaber",
+    "en": "Account holder",
+    "ar": "صاحب الحساب"
+  },
+  "你没有要交的入职材料": {
+    "de": "Du musst keine Einstellungsunterlagen einreichen",
+    "en": "You have no onboarding documents to hand in",
+    "ar": "ليس لديك مستندات توظيف لتقديمها"
+  },
+  "没有这一项": {
+    "de": "Diesen Punkt gibt es nicht",
+    "en": "There is no such item",
+    "ar": "هذا البند غير موجود"
+  },
+  "这份入职材料已经取消": {
+    "de": "Diese Unterlagenabfrage wurde beendet",
+    "en": "This request for documents has been cancelled",
+    "ar": "أُلغي طلب المستندات هذا"
+  },
+  "这一项不需要上传文件": {
+    "de": "Für diesen Punkt wird keine Datei benötigt",
+    "en": "This item needs no file",
+    "ar": "هذا البند لا يحتاج إلى ملف"
+  },
+  "这一项已经办完，不能再改": {
+    "de": "Dieser Punkt ist abgeschlossen und kann nicht mehr geändert werden",
+    "en": "This item is finished and cannot be changed any more",
+    "ar": "هذا البند مكتمل ولا يمكن تعديله"
+  },
+  "请上传照片或 PDF": {
+    "de": "Bitte ein Foto oder ein PDF hochladen",
+    "en": "Please upload a photo or a PDF",
+    "ar": "يرجى رفع صورة أو ملف PDF"
+  },
+  "每一项最多 {0} 个文件：请先删掉不要的": {
+    "de": "Höchstens {0} Dateien pro Punkt: bitte zuerst eine nicht benötigte löschen",
+    "en": "At most {0} files per item: please delete one you do not need first",
+    "ar": "{0} ملفات كحد أقصى لكل بند: يرجى حذف ما لا تحتاجه أولاً"
+  },
+  "文件不存在": {
+    "de": "Datei nicht gefunden",
+    "en": "File not found",
+    "ar": "الملف غير موجود"
+  },
+  "这一项已经办完：要改请联系人事": {
+    "de": "Dieser Punkt ist abgeschlossen: für Änderungen bitte an die Personalabteilung wenden",
+    "en": "This item is finished: to change it, please contact HR",
+    "ar": "هذا البند مكتمل: للتعديل يرجى التواصل مع الموارد البشرية"
+  },
+  "请上传许可的照片（正反面）": {
+    "de": "Bitte Fotos des Aufenthaltstitels hochladen (Vorder- und Rückseite)",
+    "en": "Please upload photos of the permit (front and back)",
+    "ar": "يرجى رفع صور التصريح (الوجهان)"
+  },
+  "出生日期不是有效的日期": {
+    "de": "Das Geburtsdatum ist kein gültiges Datum",
+    "en": "The date of birth is not a valid date",
+    "ar": "تاريخ الميلاد ليس تاريخاً صحيحاً"
+  },
+  "证件有效期不是有效的日期": {
+    "de": "„Ausweis gültig bis“ ist kein gültiges Datum",
+    "en": "“Document valid until” is not a valid date",
+    "ar": "تاريخ صلاحية الوثيقة ليس تاريخاً صحيحاً"
+  },
+  "许可有效期不是有效的日期": {
+    "de": "„Aufenthaltstitel gültig bis“ ist kein gültiges Datum",
+    "en": "“Permit valid until” is not a valid date",
+    "ar": "تاريخ صلاحية التصريح ليس تاريخاً صحيحاً"
+  },
+  "许可类型不在可选范围里": {
+    "de": "Art des Aufenthaltstitels: bitte einen Eintrag aus der Liste wählen",
+    "en": "Type of permit: please choose one from the list",
+    "ar": "نوع التصريح: يرجى الاختيار من القائمة"
+  },
+  "税级不在可选范围里": {
+    "de": "Steuerklasse: bitte 1 bis 6 wählen",
+    "en": "Tax class: please choose 1 to 6",
+    "ar": "الفئة الضريبية: يرجى اختيار من 1 إلى 6"
+  },
+  "出生日期不对，请再核对": {
+    "de": "Das Geburtsdatum stimmt nicht, bitte prüfen",
+    "en": "The date of birth is not right, please check",
+    "ar": "تاريخ الميلاد غير صحيح، يرجى المراجعة"
+  },
+  "住址请写完整：街道、门牌号、邮编、城市": {
+    "de": "Bitte die vollständige Anschrift angeben: Straße, Hausnummer, PLZ, Ort",
+    "en": "Please give the full address: street, number, postcode, town",
+    "ar": "يرجى كتابة العنوان كاملاً: الشارع، رقم المنزل، الرمز البريدي، المدينة"
+  },
+  "证件号不对，请再核对": {
+    "de": "Die Ausweisnummer stimmt nicht, bitte prüfen",
+    "en": "The document number is not right, please check",
+    "ar": "رقم الوثيقة غير صحيح، يرجى المراجعة"
+  },
+  "证件有效期不对，请再核对": {
+    "de": "„Ausweis gültig bis“ stimmt nicht, bitte prüfen",
+    "en": "“Document valid until” is not right, please check",
+    "ar": "تاريخ صلاحية الوثيقة غير صحيح، يرجى المراجعة"
+  },
+  "许可有效期不对，请再核对": {
+    "de": "„Aufenthaltstitel gültig bis“ stimmt nicht, bitte prüfen",
+    "en": "“Permit valid until” is not right, please check",
+    "ar": "تاريخ صلاحية التصريح غير صحيح، يرجى المراجعة"
+  },
+  "请填写许可的有效期": {
+    "de": "Bitte angeben, bis wann der Aufenthaltstitel gilt",
+    "en": "Please enter until when the permit is valid",
+    "ar": "يرجى إدخال تاريخ انتهاء صلاحية التصريح"
+  },
+  "许可号码太长": {
+    "de": "Die Nummer des Aufenthaltstitels ist zu lang",
+    "en": "The permit number is too long",
+    "ar": "رقم التصريح طويل جداً"
+  },
+  "税号（Steuer-ID）是 {0} 位数字，这个号码不对：请对照税务局的信再核对": {
+    "de": "Die Steuer-ID hat {0} Ziffern; diese Nummer stimmt nicht: bitte mit dem Schreiben des Finanzamts vergleichen",
+    "en": "The tax ID has {0} digits; this number is not right: please compare it with the letter from the tax office",
+    "ar": "الرقم الضريبي مكوّن من {0} رقماً؛ هذا الرقم غير صحيح: يرجى مطابقته مع خطاب مصلحة الضرائب"
+  },
+  "社保号是 {0} 位（{1} 位数字 + {2} 个字母 + {3} 位数字），这个号码不对：请对照社保证再核对": {
+    "de": "Die Sozialversicherungsnummer hat {0} Stellen ({1} Ziffern + {2} Buchstabe + {3} Ziffern); diese Nummer stimmt nicht: bitte mit dem Sozialversicherungsausweis vergleichen",
+    "en": "The social security number has {0} characters ({1} digits + {2} letter + {3} digits); this number is not right: please compare it with your social security card",
+    "ar": "رقم التأمين الاجتماعي مكوّن من {0} خانة ({1} أرقام + {2} حرف + {3} أرقام)؛ هذا الرقم غير صحيح: يرجى مطابقته مع بطاقة التأمين الاجتماعي"
+  },
+  "请填写医保公司的名字": {
+    "de": "Bitte den Namen der Krankenkasse angeben",
+    "en": "Please enter the name of your health insurer",
+    "ar": "يرجى إدخال اسم شركة التأمين الصحي"
+  },
+  "IBAN 不对，请对照银行卡或网银再核对": {
+    "de": "Die IBAN stimmt nicht: bitte mit der Bankkarte oder dem Online-Banking vergleichen",
+    "en": "The IBAN is not right: please compare it with your bank card or online banking",
+    "ar": "رقم الآيبان غير صحيح: يرجى مطابقته مع البطاقة البنكية أو الخدمات المصرفية عبر الإنترنت"
+  },
+  "户名太长": {
+    "de": "Der Name des Kontoinhabers ist zu lang",
+    "en": "The account holder's name is too long",
+    "ar": "اسم صاحب الحساب طويل جداً"
+  },
+  "人事的说明：": {
+    "de": "Hinweis der Personalabteilung: ",
+    "en": "Note from HR: ",
+    "ar": "ملاحظة الموارد البشرية: "
+  },
+  "入职材料已提交，等人事核对": {
+    "de": "Einstellungsunterlagen eingereicht – werden von der Personalabteilung geprüft",
+    "en": "Onboarding documents handed in – waiting for HR's check",
+    "ar": "تم تقديم مستندات التوظيف – بانتظار مراجعة الموارد البشرية"
+  },
+  "你要交的都交了，等人事核对。": {
+    "de": "Du hast alles eingereicht – die Personalabteilung prüft es jetzt.",
+    "en": "You have handed in everything – HR is checking it now.",
+    "ar": "قدّمت كل المطلوب – الموارد البشرية تراجعه الآن."
   }
 }
