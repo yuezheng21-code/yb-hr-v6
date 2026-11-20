@@ -133,7 +133,7 @@ class OnboardingDocsTests(unittest.TestCase):
         self.db.flush()
         self.assertEqual(flow.open_case(self.db, late, "Hrone").due_date, DAY + timedelta(days=3))
         self.assertIsNone(flow.open_case(self.db, theirs, "Hrone"))
-        self.assertIn("代为录入", self.mail(role="hr")[-1].subject)
+        self.assertIn("要代交", self.mail(role="hr")[-1].subject)
         self.assertEqual(R.mine(self.hr, self.db), {"case": None, "items": []})       # an account without a record
 
     # ── 2 提交 / 3 核对 ──
@@ -338,6 +338,78 @@ class OnboardingDocsTests(unittest.TestCase):
         R.cancel_case(self.case.id, R.NoteIn(note="录错了人"), self.hr, self.db)
         self.assertIsNone(self.db.get(FileBlob, blob_id))
 
+    # ── handed in for the person (owner, 2026-11-20: 「可以由用人仓库的驻仓或者人事专员提交」) ──
+    def test_the_site_manager_or_hr_hands_in_for_the_person_and_does_not_get_it_back(self):
+        put = lambda code, values, user, remark=None: R.submit_for_person(self.eva.id, code, R.SubmitIn(values=values, remark=remark), user, self.db)
+        add = lambda code, user: asyncio.run(R.upload_for(self.eva.id, code, UploadFile(io.BytesIO(PNG), filename="ausweis.png"), user, self.db))
+        seen = R.for_person(self.eva.id, self.lead, self.db)
+        self.assertEqual((seen["employee"]["name"], seen["case"]["progress"]["missing"]), ("Eva", 6))
+        add("identity", self.lead)
+        out = put("identity", {"id_number": "L01X00T47", "id_valid_until": "2031-05-01"}, self.lead)
+        mine = next(i for i in out["items"] if i["code"] == "identity")
+        self.assertEqual((mine["status"], mine["values"], mine["submitted_by"], [f["name"].endswith(".png") for f in mine["files"]]),
+                         ("submitted", None, "Lead1", [True]))                       # typed, not shown again
+        self.assertNotIn("L01X00T47", json.dumps(out))
+        self.assertEqual((self.db.get(OnboardingCase, self.case.id).status, self.eva.id_number), ("checking", None))
+        told = self.mail(role="hr")[-1]
+        self.assertEqual(told.subject, "入职材料待核对：Eva（YB-1）")
+        self.assertIn("Lead1 替 Eva（YB-1） 交了入职材料", told.body)
+        events = [(e.kind, e.actor) for e in self.db.scalars(select(OnboardingEvent).where(OnboardingEvent.case_id == self.case.id).order_by(OnboardingEvent.id))]
+        self.assertEqual(events[-1], ("handed_in", "Lead1"))
+        # the wrong number is refused for the site manager as for the person
+        self.refused(lambda: put("bank", {"iban": "DE89370400440532013001"}, self.lead), 400, "IBAN")
+        # HR checks what the site handed in; the copy is filed under the name of who brought it in
+        self.accept("identity")
+        doc = self.db.scalar(select(EmployeeDocument).where(EmployeeDocument.category == "id_doc"))
+        self.assertEqual((self.eva.id_number, doc.uploaded_by), ("L01X00T47", "Lead1"))
+        self.refused(lambda: put("identity", {"id_number": "X1234567", "id_valid_until": "2031-05-01"}, self.lead), 409, "已经办完")
+        # what the person handed in is not changed by somebody else unseen; their own entry they may correct
+        self.hand_in("tax", {"tax_id": TAX})
+        self.refused(lambda: put("tax", {"tax_id": "47036892816"}, self.lead), 409, "已经有人交了")
+        self.upload("health")
+        self.hand_in("health", {"health_insurance": "AOK"})
+        self.refused(lambda: add("health", self.lead), 409, "已经有人交了")
+        put("bank", {"iban": IBAN}, self.lead)
+        put("bank", {"iban": IBAN, "account_holder": "Eva Muster"}, self.lead)
+        self.assertEqual(json.loads(self.item("bank").data)["account_holder"], "Eva Muster")
+        # HR may hand in without accepting (a second pair of eyes checks it)
+        put("social", {"social_security_no": SOCIAL}, self.hr)
+        self.assertEqual((self.item("social").status, self.item("social").submitted_by, self.eva.social_security_no), ("submitted", "Hrone", None))
+        # only the manager of the person's site, never the person's colleagues or another site
+        elsewhere = User(username="lead2", password_hash="x", display_name="Lead2", role="warehouse_manager", is_active=True,
+                         account_category="employee", bound_warehouse="WH2")
+        leader = User(username="tl1", password_hash="x", display_name="Tl1", role="team_leader", is_active=True, account_category="employee",
+                      bound_warehouse="WH1")
+        self.db.add_all([elsewhere, leader, Warehouse(code="WH2", name="Two", status="active")])
+        self.db.commit()
+        self.refused(lambda: R.for_person(self.eva.id, elsewhere, self.db), 404)
+        self.refused(lambda: put("permit", {"permit_type": "not_required"}, elsewhere), 404)
+        for stranger in (leader, self.omar_user):
+            self.refused(lambda: R.for_person(self.eva.id, stranger, self.db), 403)
+        self.refused(lambda: R.case_file(self.case.id, 1, self.lead, self.db), 403)       # the site never reads a file back
+        self.refused(lambda: R.for_person(self.omar.id, self.lead, self.db), 404, "没有在收入职材料")
+        offered = lambda user: next(r for r in H.prestart_overview(0, user, self.db)["items"] if r["employee_id"] == self.eva.id)["documents"]["can_hand_in"]
+        ops = User(username="ops1", password_hash="x", display_name="Ops1", role="mgr", is_active=True, account_category="employee",
+                   bound_warehouse="WH1")
+        self.db.add(ops)
+        self.db.commit()
+        self.assertEqual((offered(self.lead), offered(self.hr), offered(ops)), (True, True, False))   # the button only where it works
+        self.refused(lambda: R.for_person(self.eva.id, ops, self.db), 403)
+
+    def test_the_site_is_told_when_a_list_goes_out_and_that_it_may_hand_in(self):
+        note = self.mail("lead1")[0]
+        self.assertEqual(note.subject, "新人的入职材料：Eva（YB-1）（6 项，2026-11-28 前）")
+        self.assertIn("本人可以在手机上交；本人不方便的，你可以在「岗前准备」里点「代交」", note.body)
+        self.assertIn("提交后的内容只有人事能看", note.body)
+        self.assertIn("bring die Unterlagen zur Lagerleitung oder zur Personalabteilung", self.mail("eva")[0].body)
+        nobody = Employee(emp_no="YB-5", name="Ali", source_type="own", status="active", primary_warehouse="WH1", join_date=START)
+        self.db.add(nobody)
+        self.db.flush()
+        flow.open_case(self.db, nobody, "Hrone")
+        self.db.commit()
+        self.assertIn("本人没有登录账号，你可以在「岗前准备」里点「代交」", self.mail("lead1")[-1].body)
+        self.assertEqual(self.mail(role="hr")[-1].subject, "入职材料要代交：Ali（YB-5）")
+
     def test_the_automation_centre_follows_the_stage_only(self):
         self.assertIn("onboarding_docs", automation.available(self.hr))
         self.assertNotIn("onboarding_docs", automation.available(self.lead))
@@ -390,7 +462,12 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("const handingIn = location.pathname === '/my-onboarding';", portal)
         self.assertIn("<OnboardingBanner data={onboarding} onOpen={() => navigate('/my-onboarding')} />", portal)
         self.assertIn("onboarding_docs: { title: '入职材料跟进', path: '/onboarding-docs'", read("frontend/src/pages/AutomationCenter.jsx"))
-        self.assertIn("<Documents info={row.documents} />", read("frontend/src/pages/Prestart.jsx"))
+        prestart_page = read("frontend/src/pages/Prestart.jsx")
+        self.assertIn("<Documents info={row.documents} onHandIn={() => setHandIn({ id: row.employee_id, name: row.name })} />", prestart_page)
+        self.assertIn("{info.can_hand_in && <button", prestart_page)                    # 代交: the site hands in for the person
+        self.assertIn("const base = `/api/v1/onboarding-docs/for/${employee.id}`;", read("frontend/src/components/HandInFor.jsx"))
+        self.assertIn("{!forPerson && <button type=\"button\" className=\"mz-btn mz-btn-s\" onClick={() => view(file)}>",
+                      read("frontend/src/components/MyOnboarding.jsx"))                    # no way to read a file back from there
         # every way an employee comes into being opens the case, and the hourly job follows it up
         for path in ("backend/routers/personnel.py", "backend/routers/employees.py"):
             self.assertIn("open_on_hire(db, emp, user.display_name)", read(path))

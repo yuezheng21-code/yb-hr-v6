@@ -19820,9 +19820,6 @@
   "当天有派遣派驻：要人时选上他派驻的工作包才能问他": {
     "de": "An dem Tag in Arbeitnehmerüberlassung eingesetzt: nur mit dem Arbeitspaket des Einsatzes kann die Person gefragt werden"
   },
-  "录用后系统自动把清单发给新人：证件、居留许可、税号、社保号、医保、工资账户。新人在手机上逐项提交，人事在这里逐项核对：通过的资料直接写进花名册，文件归入人事档案；有问题就退回并写明原因。": {
-    "de": "Nach der Einstellung schickt das System der neuen Person automatisch die Liste: Ausweis, Aufenthaltstitel, Steuer-ID, Sozialversicherungsnummer, Krankenkasse, Bankverbindung. Die Person reicht die Punkte einzeln am Handy ein, die Personalabteilung prüft sie hier einzeln: Geprüfte Angaben gehen direkt in die Stammdaten, Dateien in die Personalakte; bei Fehlern wird der Punkt mit Begründung zurückgegeben."
-  },
   "系统自动跟进：截止日是入职前 {0} 天；截止前 {1} 天、{2} 天和当天提醒本人，过期后每 {3} 天再提醒，共 {4} 次；材料等核对超过 {5} 天提醒人事；过期第二天和入职前一天告知人事和驻仓经理。": {
     "de": "Automatische Nachverfolgung: Die Frist endet {0} Tage vor dem ersten Arbeitstag; die Person wird {1} Tage und {2} Tag vorher sowie am Fristtag erinnert, danach alle {3} Tage, insgesamt {4}-mal; warten Unterlagen länger als {5} Tage auf die Prüfung, wird die Personalabteilung erinnert; am Tag nach der Frist und am Tag vor dem ersten Arbeitstag werden Personalabteilung und Standortleitung informiert."
   },
@@ -19844,23 +19841,11 @@
   "清单已发": {
     "de": "Liste verschickt"
   },
-  "本人提交 {0}": {
-    "de": "Eingereicht {0}"
-  },
   "人事核对 {0}": {
     "de": "Geprüft {0}"
   },
   "等人事核对 {0} 项": {
     "de": "{0} Punkte warten auf die Prüfung"
-  },
-  "等本人提交 {0} 项，系统 {1} 再提醒": {
-    "de": "{0} Punkte fehlen noch, nächste Erinnerung am {1}"
-  },
-  "等本人提交 {0} 项，提醒已发完：请联系本人": {
-    "de": "{0} Punkte fehlen noch, alle Erinnerungen sind verschickt: bitte die Person kontaktieren"
-  },
-  "本人没有登录账号：请代为录入": {
-    "de": "Die Person hat kein Login: bitte für sie erfassen"
   },
   "材料齐了，接着办岗前准备": {
     "de": "Unterlagen vollständig, weiter mit der Arbeitsvorbereitung"
@@ -19894,9 +19879,6 @@
   },
   "这一项不适用": {
     "de": "Trifft nicht zu"
-  },
-  "本人 {0} {1} 提交": {
-    "de": "Von der Person am {0} um {1} eingereicht"
   },
   "本人的备注：": {
     "de": "Hinweis der Person: "
@@ -20015,9 +19997,6 @@
   "花名册里的资料已经齐了": {
     "de": "Die Stammdaten sind bereits vollständig"
   },
-  "本人没有能用的登录账号：请人事代为录入": {
-    "de": "Die Person hat kein nutzbares Login: bitte durch die Personalabteilung erfassen"
-  },
   "已通知本人重新提交": {
     "de": "Person zur erneuten Einreichung aufgefordert"
   },
@@ -20125,5 +20104,65 @@
   },
   "收集已取消": {
     "de": "Anforderung abgebrochen"
+  },
+  "录用后系统自动把清单发给新人：证件、居留许可、税号、社保号、医保、工资账户。材料由新人在手机上逐项提交，也可以由驻仓经理或人事代交；人事在这里逐项核对：通过的资料直接写进花名册，文件归入人事档案；有问题就退回并写明原因。": {
+    "de": "Nach der Einstellung schickt das System der neuen Person automatisch die Liste: Ausweis, Aufenthaltstitel, Steuer-ID, Sozialversicherungsnummer, Krankenkasse, Bankverbindung. Die Person reicht die Punkte einzeln am Handy ein, oder die Lagerleitung bzw. die Personalabteilung reicht sie für die Person ein; die Personalabteilung prüft sie hier einzeln: Geprüfte Angaben gehen direkt in die Stammdaten, Dateien in die Personalakte; bei Fehlern wird der Punkt mit Begründung zurückgegeben."
+  },
+  "提交 {0}": {
+    "de": "Eingereicht {0}"
+  },
+  "还差 {0} 项没交，系统 {1} 再提醒本人": {
+    "de": "{0} Punkte fehlen noch, nächste Erinnerung an die Person am {1}"
+  },
+  "还差 {0} 项没交，提醒已发完：请联系本人或代交": {
+    "de": "{0} Punkte fehlen noch, alle Erinnerungen sind verschickt: bitte die Person kontaktieren oder für sie einreichen"
+  },
+  "本人没有登录账号：请驻仓经理或人事代交": {
+    "de": "Die Person hat kein Login: bitte durch Lagerleitung oder Personalabteilung einreichen"
+  },
+  "本人没有能用的登录账号：请驻仓经理或人事代交": {
+    "de": "Die Person hat kein nutzbares Login: bitte durch Lagerleitung oder Personalabteilung einreichen"
+  },
+  "{0} {1} 提交": {
+    "de": "Eingereicht am {0} um {1}"
+  },
+  "代交": {
+    "de": "Für die Person einreichen"
+  },
+  "只代交，留给同事核对": {
+    "de": "Nur einreichen, Prüfung durch eine zweite Person"
+  },
+  "先交上来，由另一位人事核对": {
+    "de": "Erst einreichen; eine zweite Person der Personalabteilung prüft"
+  },
+  "入职材料本人没交的，可以点「代交」替他录入和拍照。": {
+    "de": "Hat die Person ihre Einstellungsunterlagen nicht selbst eingereicht, können sie über „Für die Person einreichen“ erfasst und fotografiert werden."
+  },
+  "这一项已经有人交了，正在等人事核对：要改请联系人事": {
+    "de": "Dieser Punkt wurde bereits eingereicht und wartet auf die Prüfung: für Änderungen bitte an die Personalabteilung wenden"
+  },
+  "这个人没有在收入职材料：需要的话请人事在「入职材料」里发起": {
+    "de": "Für diese Person werden keine Einstellungsunterlagen eingesammelt: bei Bedarf bitte durch die Personalabteilung unter „Einstellungsunterlagen“ starten"
+  },
+  "代交入职材料": {
+    "de": "Einstellungsunterlagen für die Person einreichen"
+  },
+  "这一项不用交。": {
+    "de": "Dieser Punkt muss nicht eingereicht werden."
+  },
+  "已经交了，等人事核对。": {
+    "de": "Bereits eingereicht, wartet auf die Prüfung."
+  },
+  "交错了，重新填": {
+    "de": "Falsch eingereicht – neu ausfüllen"
+  },
+  "入职材料人事都核对通过了。": {
+    "de": "Die Einstellungsunterlagen sind geprüft und vollständig."
+  },
+  "要交的都交了，等人事核对。": {
+    "de": "Alles ist eingereicht und wartet auf die Prüfung."
+  },
+  "你替本人录入和拍照。提交后的内容只有人事能看，这里不会再显示。": {
+    "de": "Du erfasst und fotografierst für die Person. Nach dem Einreichen sieht nur die Personalabteilung die Angaben; hier werden sie nicht mehr angezeigt."
   }
 }

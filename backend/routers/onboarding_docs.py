@@ -1,5 +1,6 @@
-"""入职材料 /api/v1/onboarding-docs (services/onboarding_docs): the person hands in the items on the phone, HR checks them.
-The values and files are personnel data: only HR (the roles that read the personnel file) gets them."""
+"""入职材料 /api/v1/onboarding-docs (services/onboarding_docs): the items are handed in by the person on the phone, or for
+the person by the manager of their site or by HR; HR checks them. The values and files are personnel data: only HR (the
+roles that read the personnel file) gets them back — who hands in for someone types them and does not see them again."""
 from __future__ import annotations
 
 from typing import Optional
@@ -89,6 +90,69 @@ def remove_mine(code: str, file_id: int, user: User = Depends(get_current_user),
 def my_file(file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _employee, case = _mine(db, user)
     return file_response(flow.item_file(db, case, file_id), inline=True)
+
+
+# ── for the person: the manager of the site that takes them on, or HR ───────
+# (owner, 2026-11-20: 「不一定是本人提交，可以由用人仓库的驻仓或者人事专员提交」)
+
+SITE_ROLES = frozenset({"warehouse_manager", "wh"})        # as in 岗前准备 (routers/hr_management.PRESTART_SITE_ROLES)
+
+
+def _for_person(db: Session, user: User, employee_id: int, *, lock: bool = False) -> tuple[Employee, OnboardingCase]:
+    """A site manager for the people of their sites, HR for the people of its scope."""
+    if user.role not in SITE_ROLES:
+        _hr(db, user, write=True)
+    employee = db.scalar(scoped_employees(select(Employee).where(Employee.id == employee_id), user))
+    if employee is None:
+        raise HTTPException(404, "员工不存在")
+    stmt = select(OnboardingCase).where(OnboardingCase.employee_id == employee.id)
+    case = db.scalar(stmt.with_for_update() if lock else stmt)
+    if case is None or case.status == "cancelled":
+        raise HTTPException(404, "这个人没有在收入职材料：需要的话请人事在「入职材料」里发起")
+    return employee, case
+
+
+def _not_someone_elses(db: Session, case: OnboardingCase, code: str, actor: str) -> None:
+    """What somebody else handed in is waiting for HR unseen: it is not changed from here."""
+    row = next((r for r in flow._items(db, case) if r.code == code), None)
+    if row is not None and row.status == "submitted" and row.submitted_by != actor:
+        raise HTTPException(409, "这一项已经有人交了，正在等人事核对：要改请联系人事")
+
+
+@router.get("/for/{employee_id}")
+def for_person(employee_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The list of one person for whoever hands in for them: states, file names, HR's notes — no values."""
+    employee, case = _for_person(db, user, employee_id)
+    return flow.site_view(db, case, employee)
+
+
+@router.put("/for/{employee_id}/items/{code}")
+def submit_for_person(employee_id: int, code: str, body: SubmitIn, user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    employee, case = _for_person(db, user, employee_id, lock=True)
+    flow.submit(db, case, employee, code, body.values, body.remark, user.display_name or user.username, for_person=True)
+    db.commit()
+    return flow.site_view(db, case, employee)
+
+
+@router.post("/for/{employee_id}/items/{code}/files", status_code=201)
+async def upload_for(employee_id: int, code: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    employee, case = _for_person(db, user, employee_id, lock=True)
+    _not_someone_elses(db, case, code, user.display_name or user.username)
+    blob = await store_upload(db, file, user.display_name or user.username)
+    flow.add_file(db, case, code, blob, user.display_name or user.username)
+    db.commit()
+    return flow.site_view(db, case, employee)
+
+
+@router.delete("/for/{employee_id}/items/{code}/files/{file_id}")
+def remove_for(employee_id: int, code: str, file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    employee, case = _for_person(db, user, employee_id, lock=True)
+    _not_someone_elses(db, case, code, user.display_name or user.username)
+    flow.remove_file(db, case, code, file_id)
+    db.commit()
+    return flow.site_view(db, case, employee)
 
 
 # ── HR ──────────────────────────────────────────────────────────────────────

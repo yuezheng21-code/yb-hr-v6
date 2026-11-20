@@ -7,13 +7,14 @@ import { Modal } from '../components/Modal.jsx';
 import { ITEM_STATUS, PERMIT_TYPES } from '../components/MyOnboarding.jsx';
 
 /** 入职材料 (F-47, owner 2026-11-20: 「入职前文件提交阶段也要有个自动工作流一步一步跟着走」). One row per new hire: the list
- *  went out, the person hands the items in on the phone, HR checks each one here (→ roster and personnel file) or sends
+ *  went out, the items are handed in — by the person on the phone, or for the person by the site manager (岗前准备 › 代交)
+ *  or HR —, HR checks each one here (→ roster and personnel file) or sends
  *  it back, and the system reminds by the dates (services/onboarding_docs). Only HR opens this page. */
 
 const A = '/api/v1/onboarding-docs';
-const STATUS = { collecting: '等本人提交', checking: '等人事核对', complete: '已齐', cancelled: '已取消' };
+const STATUS = { collecting: '等提交', checking: '等人事核对', complete: '已齐', cancelled: '已取消' };
 const EVENTS = {
-  opened: '发出清单', reopened: '重新发起', invited: '通知本人', no_login: '没有登录账号', submitted: '本人提交', accepted: '核对通过',
+  opened: '发出清单', reopened: '重新发起', invited: '通知本人', no_login: '没有登录账号', submitted: '本人提交', handed_in: '代交', accepted: '核对通过',
   returned: '退回本人', told: '通知本人', not_applicable: '标为不适用', task_done: '入职任务', complete: '完成', cancelled: '收集已取消',
   reminded: '提醒本人', hr_reminded: '提醒人事', escalated: '逾期告知',
 };
@@ -36,9 +37,9 @@ function nextStep(row) {
   if (row.status === 'complete') return '材料齐了，接着办岗前准备';
   if (row.status === 'cancelled') return row.closed_reason ? `已取消：${row.closed_reason}` : '已取消';
   if (row.progress.waiting > 0) return `等人事核对 ${row.progress.waiting} 项`;
-  if (!row.has_login) return '本人没有登录账号：请代为录入';
-  return row.next_reminder ? `等本人提交 ${row.progress.missing} 项，系统 ${short(row.next_reminder)} 再提醒`
-    : `等本人提交 ${row.progress.missing} 项，提醒已发完：请联系本人`;
+  if (!row.has_login) return '本人没有登录账号：请驻仓经理或人事代交';
+  return row.next_reminder ? `还差 ${row.progress.missing} 项没交，系统 ${short(row.next_reminder)} 再提醒本人`
+    : `还差 ${row.progress.missing} 项没交，提醒已发完：请联系本人或代交`;
 }
 
 /** The four steps of a case with where it stands: list sent → handed in → checked → done. */
@@ -47,7 +48,7 @@ export function Steps({ row }) {
   const closed = row.status === 'cancelled';
   const steps = [
     { label: '清单已发', done: true },
-    { label: `本人提交 ${p.handed_in}/${p.required}`, done: p.missing === 0, now: !closed && p.missing > 0 },
+    { label: `提交 ${p.handed_in}/${p.required}`, done: p.missing === 0, now: !closed && p.missing > 0 },
     { label: `人事核对 ${p.done}/${p.required}`, done: p.done === p.required, now: !closed && p.waiting > 0 },
     { label: '完成', done: row.status === 'complete' },
   ];
@@ -65,7 +66,7 @@ export function Steps({ row }) {
   );
 }
 
-function ItemCard({ item, caseId, token, toast, onChange, permitOnFile }) {
+function ItemCard({ item, caseId, employeeId, token, toast, onChange, permitOnFile }) {
   const [values, setValues] = useState(item.values || {});
   const [work, setWork] = useState('yes');
   const [restriction, setRestriction] = useState('');
@@ -93,7 +94,7 @@ function ItemCard({ item, caseId, token, toast, onChange, permitOnFile }) {
         <span className="mz-tag" style={{ color }}>{ITEM_STATUS[item.status] || item.status}
           {item.checked_by && done && <span className="mz-muted"> · <bdi>{item.checked_by}</bdi></span>}</span>
       </div>
-      {item.status === 'submitted' && <div className="mz-muted">{`本人 ${when(item.submitted_at)} 提交`}{item.submitted_by && <> · <bdi>{item.submitted_by}</bdi></>}</div>}
+      {item.status === 'submitted' && <div className="mz-muted">{`${when(item.submitted_at)} 提交`}{item.submitted_by && <> · <bdi>{item.submitted_by}</bdi></>}</div>}
       {item.remark && <div style={{ fontSize: 12 }}>本人的备注：<bdi>{item.remark}</bdi></div>}
       {(item.status === 'returned' || item.status === 'not_applicable') && item.return_reason && <div style={{ fontSize: 12 }}>{item.status === 'returned' ? '退回原因' : '不适用的说明'}：<bdi>{item.return_reason}</bdi></div>}
       {item.status === 'accepted' && <div className="mz-muted">资料已经写进花名册，文件在人事档案里。</div>}
@@ -143,6 +144,8 @@ function ItemCard({ item, caseId, token, toast, onChange, permitOnFile }) {
               onClick={() => post('accept', { values, ...(item.code === 'permit' && !noPermit ? { work_allowed: work, restriction } : {}) })}>
               {item.status === 'submitted' ? '核对通过' : '代填并通过'}</button>
             {item.status === 'submitted' && <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => setMode('return')}>退回给本人</button>}
+            {item.status !== 'submitted' && <button type="button" className="mz-btn mz-btn-s" disabled={busy} title="先交上来，由另一位人事核对"
+              onClick={() => run(async () => { await api(`${A}/for/${employeeId}/items/${item.code}`, { method: 'PUT', token, body: { values } }); return api(`${A}/cases/${caseId}`, { token }); })}>只代交，留给同事核对</button>}
             <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => setMode('na')}>这一项不适用</button>
           </div>
         )}
@@ -180,7 +183,7 @@ function CaseModal({ id, token, toast, onClose }) {
           </div>
         </div>
         <div style={{ fontSize: 13 }}><b>下一步：</b>{nextStep(d)}{d.reminders_sent > 0 && <span className="mz-muted"> · <span>{`已提醒本人 ${d.reminders_sent} 次`}</span></span>}</div>
-        {d.items.map(item => <ItemCard key={item.code} item={item} caseId={id} token={token} toast={toast} onChange={setD} permitOnFile={d.permit_on_file} />)}
+        {d.items.map(item => <ItemCard key={item.code} item={item} caseId={id} employeeId={d.employee_id} token={token} toast={toast} onChange={setD} permitOnFile={d.permit_on_file} />)}
         {open && (stopping ? (
           <div style={{ display: 'grid', gap: 6 }}>
             <textarea className="fi" dir="auto" value={reason} maxLength={300} autoFocus placeholder="为什么取消？没核对过的资料和文件会一并删除" onChange={e => setReason(e.target.value)} style={{ width: '100%', minHeight: 52, boxSizing: 'border-box' }} />
@@ -259,7 +262,7 @@ export default function OnboardingDocs({ token }) {
       <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
         <div style={{ maxWidth: 760 }}>
           <h2 style={{ margin: 0 }}>入职材料</h2>
-          <div className="tm" style={{ marginTop: 6 }}>录用后系统自动把清单发给新人：证件、居留许可、税号、社保号、医保、工资账户。新人在手机上逐项提交，人事在这里逐项核对：通过的资料直接写进花名册，文件归入人事档案；有问题就退回并写明原因。</div>
+          <div className="tm" style={{ marginTop: 6 }}>录用后系统自动把清单发给新人：证件、居留许可、税号、社保号、医保、工资账户。材料由新人在手机上逐项提交，也可以由驻仓经理或人事代交；人事在这里逐项核对：通过的资料直接写进花名册，文件归入人事档案；有问题就退回并写明原因。</div>
           {rules && <div className="mz-hint" style={{ marginTop: 6 }}>{`系统自动跟进：截止日是入职前 ${rules.due_before_start} 天；截止前 ${rules.remind_before.filter(n => n > 0).join(' 天、')} 天和当天提醒本人，过期后每 ${rules.remind_after_every} 天再提醒，共 ${rules.remind_after_times} 次；材料等核对超过 2 天提醒人事；过期第二天和入职前一天告知人事和驻仓经理。`}</div>}
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>

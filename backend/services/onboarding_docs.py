@@ -5,7 +5,9 @@ roster. This is the flow for that stage, one case per person:
 
   1 清单   the case opens when the person is hired (人才库转正, 新建员工) or when HR starts it; only what the roster does
            not have yet is asked for, and the person is told in the language of the account what to hand in until when;
-  2 提交   the person hands in each item on the phone: typed data and photos / PDFs;
+  2 提交   each item is handed in — typed data and photos / PDFs — by the person on the phone, or for the person by
+           the manager of the site that takes them on or by HR (owner, 2026-11-20: 「不一定是本人提交，可以由用人仓库的驻仓
+           或者人事专员提交」);
   3 核对   HR accepts an item — the data goes into the roster, the files into the personnel file — or sends it back
            with the reason, which the person is told;
   4 跟进   the hourly job reminds the person before and after the date, tells HR when items wait for a check, and
@@ -14,7 +16,8 @@ roster. This is the flow for that stage, one case per person:
            (工作资格核验, 工资资料核对) are recorded as done, so 岗前准备 goes on from there.
 
 花名册 is where the data lives (docs/花名册主数据与出入口.md): an item keeps what was typed or photographed only until HR has
-checked it; a cancelled case keeps nothing. Only HR sees the values and files — the site sees how far a person is.
+checked it; a cancelled case keeps nothing. Only HR sees the values and files — the site sees how far a person is,
+and what a site manager hands in for someone is not shown to the site again (it types it, it does not keep it).
 """
 from __future__ import annotations
 
@@ -86,10 +89,10 @@ LABELS = {   # what the person reads: the language of the account (others: Engli
 }
 TEXT = {
     "invite": {
-        "zh": ("请在 {due} 前提交入职材料", "上班前请在手机上提交入职材料，共 {n} 项：{items}。打开「入职材料」就能填写和拍照。这些资料只给人事看，用于办理雇佣和工资。"),
-        "de": ("Bitte Einstellungsunterlagen bis {due} einreichen", "Bitte reiche vor dem ersten Arbeitstag deine Einstellungsunterlagen am Handy ein, {n} Punkte: {items}. Unter „Einstellungsunterlagen“ kannst du alles eintragen und fotografieren. Die Angaben sieht nur die Personalabteilung; sie werden für das Arbeitsverhältnis und die Lohnabrechnung gebraucht."),
-        "en": ("Please hand in your onboarding documents by {due}", "Before your first day, please hand in your onboarding documents on your phone, {n} items: {items}. Open “Onboarding documents” to fill them in and take photos. Only HR sees this data; it is needed for your employment and payroll."),
-        "ar": ("يرجى تقديم مستندات التوظيف قبل {due}", "قبل أول يوم عمل، يرجى تقديم مستندات التوظيف من هاتفك، {n} بنود: {items}. افتح «مستندات التوظيف» للتعبئة والتصوير. هذه البيانات يراها قسم الموارد البشرية فقط وتُستخدم للتوظيف والرواتب."),
+        "zh": ("请在 {due} 前提交入职材料", "上班前请在手机上提交入职材料，共 {n} 项：{items}。打开「入职材料」就能填写和拍照；不方便的话，可以把材料带给驻仓经理或人事，由他们代交。这些资料只给人事看，用于办理雇佣和工资。"),
+        "de": ("Bitte Einstellungsunterlagen bis {due} einreichen", "Bitte reiche vor dem ersten Arbeitstag deine Einstellungsunterlagen am Handy ein, {n} Punkte: {items}. Unter „Einstellungsunterlagen“ kannst du alles eintragen und fotografieren; wenn das nicht geht, bring die Unterlagen zur Lagerleitung oder zur Personalabteilung, die sie für dich einreichen. Die Angaben sieht nur die Personalabteilung; sie werden für das Arbeitsverhältnis und die Lohnabrechnung gebraucht."),
+        "en": ("Please hand in your onboarding documents by {due}", "Before your first day, please hand in your onboarding documents on your phone, {n} items: {items}. Open “Onboarding documents” to fill them in and take photos; if that is difficult, bring the documents to your site manager or to HR, who can hand them in for you. Only HR sees this data; it is needed for your employment and payroll."),
+        "ar": ("يرجى تقديم مستندات التوظيف قبل {due}", "قبل أول يوم عمل، يرجى تقديم مستندات التوظيف من هاتفك، {n} بنود: {items}. افتح «مستندات التوظيف» للتعبئة والتصوير؛ وإن تعذّر ذلك فأحضر المستندات إلى مدير الموقع أو الموارد البشرية ليقدّموها عنك. هذه البيانات يراها قسم الموارد البشرية فقط وتُستخدم للتوظيف والرواتب."),
     },
     "remind": {
         "zh": ("入职材料还差 {n} 项（{due} 前）", "还没提交：{items}。请尽快在手机上的「入职材料」里提交。"),
@@ -192,18 +195,28 @@ def _tell_person(db: Session, employee: Employee, kind: str, **values) -> bool:
     return True
 
 
+def site_managers(db: Session, employee: Employee) -> list[User]:
+    """The warehouse managers of the site that takes the person on (they plan the first day and may hand in for them)."""
+    if not employee.primary_warehouse:
+        return []
+    from backend.models.work_job import LiveIssue
+    from backend.services.live_issues import site_leads
+    probe = LiveIssue(warehouse_code=employee.primary_warehouse, employee_id=employee.id, job_id=None)
+    return [lead for lead in site_leads(db, probe) if lead.role == "warehouse_manager"]
+
+
+def _tell_site(db: Session, employee: Employee, subject: str, body: str, *, urgent: bool = False) -> None:
+    for lead in site_managers(db, employee):
+        db.add(SystemMessage(sender="system", sender_display="入职材料", msg_type="task", recipient=lead.username,
+                             priority="urgent" if urgent else "normal", subject=subject[:200], body=body))
+
+
 def _tell_hr(db: Session, subject: str, body: str, *, urgent: bool = False, site_of: Optional[Employee] = None) -> None:
-    """HR; with site_of also the warehouse managers of the person's site (they plan the first day)."""
-    common = dict(sender="system", sender_display="入职材料", msg_type="task", priority="urgent" if urgent else "normal",
-                  subject=subject[:200], body=body)
-    db.add(SystemMessage(recipient_role="hr", **common))
-    if site_of is not None and site_of.primary_warehouse:
-        from backend.models.work_job import LiveIssue
-        from backend.services.live_issues import site_leads
-        probe = LiveIssue(warehouse_code=site_of.primary_warehouse, employee_id=site_of.id, job_id=None)
-        for lead in site_leads(db, probe):
-            if lead.role == "warehouse_manager":
-                db.add(SystemMessage(recipient=lead.username, **common))
+    """HR; with site_of also the warehouse managers of the person's site."""
+    db.add(SystemMessage(sender="system", sender_display="入职材料", msg_type="task", recipient_role="hr",
+                         priority="urgent" if urgent else "normal", subject=subject[:200], body=body))
+    if site_of is not None:
+        _tell_site(db, site_of, subject, body, urgent=urgent)
 
 
 def _who(employee: Employee) -> str:
@@ -357,13 +370,19 @@ def open_case(db: Session, employee: Employee, actor: str, *, restart: bool = Fa
     if not owed:
         case.completed_at = utcnow()
         _event(db, case, SYSTEM, "complete", "花名册里的资料已经齐了")
-    elif _tell_person(db, employee, "invite", due=case.due_date.strftime("%d.%m."), rows=owed):
-        _event(db, case, SYSTEM, "invited", "已把清单发给本人")
     else:
-        _event(db, case, SYSTEM, "no_login", "本人没有能用的登录账号：请人事代为录入")
-        _tell_hr(db, f"入职材料要代为录入：{_who(employee)}",
-                 f"{_who(employee)} 没有能用的登录账号，自己交不了入职材料（{len(owed)} 项，{case.due_date.isoformat()} 前）。"
-                 "请给他开账号，或在「入职材料」里代为录入。")
+        told = _tell_person(db, employee, "invite", due=case.due_date.strftime("%d.%m."), rows=owed)
+        if told:
+            _event(db, case, SYSTEM, "invited", "已把清单发给本人")
+        else:
+            _event(db, case, SYSTEM, "no_login", "本人没有能用的登录账号：请驻仓经理或人事代交")
+            _tell_hr(db, f"入职材料要代交：{_who(employee)}",
+                     f"{_who(employee)} 没有能用的登录账号，自己交不了入职材料（{len(owed)} 项，{case.due_date.isoformat()} 前）。"
+                     "请给他开账号，或由驻仓经理在「岗前准备」里代交、人事在「入职材料」里代填。")
+        _tell_site(db, employee, f"新人的入职材料：{_who(employee)}（{len(owed)} 项，{case.due_date.isoformat()} 前）",
+                   f"{_who(employee)} 的入职材料清单已发出：{_names('zh', owed)}。"
+                   + ("本人可以在手机上交；本人不方便的，" if told else "本人没有登录账号，")
+                   + "你可以在「岗前准备」里点「代交」替他录入和拍照。提交后的内容只有人事能看。")
     db.flush()
     return case
 
@@ -447,10 +466,14 @@ def item_file(db: Session, case: OnboardingCase, file_id: int) -> FileBlob:
 
 
 def submit(db: Session, case: OnboardingCase, employee: Employee, code: str, values: dict, remark: Optional[str],
-           actor: str, *, by_person: bool = True) -> OnboardingItem:
+           actor: str, *, for_person: bool = False) -> OnboardingItem:
+    """One item handed in — by the person, or for the person by the site manager or HR (for_person). It then waits for
+    HR's check either way."""
     row = _open_item(db, case, code)
     if row.status in DONE:
         raise HTTPException(409, "这一项已经办完：要改请联系人事")
+    if for_person and row.status == "submitted" and row.submitted_by != actor:
+        raise HTTPException(409, "这一项已经有人交了，正在等人事核对：要改请联系人事")   # no overwriting unseen
     remark = (remark or "").strip()[:500] or None
     data = clean(code, values, remark)
     spec = ITEMS[code]
@@ -466,14 +489,14 @@ def submit(db: Session, case: OnboardingCase, employee: Employee, code: str, val
     rows = _items(db, case)
     case.status = stage(rows)
     _touch(case)
-    _event(db, case, actor, "submitted", ITEMS[code]["label"])
+    _event(db, case, actor, "handed_in" if for_person else "submitted", ITEMS[code]["label"])
     today = business_date()
-    if by_person and case.hr_told_on != today:      # once a day per person, however many items come in
+    if case.hr_told_on != today:      # once a day per person, however many items come in
         case.hr_told_on = today
         left = len(missing(rows))
         _tell_hr(db, f"入职材料待核对：{_who(employee)}",
-                 f"{_who(employee)} 提交了入职材料，等人事核对。" + (f"本人还差 {left} 项。" if left else "本人要交的都交了。")
-                 + "到「入职材料」里办理。")
+                 (f"{actor} 替 {_who(employee)} 交了入职材料" if for_person else f"{_who(employee)} 提交了入职材料")
+                 + "，等人事核对。" + (f"还差 {left} 项没交。" if left else "要交的都交了。") + "到「入职材料」里办理。")
     return row
 
 
@@ -762,6 +785,21 @@ def mine_view(db: Session, employee: Employee) -> dict:
             "items": [item_view(db, row, values=row.status not in DONE) for row in rows]}
 
 
+def site_view(db: Session, case: OnboardingCase, employee: Employee) -> dict:
+    """For the one who hands in for the person: the list with each item's state, the file names of what is still with
+    the case (to take one back), HR's note on a returned item — and no value and no file content."""
+    rows, today = _items(db, case), business_date()
+    items = []
+    for row in rows:
+        view = item_view(db, row, values=False)
+        view["files"] = ([{"id": blob.id, "name": blob.filename} for blob in _files(db, row)] if row.status not in DONE else [])
+        items.append(view)
+    return {"case": {"status": case.status, "due_date": case.due_date.isoformat(), "progress": progress(rows),
+                     "overdue_days": max(0, (today - case.due_date).days) if missing(rows) else 0,
+                     "join_date": employee.join_date.isoformat() if employee.join_date else None},
+            "employee": {"id": employee.id, "name": employee.name, "emp_no": employee.emp_no}, "items": items}
+
+
 def site_progress(db: Session, employee_ids: list[int]) -> dict[int, dict]:
     """For 岗前准备: how far each person is — counts and stage only, also for a site manager."""
     if not employee_ids:
@@ -770,5 +808,6 @@ def site_progress(db: Session, employee_ids: list[int]) -> dict[int, dict]:
     for case in db.scalars(select(OnboardingCase).where(OnboardingCase.employee_id.in_(employee_ids))).all():
         rows = _items(db, case)
         out[case.employee_id] = {"status": case.status, "due_date": case.due_date.isoformat(), **progress(rows),
+                                 "can_hand_in": case.status in OPEN and bool(missing(rows)),
                                  "overdue_days": max(0, (today - case.due_date).days) if case.status in OPEN and missing(rows) else 0}
     return out

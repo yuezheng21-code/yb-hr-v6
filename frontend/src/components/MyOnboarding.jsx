@@ -87,15 +87,18 @@ function Field({ field, value, onChange, disabled }) {
       inputMode={field.name === 'tax_id' ? 'numeric' : undefined} maxLength={field.kind === 'date' ? undefined : 300} /></label>;
 }
 
-function Item({ item, token, base, onChange }) {
+function Item({ item, token, base, onChange, forPerson }) {
   const { ui } = useLang();
   const toast = useToast();
   const [values, setValues] = useState(item.values || {});
   const [remark, setRemark] = useState(item.remark || '');
   const [busy, setBusy] = useState(false);
   const picker = useRef(null);
-  useEffect(() => { setValues(item.values || {}); setRemark(item.remark || ''); }, [item.status, item.submitted_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setValues(item.values || {}); setRemark(item.remark || ''); setAgain(false); }, [item.status, item.submitted_at]); // eslint-disable-line react-hooks/exhaustive-deps
   const done = item.status === 'accepted' || item.status === 'not_applicable';
+  // handed in for somebody: what is with HR is not shown again, so it is not re-entered by accident either
+  const [again, setAgain] = useState(false);
+  const waiting = !!forPerson && item.status === 'submitted' && !again;
   const noPermit = item.code === 'permit' && values.permit_type === 'not_required';
   const fields = item.fields.filter(field => !(noPermit && field.name !== 'permit_type'));
   const run = async work => { setBusy(true); try { onChange(await work()); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); } };
@@ -130,7 +133,12 @@ function Item({ item, token, base, onChange }) {
           {ui('人事的说明：')}<bdi>{item.return_reason}</bdi></div>
       )}
       {done ? (
-        <div className="mz-muted">{item.status === 'accepted' ? ui('人事已经核对通过。要改的话请联系人事。') : ui('这一项你不用交。')}</div>
+        <div className="mz-muted">{item.status === 'accepted' ? ui('人事已经核对通过。要改的话请联系人事。') : ui(forPerson ? '这一项不用交。' : '这一项你不用交。')}</div>
+      ) : waiting ? (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="mz-muted">{ui('已经交了，等人事核对。')}{item.submitted_by && <> <bdi>{item.submitted_by}</bdi></>}</span>
+          <button type="button" className="mz-btn mz-btn-s" onClick={() => setAgain(true)}>{ui('交错了，重新填')}</button>
+        </div>
       ) : <>
         {HINTS[item.code] && <div className="mz-hint">{ui(HINTS[item.code])}</div>}
         {fields.map(field => <Field key={field.name} field={field} value={values[field.name]} disabled={busy}
@@ -139,7 +147,7 @@ function Item({ item, token, base, onChange }) {
           <div style={{ display: 'grid', gap: 6 }}>
             {(item.files || []).map(file => (
               <div key={file.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                <FileText size={14} /><button type="button" className="mz-btn mz-btn-s" onClick={() => view(file)}>{ui('查看')}</button>
+                <FileText size={14} />{!forPerson && <button type="button" className="mz-btn mz-btn-s" onClick={() => view(file)}>{ui('查看')}</button>}
                 <bdi style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.name}</bdi>
                 <button type="button" className="mz-btn mz-btn-s" disabled={busy} aria-label={ui('删除')}
                   onClick={() => run(() => api(`${base}/items/${item.code}/files/${file.id}`, { method: 'DELETE', token }))}><Trash2 size={13} /></button>
@@ -164,7 +172,9 @@ function Item({ item, token, base, onChange }) {
   );
 }
 
-export default function MyOnboarding({ token, data: given, onChange }) {
+/** forPerson ({ name }) and base: the same list handed in for somebody by the site manager or HR (components/HandInFor) —
+ *  the entries go to HR and are not shown here again. */
+export default function MyOnboarding({ token, data: given, onChange, base = '/api/v1/onboarding-docs/mine', forPerson = null }) {
   const { ui, lang } = useLang();
   const [own, , setOwn] = useMyOnboarding(token, given === undefined);   // the worker app passes what its entry card loaded
   const data = given === undefined ? own : given;
@@ -177,15 +187,15 @@ export default function MyOnboarding({ token, data: given, onChange }) {
   return (
     <div data-no-i18n className="ob-mine" style={{ display: 'grid', gap: 12 }}>
       <div className="mz-card" style={{ padding: 14 }}>
-        <h3 style={{ margin: '0 0 6px' }}>{ui('入职材料')}</h3>
+        <h3 style={{ margin: '0 0 6px' }}>{forPerson ? <>{ui('入职材料')} · <bdi>{forPerson.name}</bdi></> : ui('入职材料')}</h3>
         <div style={{ fontSize: 13 }}>
-          {info.status === 'complete' ? ui('你的入职材料人事都核对通过了。')
-            : !(info.progress.missing > 0) ? ui('你要交的都交了，等人事核对。')
+          {info.status === 'complete' ? ui(forPerson ? '入职材料人事都核对通过了。' : '你的入职材料人事都核对通过了。')
+            : !(info.progress.missing > 0) ? ui(forPerson ? '要交的都交了，等人事核对。' : '你要交的都交了，等人事核对。')
             : ui('已交 {done} / {all} 项，请在 {date} 前交齐。', { done: info.progress.handed_in, all: info.progress.required, date: day(info.due_date, lang) })}
         </div>
-        <div className="mz-hint" style={{ marginTop: 6 }}>{ui('这些资料只给人事看，用于办理雇佣和工资。')}</div>
+        <div className="mz-hint" style={{ marginTop: 6 }}>{ui(forPerson ? '你替本人录入和拍照。提交后的内容只有人事能看，这里不会再显示。' : '这些资料只给人事看，用于办理雇佣和工资。')}</div>
       </div>
-      {items.map(item => <Item key={item.code} item={item} token={token} base="/api/v1/onboarding-docs/mine" onChange={update} />)}
+      {items.map(item => <Item key={item.code} item={item} token={token} base={base} onChange={update} forPerson={forPerson} />)}
     </div>
   );
 }
