@@ -440,6 +440,10 @@ def catch_all(full_path: str):
             else:
                 cache_control = "public, max-age=86400"
             return FileResponse(candidate, headers={"Cache-Control": cache_control})
+    # An address under /api/ that no interface answers is "not found", not the start page: with the page (and 200)
+    # a wrong or removed interface looks like a success to the caller and to the request statistics.
+    if full_path == "api" or full_path.startswith("api/"):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
     index = os.path.join(_DIST_DIR, "index.html")
     if os.path.exists(index):
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
