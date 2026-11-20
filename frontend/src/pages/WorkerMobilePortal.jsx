@@ -11,6 +11,7 @@ import MyWorkTime from './MyWorkTime.jsx';
 import MyJobs from './MyJobs.jsx';
 import InstallApp from '../components/InstallApp.jsx';
 import WorkerMessages, { useUnreadCount } from '../components/WorkerMessages.jsx';
+import MyOnboarding, { OnboardingBanner, useMyOnboarding } from '../components/MyOnboarding.jsx';
 
 // Five doors for a worker: what to do today, my hours, my pay, talk to the leader, what the system has told me (F-17).
 const TABS = [
@@ -142,8 +143,13 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
   const navigate = useNavigate();
   const [messagesVersion, setMessagesVersion] = useState(0);
   const unread = useUnreadCount(token, `${location.pathname}:${messagesVersion}`);
+  // 入职材料 (F-47): what a new hire still has to hand in before the first day
+  const [onboarding, , setOnboarding] = useMyOnboarding(token);
+  const handingIn = location.pathname === '/my-onboarding';
   const active = TABS.find(tab => tab.path === location.pathname || (tab.also || []).includes(location.pathname)) || TABS[0];
-  const content = location.pathname === '/clock'
+  const content = handingIn
+    ? <MyOnboarding token={token} data={onboarding} onChange={setOnboarding} />
+    : location.pathname === '/clock'
     ? <Clock token={token} user={user} />
     : active.path === '/my-jobs'
     ? <MyJobs token={token} user={user} />
@@ -179,7 +185,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
         <div data-no-i18n className="worker-tabs" style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '12px 0 6px' }}>
           {TABS.map(tab => {
             const Icon = tab.icon;
-            const selected = tab === active;
+            const selected = tab === active && !handingIn;
             return (
               <button key={tab.path} className="worker-tab" type="button" aria-current={selected ? "page" : undefined} onClick={() => navigate(tab.path)}
                 style={{
@@ -193,6 +199,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
             );
           })}
         </div>
+        {!handingIn && <OnboardingBanner data={onboarding} onOpen={() => navigate('/my-onboarding')} />}
         <div style={{ paddingTop: 8 }}>{content}</div>
         {active.path === '/my-work-time' && <div data-no-i18n style={{ margin: '18px 2px 0', fontSize: 11, lineHeight: 1.6, color: 'var(--tx3)' }}>{ui("确认表示你已查看这条记录；如工时或数量不符，请选择“提出异议”并写明原因。")}</div>}
       </main>
@@ -204,7 +211,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
       }}>
         {TABS.map(tab => {
           const Icon = tab.icon;
-          const selected = tab === active;
+          const selected = tab === active && !handingIn;
           return (
             <button key={tab.path} type="button" aria-current={selected ? "page" : undefined} onClick={() => navigate(tab.path)}
               style={{ border: 0, background: 'transparent', color: selected ? 'var(--ac)' : 'var(--tx3)', display: 'grid', justifyItems: 'center', gap: 3, padding: '4px 2px', font: 'inherit', fontSize: 10, fontWeight: selected ? 700 : 500 }}>

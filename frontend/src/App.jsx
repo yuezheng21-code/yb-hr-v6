@@ -82,6 +82,8 @@ const SiteTablet = lazyPage(() => import('./pages/SiteTablet.jsx'));
 const PermissionDelegation = lazyPage(() => import('./pages/PermissionDelegation.jsx'));
 const RoleConfirm = lazyPage(() => import('./pages/RoleConfirm.jsx'));
 const Prestart = lazyPage(() => import('./pages/Prestart.jsx'));
+const OnboardingDocs = lazyPage(() => import('./pages/OnboardingDocs.jsx'));
+const OfficeOnboarding = lazyPage(() => import('./components/OfficeOnboarding.jsx'));
 const OvertimeAnalysis = lazyPage(() => import('./pages/OvertimeAnalysis.jsx'));
 const AppCenter = lazyPage(() => import('./pages/AppCenter.jsx'));
 const OrgChart = lazyPage(() => import('./pages/OrgChart.jsx'));
@@ -121,6 +123,7 @@ const PATH_TO_KEY = {
   '/permission-delegation': 'permission_delegation',
   '/role-confirm': 'role_confirm',
   '/prestart': 'prestart',
+  '/onboarding-docs': 'onboarding_docs',
   '/overtime-analysis': 'overtime_analysis',
   '/record-gaps': 'record_gaps',   // 0.14 零计件与待归属
   '/site-access': 'site_access',   // 0.6 进场与待归属
@@ -198,6 +201,7 @@ const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
     <Route path="/permission-delegation" element={<ProtectedRoute><PermissionDelegation {...props} /></ProtectedRoute>} />
     <Route path="/role-confirm" element={<ProtectedRoute><RoleConfirm {...props} /></ProtectedRoute>} />
     <Route path="/prestart" element={<ProtectedRoute><Prestart {...props} /></ProtectedRoute>} />
+    <Route path="/onboarding-docs" element={<ProtectedRoute><OnboardingDocs {...props} /></ProtectedRoute>} />
     <Route path="/overtime-analysis" element={<ProtectedRoute><OvertimeAnalysis {...props} /></ProtectedRoute>} />
     <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
     <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />
@@ -495,6 +499,8 @@ export default function App() {
         />
       ) : null}
     >
+      {/* 入职材料 (F-47): an office hire hands the documents in here; shown only while something is owed */}
+      {tabsOn && <ErrorBoundary><Suspense fallback={null}><OfficeOnboarding token={token} /></Suspense></ErrorBoundary>}
       {tabsOn ? panels : <AppRoutes loc={location} token={token} user={user} />}
     </AppShell>
     </PageTabsControl.Provider>

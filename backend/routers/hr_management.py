@@ -682,6 +682,11 @@ def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = 
                       "warehouse": person.primary_warehouse, "position": person.position,
                       "join_date": person.join_date.isoformat() if person.join_date else None,
                       "started": has_started, "ready": not missing, "blockers": missing})
+    # 入职材料 (F-47): how far each person's documents are — counts only, also for a site manager
+    from backend.services.onboarding_docs import site_progress
+    documents = site_progress(db, [row["employee_id"] for row in items])
+    for row in items:
+        row["documents"] = documents.get(row["employee_id"])
     items.sort(key=lambda r: (r["ready"], r["started"], r["join_date"] or "9999"))
     return {"items": items, "gate_enabled": prestart.gate_enabled(),
             "open": sum(1 for r in items if not r["ready"] and not r["started"])}

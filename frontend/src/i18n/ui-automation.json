@@ -608,5 +608,35 @@
     "de": "Die Laufdaten dieses Ablaufs konnten nicht geladen werden. Bitte auf „Aktualisieren“ klicken.",
     "en": "The run data of this workflow could not be loaded. Click “Refresh” to try again.",
     "ar": "تعذّر تحميل بيانات تشغيل هذا المسار. اضغط «تحديث» للمحاولة مرة أخرى."
+  },
+  "入职材料跟进": {
+    "de": "Nachverfolgung der Einstellungsunterlagen",
+    "en": "Onboarding documents follow-up",
+    "ar": "متابعة مستندات التوظيف"
+  },
+  "已发出清单的入职材料": {
+    "de": "Angeforderte Einstellungsunterlagen",
+    "en": "Onboarding documents that were requested",
+    "ar": "مستندات التوظيف المطلوبة"
+  },
+  "跟进新人的入职材料：等本人提交、等人事核对；提醒本人由入职材料流程按日期自动发出。": {
+    "de": "Verfolgt die Einstellungsunterlagen neuer Beschäftigter: offen bei der Person oder offen bei der Personalabteilung. Die Erinnerungen an die Person verschickt der Unterlagenprozess selbst nach Terminen.",
+    "en": "Follows new hires' onboarding documents: waiting for the person or waiting for HR's check. Reminders to the person are sent by the documents process itself, by date.",
+    "ar": "يتابع مستندات توظيف الموظفين الجدد: بانتظار الشخص أو بانتظار مراجعة الموارد البشرية. تُرسَل التذكيرات للشخص تلقائياً من مسار المستندات حسب التواريخ."
+  },
+  "等本人提交": {
+    "de": "Wartet auf die Person",
+    "en": "Waiting for the person",
+    "ar": "بانتظار الشخص"
+  },
+  "材料已齐": {
+    "de": "Unterlagen vollständig",
+    "en": "Documents complete",
+    "ar": "المستندات مكتملة"
+  },
+  "已取消": {
+    "de": "Storniert",
+    "en": "Cancelled",
+    "ar": "أُلغي"
   }
 }

@@ -5,6 +5,15 @@ import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { OnboardingPanel } from './HRManagement.jsx';
 
+/** 入职材料 (F-47): how far the person's documents are — counts only (the papers themselves are HR's). */
+function Documents({ info }) {
+  if (!info) return <span className="mz-muted">—</span>;
+  if (info.status === 'complete') return <span className="mz-tag" style={{ color: 'var(--ok, #2e7d32)' }}>已齐</span>;
+  if (info.status === 'cancelled') return <span className="mz-muted">已取消</span>;
+  return <span className="mz-tag" style={{ color: info.overdue_days > 0 ? 'var(--rd, #c0392b)' : 'var(--tx2)' }}>
+    <span>{`已核对 ${info.done}/${info.required}`}</span>{info.waiting > 0 && <> · <span>{`等核对 ${info.waiting} 项`}</span></>}{info.overdue_days > 0 && <> · <span>{`已过期 ${info.overdue_days} 天`}</span></>}</span>;
+}
+
 /** 岗前准备 (owner, 2026-11-18): before a worker's first shift, 人事专员 or 驻仓经理 make sure the onboarding papers, trainings
  *  and PPE are done in the system. A new own site worker cannot clock in before (services/prestart). */
 export default function Prestart({ token }) {
@@ -28,13 +37,14 @@ export default function Prestart({ token }) {
       </div>
       {data.items.length === 0 ? <div className="mz-empty">{all ? '没有人。' : '没有等待上岗的新工人。'}</div> : (
         <div style={{ overflowX: 'auto' }}><table className="mz-table" style={{ width: '100%' }}>
-          <thead><tr><th>工人</th><th>仓库</th><th>职位</th><th>入职</th><th>状态</th><th>还缺</th><th /></tr></thead>
+          <thead><tr><th>工人</th><th>仓库</th><th>职位</th><th>入职</th><th>入职材料</th><th>状态</th><th>还缺</th><th /></tr></thead>
           <tbody>{data.items.map(row => (
             <tr key={row.employee_id}>
               <td style={{ whiteSpace: 'nowrap' }}><b>{row.name}</b><div className="mz-muted">{row.emp_no}</div></td>
               <td>{row.warehouse || '—'}</td>
               <td>{row.position || '—'}</td>
               <td style={{ whiteSpace: 'nowrap' }}>{row.join_date || '—'}</td>
+              <td style={{ whiteSpace: 'nowrap' }}><Documents info={row.documents} /></td>
               <td style={{ whiteSpace: 'nowrap' }}>{row.ready ? <span className="mz-tag" style={{ color: 'var(--ok, #2e7d32)' }}>可以上岗</span>
                 : <span className="mz-tag" style={{ color: 'var(--rd, #c0392b)' }}>{row.started ? '已上岗，有缺项' : '不能上岗'}</span>}</td>
               <td style={{ minWidth: 220 }}>{row.blockers.length ? <ul style={{ margin: 0, paddingInlineStart: 16 }}>{row.blockers.map(b => <li key={b}>{b}</li>)}</ul> : '—'}</td>

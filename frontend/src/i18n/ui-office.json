@@ -19819,5 +19819,311 @@
   },
   "当天有派遣派驻：要人时选上他派驻的工作包才能问他": {
     "de": "An dem Tag in Arbeitnehmerüberlassung eingesetzt: nur mit dem Arbeitspaket des Einsatzes kann die Person gefragt werden"
+  },
+  "录用后系统自动把清单发给新人：证件、居留许可、税号、社保号、医保、工资账户。新人在手机上逐项提交，人事在这里逐项核对：通过的资料直接写进花名册，文件归入人事档案；有问题就退回并写明原因。": {
+    "de": "Nach der Einstellung schickt das System der neuen Person automatisch die Liste: Ausweis, Aufenthaltstitel, Steuer-ID, Sozialversicherungsnummer, Krankenkasse, Bankverbindung. Die Person reicht die Punkte einzeln am Handy ein, die Personalabteilung prüft sie hier einzeln: Geprüfte Angaben gehen direkt in die Stammdaten, Dateien in die Personalakte; bei Fehlern wird der Punkt mit Begründung zurückgegeben."
+  },
+  "系统自动跟进：截止日是入职前 {0} 天；截止前 {1} 天、{2} 天和当天提醒本人，过期后每 {3} 天再提醒，共 {4} 次；材料等核对超过 {5} 天提醒人事；过期第二天和入职前一天告知人事和驻仓经理。": {
+    "de": "Automatische Nachverfolgung: Die Frist endet {0} Tage vor dem ersten Arbeitstag; die Person wird {1} Tage und {2} Tag vorher sowie am Fristtag erinnert, danach alle {3} Tage, insgesamt {4}-mal; warten Unterlagen länger als {5} Tage auf die Prüfung, wird die Personalabteilung erinnert; am Tag nach der Frist und am Tag vor dem ersten Arbeitstag werden Personalabteilung und Standortleitung informiert."
+  },
+  "也看已结束的": {
+    "de": "Auch abgeschlossene anzeigen"
+  },
+  "发起材料收集": {
+    "de": "Unterlagen anfordern"
+  },
+  "新人": {
+    "de": "Neue Person"
+  },
+  "走到哪一步": {
+    "de": "Stand"
+  },
+  "接下来": {
+    "de": "Als Nächstes"
+  },
+  "清单已发": {
+    "de": "Liste verschickt"
+  },
+  "本人提交 {0}": {
+    "de": "Eingereicht {0}"
+  },
+  "人事核对 {0}": {
+    "de": "Geprüft {0}"
+  },
+  "等人事核对 {0} 项": {
+    "de": "{0} Punkte warten auf die Prüfung"
+  },
+  "等本人提交 {0} 项，系统 {1} 再提醒": {
+    "de": "{0} Punkte fehlen noch, nächste Erinnerung am {1}"
+  },
+  "等本人提交 {0} 项，提醒已发完：请联系本人": {
+    "de": "{0} Punkte fehlen noch, alle Erinnerungen sind verschickt: bitte die Person kontaktieren"
+  },
+  "本人没有登录账号：请代为录入": {
+    "de": "Die Person hat kein Login: bitte für sie erfassen"
+  },
+  "材料齐了，接着办岗前准备": {
+    "de": "Unterlagen vollständig, weiter mit der Arbeitsvorbereitung"
+  },
+  "进行中 {0} 人": {
+    "de": "In Arbeit: {0}"
+  },
+  "等人事核对 {0} 人": {
+    "de": "Zu prüfen: {0}"
+  },
+  "已过期 {0} 人": {
+    "de": "Überfällig: {0}"
+  },
+  "已过期 {0} 天": {
+    "de": "{0} Tage überfällig"
+  },
+  "还没有人收过入职材料。": {
+    "de": "Bisher wurden von niemandem Einstellungsunterlagen angefordert."
+  },
+  "现在没有在收入职材料的人。": {
+    "de": "Zurzeit werden von niemandem Einstellungsunterlagen eingesammelt."
+  },
+  "入职 {0}": {
+    "de": "Eintritt {0}"
+  },
+  "已提醒本人 {0} 次": {
+    "de": "{0}-mal erinnert"
+  },
+  "代填并通过": {
+    "de": "Für die Person erfassen und bestätigen"
+  },
+  "这一项不适用": {
+    "de": "Trifft nicht zu"
+  },
+  "本人 {0} {1} 提交": {
+    "de": "Von der Person am {0} um {1} eingereicht"
+  },
+  "本人的备注：": {
+    "de": "Hinweis der Person: "
+  },
+  "退回原因": {
+    "de": "Grund der Rückgabe"
+  },
+  "不适用的说明": {
+    "de": "Begründung, warum es nicht zutrifft"
+  },
+  "资料已经写进花名册，文件在人事档案里。": {
+    "de": "Die Angaben stehen in den Stammdaten, die Dateien in der Personalakte."
+  },
+  "代传文件": {
+    "de": "Datei für die Person hochladen"
+  },
+  "核对通过": {
+    "de": "Geprüft und bestätigt"
+  },
+  "退回给本人": {
+    "de": "An die Person zurückgeben"
+  },
+  "没有上传文件": {
+    "de": "Keine Datei hochgeladen"
+  },
+  "还没有复印件：必须有一份才能通过": {
+    "de": "Noch keine Kopie: ohne Kopie kann der Punkt nicht bestätigt werden"
+  },
+  "本人没有上传；人事档案里已有工作许可文件": {
+    "de": "Nichts hochgeladen; in der Personalakte liegt bereits eine Arbeitserlaubnis"
+  },
+  "是否允许工作（人事核对后填）": {
+    "de": "Arbeit erlaubt? (nach Prüfung durch die Personalabteilung)"
+  },
+  "许可上的附加条件": {
+    "de": "Nebenbestimmung im Aufenthaltstitel"
+  },
+  "有限制": {
+    "de": "Mit Einschränkung"
+  },
+  "查看文件 {0}": {
+    "de": "Datei {0} ansehen"
+  },
+  "确认退回": {
+    "de": "Rückgabe bestätigen"
+  },
+  "确认不适用": {
+    "de": "Bestätigen: trifft nicht zu"
+  },
+  "不改了": {
+    "de": "Abbrechen"
+  },
+  "哪里不对？本人会看到这句话": {
+    "de": "Was stimmt nicht? Die Person liest diesen Satz"
+  },
+  "为什么这一项不适用？": {
+    "de": "Warum trifft dieser Punkt nicht zu?"
+  },
+  "要交什么？本人会看到这句话": {
+    "de": "Was soll eingereicht werden? Die Person liest diesen Satz"
+  },
+  "为什么取消？没核对过的资料和文件会一并删除": {
+    "de": "Warum wird abgebrochen? Nicht geprüfte Angaben und Dateien werden dabei gelöscht"
+  },
+  "还是要交：退回给本人": {
+    "de": "Doch erforderlich: an die Person zurückgeben"
+  },
+  "确认取消收集": {
+    "de": "Abbruch bestätigen"
+  },
+  "不取消": {
+    "de": "Nicht abbrechen"
+  },
+  "现在再提醒本人一次": {
+    "de": "Die Person jetzt noch einmal erinnern"
+  },
+  "取消收集": {
+    "de": "Anforderung abbrechen"
+  },
+  "已提醒本人": {
+    "de": "Die Person wurde erinnert"
+  },
+  "经过（{0}）": {
+    "de": "Verlauf ({0})"
+  },
+  "发出清单": {
+    "de": "Liste erstellt"
+  },
+  "重新发起": {
+    "de": "Erneut gestartet"
+  },
+  "通知本人": {
+    "de": "Person benachrichtigt"
+  },
+  "没有登录账号": {
+    "de": "Kein Login"
+  },
+  "本人提交": {
+    "de": "Eingereicht"
+  },
+  "标为不适用": {
+    "de": "Als nicht zutreffend markiert"
+  },
+  "提醒本人": {
+    "de": "Person erinnert"
+  },
+  "逾期告知": {
+    "de": "Überfälligkeit gemeldet"
+  },
+  "要交 {0} 项，{1} 前": {
+    "de": "{0} Punkte einzureichen, bis {1}"
+  },
+  "已把清单发给本人": {
+    "de": "Liste an die Person verschickt"
+  },
+  "花名册里的资料已经齐了": {
+    "de": "Die Stammdaten sind bereits vollständig"
+  },
+  "本人没有能用的登录账号：请人事代为录入": {
+    "de": "Die Person hat kein nutzbares Login: bitte durch die Personalabteilung erfassen"
+  },
+  "已通知本人重新提交": {
+    "de": "Person zur erneuten Einreichung aufgefordert"
+  },
+  "入职任务已记为完成": {
+    "de": "Einstellungsaufgabe als erledigt vermerkt"
+  },
+  "要交的都核对通过了": {
+    "de": "Alle erforderlichen Punkte sind geprüft"
+  },
+  "第 {0} 次提醒本人，还差 {1} 项": {
+    "de": "{0}. Erinnerung an die Person, {1} Punkte fehlen noch"
+  },
+  "{0} 项等核对超过 {1} 天，已提醒人事": {
+    "de": "{0} Punkte warten länger als {1} Tage auf die Prüfung, Personalabteilung erinnert"
+  },
+  "明天入职，还差 {0} 项：已告知人事和驻仓经理": {
+    "de": "Erster Arbeitstag morgen, {0} Punkte fehlen noch: Personalabteilung und Standortleitung informiert"
+  },
+  "已过期 {0} 天，还差 {1} 项：已告知人事和驻仓经理": {
+    "de": "{0} Tage überfällig, {1} Punkte fehlen noch: Personalabteilung und Standortleitung informiert"
+  },
+  "已离职、停用或转为供应商员工": {
+    "de": "Ausgeschieden, deaktiviert oder zu einem Dienstleister gewechselt"
+  },
+  "新录用的人系统会自动发清单。这里给以前入职、花名册资料还不全的人补发：只问还缺的。": {
+    "de": "Neu Eingestellte erhalten die Liste automatisch. Hier kann sie für früher Eingestellte mit unvollständigen Stammdaten nachträglich verschickt werden: gefragt wird nur, was noch fehlt."
+  },
+  "姓名或工号": {
+    "de": "Name oder Personalnummer"
+  },
+  "没有可以发起的人。": {
+    "de": "Niemand, für den Unterlagen angefordert werden können."
+  },
+  "花名册还缺：": {
+    "de": "In den Stammdaten fehlt: "
+  },
+  "花名册资料齐全": {
+    "de": "Stammdaten vollständig"
+  },
+  "发清单": {
+    "de": "Liste verschicken"
+  },
+  "清单已发出": {
+    "de": "Die Liste wurde verschickt"
+  },
+  "已核对 {0}": {
+    "de": "Geprüft {0}"
+  },
+  "等核对 {0} 项": {
+    "de": "{0} zu prüfen"
+  },
+  "已齐": {
+    "de": "Vollständig"
+  },
+  "本人还没提交：代填的话请把内容一起填上": {
+    "de": "Die Person hat noch nichts eingereicht: bei Erfassung für die Person bitte die Angaben mit eintragen"
+  },
+  "这一项已经办完": {
+    "de": "Dieser Punkt ist bereits abgeschlossen"
+  },
+  "这一项还没有文件": {
+    "de": "Zu diesem Punkt gibt es noch keine Datei"
+  },
+  "是否允许工作：请选 允许 / 有限制 / 不允许": {
+    "de": "Arbeit erlaubt: bitte erlaubt / eingeschränkt / nicht erlaubt wählen"
+  },
+  "有限制时请写明许可上的附加条件": {
+    "de": "Bei Einschränkung bitte die Nebenbestimmung angeben"
+  },
+  "需要许可的复印件：请本人上传，或先在人事档案里上传工作许可文件": {
+    "de": "Eine Kopie des Aufenthaltstitels ist nötig: bitte von der Person hochladen lassen oder zuerst in der Personalakte hochladen"
+  },
+  "只有等核对的或标了不适用的项目可以退回": {
+    "de": "Nur Punkte, die auf die Prüfung warten oder als nicht zutreffend markiert sind, können zurückgegeben werden"
+  },
+  "请写明哪里不对，本人会看到这句话": {
+    "de": "Bitte angeben, was nicht stimmt; die Person liest diesen Satz"
+  },
+  "请写明为什么不适用": {
+    "de": "Bitte begründen, warum der Punkt nicht zutrifft"
+  },
+  "没有这份入职材料": {
+    "de": "Diese Unterlagenanforderung gibt es nicht"
+  },
+  "只对在职的自有员工收入职材料（供应商员工的材料由供应商保管）": {
+    "de": "Einstellungsunterlagen werden nur von aktiven eigenen Beschäftigten angefordert (Unterlagen von Fremdpersonal verwahrt der Dienstleister)"
+  },
+  "这份入职材料已经结束": {
+    "de": "Diese Unterlagenanforderung ist abgeschlossen"
+  },
+  "本人没有能用的登录账号，收不到提醒：请代为录入": {
+    "de": "Die Person hat kein nutzbares Login und erhält keine Erinnerung: bitte für sie erfassen"
+  },
+  "本人要交的都交了，没有可提醒的": {
+    "de": "Die Person hat alles eingereicht; es gibt nichts zu erinnern"
+  },
+  "请写明为什么取消": {
+    "de": "Bitte den Grund für den Abbruch angeben"
+  },
+  "截止日 {0}": {
+    "de": "Frist {0}"
+  },
+  "退回本人": {
+    "de": "Zurückgegeben"
+  },
+  "收集已取消": {
+    "de": "Anforderung abgebrochen"
   }
 }

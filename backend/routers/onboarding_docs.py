@@ -1,0 +1,245 @@
+"""入职材料 /api/v1/onboarding-docs (services/onboarding_docs): the person hands in the items on the phone, HR checks them.
+The values and files are personnel data: only HR (the roles that read the personnel file) gets them."""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.database import get_db
+from backend.middleware.auth import get_current_user
+from backend.models.employee import Employee
+from backend.models.onboarding_docs import OnboardingCase
+from backend.models.user import User
+from backend.routers.clock import _resolve_employee
+from backend.services import onboarding_docs as flow
+from backend.services.access import business_date, require_permission, scoped_employees
+from backend.services.file_store import file_response, store_upload
+
+router = APIRouter(prefix="/api/v1/onboarding-docs", tags=["onboarding documents"])
+
+
+class SubmitIn(BaseModel):
+    values: dict = Field(default_factory=dict)
+    remark: Optional[str] = Field(default=None, max_length=500)
+
+
+class AcceptIn(BaseModel):
+    values: Optional[dict] = None                     # HR's corrections, or the whole entry when HR does it for the person
+    work_allowed: Optional[str] = None                # permit only: yes / restricted / no
+    restriction: Optional[str] = Field(default=None, max_length=300)
+
+
+class NoteIn(BaseModel):
+    note: str = Field(min_length=1, max_length=500)
+
+
+class StartIn(BaseModel):
+    employee_id: int = Field(gt=0)
+
+
+# ── the person ──────────────────────────────────────────────────────────────
+
+def _mine(db: Session, user: User, *, lock: bool = False) -> tuple[Employee, OnboardingCase]:
+    employee = _resolve_employee(user, db, lock=lock)
+    case = db.scalar(select(OnboardingCase).where(OnboardingCase.employee_id == employee.id))
+    if case is None or case.status == "cancelled":
+        raise HTTPException(404, "你没有要交的入职材料")
+    return employee, case
+
+
+@router.get("/mine")
+def mine(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """My list: what is still owed, what waits for HR, what came back and why. An account without an employee record
+    (or without a case) simply has nothing to hand in."""
+    employee = db.scalar(select(Employee).where(Employee.user_id == user.id, Employee.status == "active"))
+    return flow.mine_view(db, employee) if employee is not None else {"case": None, "items": []}
+
+
+@router.put("/mine/items/{code}")
+def submit_mine(code: str, body: SubmitIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    employee, case = _mine(db, user, lock=True)
+    flow.submit(db, case, employee, code, body.values, body.remark, user.display_name or user.username)
+    db.commit()
+    return flow.mine_view(db, employee)
+
+
+@router.post("/mine/items/{code}/files", status_code=201)
+async def upload_mine(code: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    employee, case = _mine(db, user, lock=True)
+    blob = await store_upload(db, file, user.display_name or user.username)
+    flow.add_file(db, case, code, blob, user.display_name or user.username)
+    db.commit()
+    return flow.mine_view(db, employee)
+
+
+@router.delete("/mine/items/{code}/files/{file_id}")
+def remove_mine(code: str, file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    employee, case = _mine(db, user, lock=True)
+    flow.remove_file(db, case, code, file_id)
+    db.commit()
+    return flow.mine_view(db, employee)
+
+
+@router.get("/mine/files/{file_id}")
+def my_file(file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _employee, case = _mine(db, user)
+    return file_response(flow.item_file(db, case, file_id), inline=True)
+
+
+# ── HR ──────────────────────────────────────────────────────────────────────
+
+def _hr(db: Session, user: User, *, write: bool) -> None:
+    """Who reads the personnel file may read this; who edits the roster may check it."""
+    require_permission(user, "personnel.read")
+    require_permission(user, "employees.write" if write else "employees.read")
+
+
+def _case(db: Session, user: User, case_id: int, *, write: bool) -> tuple[OnboardingCase, Employee]:
+    _hr(db, user, write=write)
+    stmt = select(OnboardingCase).where(OnboardingCase.id == case_id)
+    case = db.scalar(stmt.with_for_update() if write else stmt)
+    employee = db.scalar(scoped_employees(select(Employee).where(Employee.id == case.employee_id), user)) if case else None
+    if case is None or employee is None:
+        raise HTTPException(404, "没有这份入职材料")
+    return case, employee
+
+
+@router.get("/cases")
+def list_cases(closed: int = Query(0, ge=0, le=1), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Everyone whose documents are being collected (closed=1: also the finished and cancelled ones), the ones HR has to
+    act on first, then by date."""
+    _hr(db, user, write=False)
+    stmt = select(OnboardingCase, Employee).join(Employee, Employee.id == OnboardingCase.employee_id)
+    if not closed:
+        stmt = stmt.where(OnboardingCase.status.in_(flow.OPEN))
+    rows = db.execute(scoped_employees(stmt, user).order_by(OnboardingCase.due_date, OnboardingCase.id).limit(500)).all()
+    today = business_date()
+    items = [flow.case_view(db, case, employee, today) for case, employee in rows]
+    order = {"checking": 0, "collecting": 1, "complete": 2, "cancelled": 3}
+    items.sort(key=lambda row: (order.get(row["status"], 9), row["due_date"]))
+    return {"items": items,
+            "summary": {"open": sum(r["status"] in flow.OPEN for r in items),
+                        "to_check": sum(r["progress"]["waiting"] > 0 for r in items),
+                        "overdue": sum(r["overdue_days"] > 0 for r in items)},
+            "rules": {"due_before_start": flow.DUE_BEFORE_START, "remind_before": list(flow.REMIND_BEFORE),
+                      "remind_after_every": flow.REMIND_AFTER_EVERY, "remind_after_times": flow.REMIND_AFTER_TIMES}}
+
+
+@router.get("/candidates")
+def candidates(q: str = Query("", max_length=60), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Own active employees without an open case, to start one by hand (people hired before this existed, or whose
+    roster data is still incomplete)."""
+    _hr(db, user, write=True)
+    busy = select(OnboardingCase.employee_id).where(OnboardingCase.status.in_(flow.OPEN))
+    stmt = select(Employee).where(Employee.status == "active", Employee.id.not_in(busy))
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(Employee.name.ilike(like) | Employee.emp_no.ilike(like))
+    people = db.scalars(scoped_employees(stmt, user).order_by(Employee.join_date.desc().nullslast(), Employee.id.desc()).limit(200)).all()
+    from backend.services.personnel_data import profile_missing
+    out = []
+    for person in people:
+        if not flow.applies(person):
+            continue
+        lacking = profile_missing(person) or []
+        out.append({"employee_id": person.id, "name": person.name, "emp_no": person.emp_no, "warehouse": person.primary_warehouse,
+                    "join_date": person.join_date.isoformat() if person.join_date else None, "missing": lacking})
+    return out[:50]
+
+
+@router.post("/cases", status_code=201)
+def start_case(body: StartIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _hr(db, user, write=True)
+    employee = db.scalar(scoped_employees(select(Employee).where(Employee.id == body.employee_id), user).with_for_update())
+    if employee is None:
+        raise HTTPException(404, "员工不存在")
+    if not flow.applies(employee):
+        raise HTTPException(400, "只对在职的自有员工收入职材料（供应商员工的材料由供应商保管）")
+    case = flow.open_case(db, employee, user.display_name or user.username, restart=True)
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.get("/cases/{case_id}")
+def case_detail(case_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    case, employee = _case(db, user, case_id, write=False)
+    return flow.detail_view(db, case, employee)
+
+
+@router.post("/cases/{case_id}/items/{code}/accept")
+def accept_item(case_id: int, code: str, body: AcceptIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    case, employee = _case(db, user, case_id, write=True)
+    flow.accept(db, case, employee, code, user, values=body.values, work_allowed=body.work_allowed, restriction=body.restriction)
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.post("/cases/{case_id}/items/{code}/return")
+def return_item(case_id: int, code: str, body: NoteIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    case, employee = _case(db, user, case_id, write=True)
+    flow.send_back(db, case, employee, code, body.note, user.display_name or user.username)
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.post("/cases/{case_id}/items/{code}/not-applicable")
+def item_not_applicable(case_id: int, code: str, body: NoteIn, user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    case, employee = _case(db, user, case_id, write=True)
+    flow.not_applicable(db, case, employee, code, body.note, user.display_name or user.username)
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.post("/cases/{case_id}/items/{code}/files", status_code=201)
+async def upload_for_person(case_id: int, code: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+                            db: Session = Depends(get_db)):
+    """HR adds the copy the person brought along (the person has no phone at hand, or no login)."""
+    case, employee = _case(db, user, case_id, write=True)
+    blob = await store_upload(db, file, user.display_name or user.username)
+    flow.add_file(db, case, code, blob, user.display_name or user.username)
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.delete("/cases/{case_id}/items/{code}/files/{file_id}")
+def remove_for_person(case_id: int, code: str, file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    case, employee = _case(db, user, case_id, write=True)
+    flow.remove_file(db, case, code, file_id)
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.get("/cases/{case_id}/files/{file_id}")
+def case_file(case_id: int, file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    case, _employee = _case(db, user, case_id, write=False)
+    return file_response(flow.item_file(db, case, file_id), inline=True)
+
+
+@router.post("/cases/{case_id}/remind")
+def remind_now(case_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """One more reminder to the person now (the automatic ones go on by their dates)."""
+    case, employee = _case(db, user, case_id, write=True)
+    if case.status not in flow.OPEN:
+        raise HTTPException(409, "这份入职材料已经结束")
+    if flow.account_of(db, employee) is None:
+        raise HTTPException(409, "本人没有能用的登录账号，收不到提醒：请代为录入")
+    if not flow.remind(db, case, employee, business_date(), actor=user.display_name or user.username):
+        raise HTTPException(409, "本人要交的都交了，没有可提醒的")
+    db.commit()
+    return flow.detail_view(db, case, employee)
+
+
+@router.post("/cases/{case_id}/cancel")
+def cancel_case(case_id: int, body: NoteIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    case, employee = _case(db, user, case_id, write=True)
+    if len(body.note.strip()) < 3:
+        raise HTTPException(400, "请写明为什么取消")
+    flow.cancel(db, case, user.display_name or user.username, body.note)
+    db.commit()
+    return flow.detail_view(db, case, employee)

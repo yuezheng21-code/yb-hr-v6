@@ -714,6 +714,8 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
             t.notes = ((t.notes + "\n") if t.notes else "") + f"邮箱 {t.email} 已经用在别人身上，没有写进员工档案"
     from backend.services.account_sync import follow_record
     follow_record(db, emp, user, why="人才库转正")   # 花名册 → 账号: name, e-mail, warehouse
+    from backend.services.onboarding_docs import open_on_hire
+    open_on_hire(db, emp, user.display_name)          # 入职材料 (F-47): the list goes out with the hire
     db.commit()
     return {"employee_id": emp.id, "emp_no": emp.emp_no}
 

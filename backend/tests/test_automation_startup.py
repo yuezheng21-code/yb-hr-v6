@@ -66,7 +66,7 @@ async def check():
             response = await client.get("/api/v1/automation/templates")
             assert response.status_code == 200, response.status_code
             rules = response.json()
-            assert {x["template"] for x in rules} == {"first_attendance", "clock_cases", "materials"}
+            assert {x["template"] for x in rules} == {"first_attendance", "clock_cases", "materials", "onboarding_docs"}
             assert all(not x["enabled"] for x in rules), "fresh subscriptions must be opt-in"
             assert response.headers["cache-control"] == "no-store"
             path = "/api/v1/automation/templates/clock_cases"
@@ -87,7 +87,7 @@ async def check():
     assert stop.is_set(), "lifespan shutdown did not signal the scheduler"
     assert not network_attempts, "startup flow attempted external networking"
     print("SMOKE_RESULT=" + json.dumps({"ready": True, "cookie_login": True,
-        "templates": 3, "configure_run_pause": True, "scheduler_shutdown": True,
+        "templates": 4, "configure_run_pause": True, "scheduler_shutdown": True,
         "outbound_attempts": len(network_attempts)}))
 
 asyncio.run(check())
