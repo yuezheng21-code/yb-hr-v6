@@ -20254,5 +20254,26 @@
   },
   "仅行政和管理员可访问行政工作台": {
     "de": "Nur Verwaltung und Administratoren haben Zugriff auf den Verwaltungs-Arbeitsplatz"
+  },
+  "单位和作业类型的计数单位不一致：选了作业类型，数量就按它的单位报": {
+    "de": "Die Einheit passt nicht zur Zähleinheit der Tätigkeitsart: Mit gewählter Tätigkeitsart wird die Menge in deren Einheit gemeldet"
+  },
+  "任务的单位和作业类型的计数单位不一致：数量要人工核对后再审批": {
+    "de": "Die Einheit des Auftrags weicht von der Zähleinheit der Tätigkeitsart ab: Menge vor der Freigabe manuell prüfen"
+  },
+  "按作业类型的单位报数量": {
+    "de": "Menge in der Einheit der Tätigkeitsart melden"
+  },
+  "— 还没定 —": {
+    "de": "— noch offen —"
+  },
+  "不选仓库，驻仓经理看不到这个人，也不能替他代交入职材料；以后可以在花名册里补。": {
+    "de": "Ohne Lager sieht die Standortleitung diese Person nicht und kann keine Einstellungsunterlagen für sie einreichen; das Lager lässt sich später in der Personalliste nachtragen."
+  },
+  "请把这个密码交给本人，本人登录后可以自己改。系统只保存密码哈希，之后不再显示。": {
+    "de": "Bitte dieses Passwort der Person übergeben; nach der Anmeldung kann sie es selbst ändern. Das System speichert nur den Passwort-Hash und zeigt das Passwort nicht wieder an."
+  },
+  "登录用户名（可不填）": {
+    "de": "Benutzername (optional)"
   }
 }

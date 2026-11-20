@@ -169,6 +169,35 @@ class LiveWorkTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             wj.start(job["id"], self.u2, self.db)
 
+    def test_a_job_with_an_operation_type_is_counted_in_the_unit_of_that_type(self):
+        """Patrol 2026-11-20: a job "卸柜, 1200 箱" on a type counted in containers became a work record of 1200
+        containers. The work record has no unit of its own, so the job may not have another one."""
+        per_container = OperationType(code="UNLOADC", name="卸柜 40GP/HC", unit="柜", standard_uph=0.08, is_active=True)
+        self.db.add(per_container)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as refused:
+            wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=per_container.id, planned_qty=1200, unit="箱",
+                                   employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.assertEqual((refused.exception.status_code, refused.exception.detail),
+                         (400, "单位和作业类型的计数单位不一致：选了作业类型，数量就按它的单位报"))
+        self.assertEqual(self.db.scalar(select(func.count(WorkJob.id))), 0)
+        # the type's own unit, no unit at all, and any unit without a type are fine
+        same = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=per_container.id, planned_qty=1, unit=" 柜 ",
+                                      employee_ids=[self.e1.id]), self.mgr, self.db)
+        none = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=per_container.id, planned_qty=1), self.mgr, self.db)
+        free = wj.create_job(wj.JobIn(warehouse_code="W1", title="整理库位", planned_qty=30, unit="托"), self.mgr, self.db)
+        self.assertEqual((self.db.get(WorkJob, none["id"]).unit, self.db.get(WorkJob, free["id"]).unit), ("柜", "托"))
+        # a job from before the check: its record is written, and marked for whoever approves it
+        old = self.db.get(WorkJob, same["id"])
+        old.unit = "箱"
+        self.db.commit()
+        self.scan(self.u1)
+        wj.start(old.id, self.u1, self.db)
+        self.clock.tick(minutes=30)
+        wj.finish(old.id, wj.FinishIn(qty=1200, finish_job=True), self.u1, self.db)
+        log = self.db.scalar(select(OperationLog).where(OperationLog.employee_id == self.e1.id))
+        self.assertEqual((log.qty, log.status, log.match_issue), (1200, "pending", wj.UNIT_MISMATCH_NOTE))
+
     def test_assigned_only_jobs_and_manager_rights(self):
         job = wj.create_job(wj.JobIn(warehouse_code="W1", title="TEMU 打包", self_pick=False, employee_ids=[self.e1.id]), self.mgr, self.db)
         self.scan(self.u2)

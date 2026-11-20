@@ -2,12 +2,14 @@
 staff-change type): a listed name or its German title; contracts, documents and payslips print the German title; a
 confirmed 调岗 changes the position, revises the contract and moves the account role (decision B rules)."""
 import unittest
+
+import bcrypt
 from datetime import date
 from types import SimpleNamespace
 from unittest import mock
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -73,12 +75,23 @@ class PositionsEverywhereTests(unittest.TestCase):
         self.db.commit()
         with mock.patch.object(PR, "require_employee_assignment_scope"), mock.patch.object(PR, "minimum_wage_floor", return_value=12.82):
             with self.assertRaises(HTTPException):
-                PR.hire_from_talent(talent.id, PR.HireIn(join_date=TODAY, position="Packer"), self.hr, self.db)
+                PR.hire_from_talent(talent.id, PR.HireIn(join_date=TODAY, position="Packer", account_password="Start-2026"), self.hr, self.db)
             self.db.rollback()
-            out = PR.hire_from_talent(talent.id, PR.HireIn(join_date=TODAY, position="驻仓组长"), self.hr, self.db)
+            # patrol 2026-11-20: the first password is HR's, as for a new employee in the roster. Without one the
+            # account had a random password nobody knew and the person still counted as reachable.
+            for missing in (None, "", "short"):
+                with self.assertRaises(HTTPException) as refused:
+                    PR.hire_from_talent(talent.id, PR.HireIn(join_date=TODAY, position="驻仓组长", account_password=missing), self.hr, self.db)
+                self.assertEqual((refused.exception.status_code, refused.exception.detail), (422, "新员工必须设置至少 8 位初始密码"))
+            self.assertEqual(self.db.scalar(select(func.count(Employee.id)).where(Employee.name == "Ben")), 0)
+            out = PR.hire_from_talent(talent.id, PR.HireIn(join_date=TODAY, position="驻仓组长", account_password="Start-2026",
+                                                           account_username="BenSite", primary_warehouse="w1"), self.hr, self.db)
         hired = self.db.get(Employee, out["employee_id"])
+        account = self.db.get(User, hired.user_id)
         self.assertEqual(hired.position, "驻仓组长")
-        self.assertEqual(self.db.get(User, hired.user_id).role, "team_leader")                # site role: at once
+        self.assertEqual(account.role, "team_leader")                                         # site role: at once
+        self.assertTrue(bcrypt.checkpw(b"Start-2026", account.password_hash.encode()))        # the password HR set
+        self.assertEqual((account.username, hired.primary_warehouse, hired.org_tier), ("bensite", "W1", "site"))
 
     def test_contract_positions_come_from_the_list(self):
         with self.assertRaises(HTTPException) as caught:

@@ -3418,5 +3418,10 @@
     "de": "Erneut versuchen",
     "en": "Try again",
     "ar": "إعادة المحاولة"
+  },
+  "要改的话，请人事退回这一项。": {
+    "de": "Für Änderungen bitte die Personalabteilung um Rückgabe dieses Punkts bitten.",
+    "en": "To change it, ask HR to send this item back.",
+    "ar": "للتعديل، اطلب من الموارد البشرية إعادة هذا البند."
   }
 }

@@ -190,6 +190,8 @@ def end_employment(db, emp, *, now: Optional[datetime] = None, deactivate_login:
         emp.badge_code = None
         emp.badge_voided_at = now.astimezone(timezone.utc).replace(tzinfo=None)
     placements = end_placements_at_leave(db, emp.id, leave, actor)
+    from backend.services.onboarding_docs import close_when_gone
+    close_when_gone(db, emp, actor)   # 入职材料: an open collection ends with the employment, not an hour later
     aliases = 0
     for alias in db.scalars(select(OperatorAlias).where(OperatorAlias.employee_id == emp.id)).all():
         if alias.valid_until is None or alias.valid_until > leave:

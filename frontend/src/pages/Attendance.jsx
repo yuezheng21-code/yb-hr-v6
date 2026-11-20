@@ -12,7 +12,6 @@ import { useListTools, ListToolbar, downloadUrl } from '../components/ListTools.
 import { hasPermission } from '../services/permissions.js';
 
 const GRADES = ['P1','P2','P3','P4','P5','P6','P7','P8','P9'];
-const WHS = ['UNA','DHL','BGK','ESN','DBG','BOC','KLN','DUS','WPT','MGL'];
 
 // the work-permit status of a roster row (routers/hr_management._work_authorization_statuses)
 const PERMIT_LABELS = { valid: '有效', expired: '已过期', review: '待核验', not_recorded: '未登记', missing: '未登记',
@@ -85,6 +84,10 @@ export default function Attendance({ token, user }) {
   useEffect(() => { load(); }, [load]);
   const [positions, setPositions] = useState([]);   // 职位表 (docs/花名册主数据与出入口.md): the roster picks from it
   useEffect(() => { api('/api/v1/org/meta', { token }).then(m => { setDepartments(m.department_tree || []); setPositions(m.positions || []); }).catch(() => {}); }, [token]);
+  // The warehouses a person can belong to come from the warehouse list. Until 2026-11-20 this form offered ten codes
+  // written into the page, so a site opened later could not be chosen here (found by the patrol).
+  const [sites, setSites] = useState([]);
+  useEffect(() => { api('/api/v1/warehouses?limit=1000', { token }).then(rows => setSites((rows || []).filter(w => w.site_type !== 'office' && w.status !== 'inactive'))).catch(() => {}); }, [token]);
 
   const openNew = async () => {
     // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
@@ -252,7 +255,8 @@ export default function Attendance({ token, user }) {
               </select></div>
             {!['office', 'region'].includes(form.org_tier) && <div className="fg"><label className="fl">{t('emp.f_wh')}</label>
               <select className="fsl" value={form.primary_warehouse||''} onChange={e => setForm({...form,primary_warehouse:e.target.value})}>
-                <option value="">-</option>{WHS.map(w => <option key={w}>{w}</option>)}
+                <option value="">-</option>{sites.map(w => <option key={w.code} value={w.code}>{w.code} · {w.name}</option>)}
+                {form.primary_warehouse && !sites.some(w => w.code === form.primary_warehouse) && <option value={form.primary_warehouse}>{form.primary_warehouse}</option>}
               </select></div>}
             <div className="fg"><label className="fl">{t('emp.f_pos')}</label>
               <select className="fsl" value={form.position||''} onChange={e => {

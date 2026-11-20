@@ -137,7 +137,9 @@ function Item({ item, token, base, onChange, forPerson }) {
       ) : waiting ? (
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="mz-muted">{ui('已经交了，等人事核对。')}{item.submitted_by && <> <bdi>{item.submitted_by}</bdi></>}</span>
-          <button type="button" className="mz-btn mz-btn-s" onClick={() => setAgain(true)}>{ui('交错了，重新填')}</button>
+          {/* only what this reader handed in can be corrected from here; the server refuses the rest (409) */}
+          {item.mine ? <button type="button" className="mz-btn mz-btn-s" onClick={() => setAgain(true)}>{ui('交错了，重新填')}</button>
+            : <span className="mz-muted">{ui('要改的话，请人事退回这一项。')}</span>}
         </div>
       ) : <>
         {HINTS[item.code] && <div className="mz-hint">{ui(HINTS[item.code])}</div>}

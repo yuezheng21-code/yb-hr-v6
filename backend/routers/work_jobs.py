@@ -259,6 +259,10 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
         raise HTTPException(400, "作业类型不存在或已停用")
     if op and op.warehouse_code and op.warehouse_code.strip().upper() != code:
         raise HTTPException(400, "作业类型不属于所选仓库")
+    if op and _other_unit(body.unit, op):
+        # The work record of a job is counted and paid in the unit of its operation type (it has no unit of its own).
+        # A job "卸柜, 1200 箱" became a record of 1200 containers: pay and performance from a wrong number (patrol 2026-11-20).
+        raise HTTPException(400, "单位和作业类型的计数单位不一致：选了作业类型，数量就按它的单位报")
     title = body.title.strip() or (f"{op.name} {body.reference_no or ''}".strip() if op else "")
     if not title:
         raise HTTPException(400, "请填写任务名称或选择作业类型")
@@ -405,6 +409,15 @@ def _relink_auto(db: Session, job: WorkJob, user: Optional[User], actor: str) ->
                     action="work_job_auto_relink_skipped" if unplaced else "work_job_auto_relinked", target_id=str(job.id), detail=detail))
 
 
+def _other_unit(unit: Optional[str], op: Optional[OperationType]) -> bool:
+    """True when a job's unit is given and is not the unit its operation type is counted in."""
+    mine, theirs = (unit or "").strip().casefold(), ((op.unit if op else "") or "").strip().casefold()
+    return bool(mine and theirs and mine != theirs)
+
+
+UNIT_MISMATCH_NOTE = "任务的单位和作业类型的计数单位不一致：数量要人工核对后再审批"
+
+
 def _job_logs(db: Session, job: WorkJob) -> list[OperationLog]:
     return db.scalars(select(OperationLog).where(OperationLog.source == "work_job",
                                                  OperationLog.notes.like(f"作业任务 {job.job_no} %"))).all()
@@ -443,6 +456,8 @@ def _write_logs(db: Session, job: WorkJob, user: Optional[User], actor: str) -> 
         placed = placement(db, employee_id, job.work_package_id)
         log.work_package_id = job.work_package_id
         log.work_assignment_id = placed.id if placed else None
+        if _other_unit(job.unit, op):   # a job created before the form and the interface refused this
+            log.match_issue = UNIT_MISMATCH_NOTE
         db.flush()
         ensure_operation_verification_cases(db, log, created_by=user.id if user else None)
     for log in existing.values():
