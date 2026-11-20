@@ -29,12 +29,13 @@ export default function SiteTablet({ token, user, onLogout, onBack }) {
   const toast = useToast();
   const [tab, setTab] = useState('clock');
   const [warehouses, setWarehouses] = useState([]);
+  const [loaded, setLoaded] = useState(false);
   const [wh, setWh] = useState(user?.bound_warehouse || '');
   const [online, setOnline] = useState(navigator.onLine);
   const [now, setNow] = useState(hhmm());
 
   useEffect(() => {
-    api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); setWh(w => w || list[0]?.code || ''); }).catch(e => toast(e.message, 'err'));
+    api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); setLoaded(true); setWh(w => w || list[0]?.code || ''); }).catch(e => toast(e.message, 'err'));
     const t = setInterval(() => setNow(hhmm()), 15000);
     const on = () => setOnline(true), off = () => setOnline(false);
     window.addEventListener('online', on); window.addEventListener('offline', off);
@@ -59,7 +60,10 @@ export default function SiteTablet({ token, user, onLogout, onBack }) {
       </header>
       {!online && <div className="st-offline">网络断开：打卡和作业操作要等网络恢复后再做（之前已提交的记录不受影响）。</div>}
       <main className="st-main">
-        {!wh ? <div className="mz-empty">请选择仓库</div>
+        {!wh ? <div className="mz-empty">{loaded && !warehouses.length
+            /* an account without a warehouse was asked to choose from an empty list (patrol 2026-11-20) */
+            ? '这个账号还没有分配仓库，所以这里没有可用的现场平板。请管理员或人事在「用户管理」或「组织任命」里给账号分配仓库。'
+            : '请选择仓库'}</div>
           : tab === 'clock' ? <ClockWall token={token} wh={wh} />
           : tab === 'jobs' ? <JobDesk token={token} wh={wh} />
           : <LiveBoard token={token} />}

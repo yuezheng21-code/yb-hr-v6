@@ -130,6 +130,7 @@ export default function AppCenter({ token, user, keyToPath }) {
                 const Icon = item.icon;
                 return (
                   <button key={item.key} className={`ac-tile${drag === item.key ? ' ac-drag' : ''}`}
+                          data-nav={item.key} data-path={keyToPath[item.key] || '/'}   /* read by the patrol's page sweep: the menu as this account really has it */
                           draggable={editing}
                           onDragStart={() => setDrag(item.key)} onDragEnd={() => setDrag(null)}
                           onDragOver={e => editing && e.preventDefault()} onDrop={editing ? onDrop(gi, item.key) : undefined}

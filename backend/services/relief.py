@@ -39,7 +39,7 @@ NO_SHOW_AFTER = timedelta(minutes=15)
 # the worker reads offers and notices in the language of the account (others: English)
 _TEXT = {
     "offer": {
-        "zh": ("临时班：{site} {day} {start}–{end}", "{site} 需要 {n} 个人，{day} {start}–{end}。愿意来就在手机「我的任务」里点「接」，先到先得。自愿：不接没有任何影响。"),
+        "zh": ("临时班：{site} {day} {start}–{end}", "{site} 需要 {n} 个人，{day} {start}–{end}。愿意来就在手机「我的作业」里点「接这个班」，先到先得。自愿：不接没有任何影响。"),
         "de": ("Zusatzschicht: {site} {day} {start}–{end}", "{site} braucht {n} Personen, {day} {start}–{end}. Wer kommen möchte, tippt in der App unter „Meine Aufgaben“ auf „Annehmen“ – wer zuerst zusagt, bekommt die Schicht. Freiwillig: Ablehnen hat keine Folgen."),
         "en": ("Extra shift: {site} {day} {start}–{end}", "{site} needs {n} people, {day} {start}–{end}. If you want to come, tap “Accept” under “My jobs” in the app – first come, first served. Voluntary: saying no has no consequences."),
         "ar": ("وردية إضافية: {site} {day} {start}–{end}", "يحتاج {site} إلى {n} أشخاص، {day} {start}–{end}. إذا أردت الحضور اضغط «قبول» في «مهامي» في التطبيق – الأولوية لمن يقبل أولاً. اختياري: الرفض لا يترتب عليه شيء."),

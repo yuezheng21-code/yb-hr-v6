@@ -34,12 +34,13 @@ export default function ManagementReports({ token, user }) {
   }, [token, folder]);
 
   const loadRecipients = useCallback(async (nextType = type) => {
+    if (!hasPermission(user, 'management.report.write')) return;   // readers have no form to pick recipients for; the request was refused
     try {
       const rows = await api(M + '/report-recipients?report_type=' + nextType, { token });
       setRecipients(rows);
       setSelected(rows.map(row => row.id));
     } catch (e) { setRecipients([]); setSelected([]); }
-  }, [token, type]);
+  }, [token, type, user]);
 
   useEffect(() => { loadReports(); }, [loadReports]);
   useEffect(() => { loadRecipients(type); }, [loadRecipients, type]);

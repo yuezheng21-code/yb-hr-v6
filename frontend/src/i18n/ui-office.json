@@ -20275,5 +20275,11 @@
   },
   "登录用户名（可不填）": {
     "de": "Benutzername (optional)"
+  },
+  "这个账号还没有分配仓库，所以这里没有可用的现场平板。请管理员或人事在「用户管理」或「组织任命」里给账号分配仓库。": {
+    "de": "Diesem Konto ist noch kein Lager zugeordnet, deshalb steht hier kein Standort-Tablet zur Verfügung. Bitte Administrator oder Personalabteilung: dem Konto unter „Benutzerverwaltung“ oder „Organisatorische Bestellung“ ein Lager zuordnen."
+  },
+  "这个页面给各部门的权限负责人用。你的账号没有被指定为部门权限负责人，所以这里没有内容；需要的话请管理员在「用户管理」里指定。": {
+    "de": "Diese Seite ist für die Berechtigungsverantwortlichen der Abteilungen. Dieses Konto ist nicht als Berechtigungsverantwortlicher einer Abteilung benannt, deshalb gibt es hier nichts; bei Bedarf benennt der Administrator das Konto in der „Benutzerverwaltung“."
   }
 }

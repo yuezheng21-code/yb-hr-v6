@@ -8,6 +8,11 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const TABS = ['employee', 'supplier', 'project'];
+// Who may read which list and the totals (routers/settlements.py). The page asks only for what the role may read:
+// the totals were requested for everybody, and their refusal threw away the list that had loaded - 人事, a manager
+// and a supplier account saw "还没生成" and an empty table whatever was there (patrol 2026-11-20).
+export const TAB_ROLES = { employee: ['admin', 'hr', 'fin'], supplier: ['admin', 'hr', 'fin', 'sup'], project: ['admin', 'fin', 'mgr'] };
+export const SUMMARY_ROLES = ['admin', 'fin'];
 
 function SettlementTab({ tab, period, token, user, t, showToast }) {
   const [data, setData] = useState([]);
@@ -50,7 +55,7 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
     setLoading(true);
     Promise.all([
       api(`/api/v1/settlements/${tab}?period=${period}`, { token }),
-      api(`/api/v1/settlements/summary?period=${period}`, { token }),
+      SUMMARY_ROLES.includes(user?.role) ? api(`/api/v1/settlements/summary?period=${period}`, { token }).catch(() => null) : null,
     ])
       .then(([rows, summ]) => { setData(rows); setSummary(summ); })
       .catch(e => showToast(e.message, 'err'))
@@ -262,12 +267,8 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
 }
 
 export default function Settlements({ token, user }) {
-  // hr role cannot access project settlements (backend returns 403)
-  const visibleTabs = ['admin', 'fin', 'mgr'].includes(user?.role)
-    ? ['employee', 'supplier', 'project']
-    : ['employee', 'supplier'];
-
-  const [tab, setTab] = useState('employee');
+  const visibleTabs = TABS.filter(tb => TAB_ROLES[tb].includes(user?.role));
+  const [tab, setTab] = useState(visibleTabs[0] || 'employee');   // a supplier account starts on its own list, a manager on 项目毛利
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
   const { t } = useLang();
   const showToast = useToast();

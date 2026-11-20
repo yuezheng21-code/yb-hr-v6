@@ -19,7 +19,8 @@ const EVENTS = {
   reminded: '提醒本人', hr_reminded: '提醒人事', escalated: '逾期告知',
 };
 const WORK = { yes: '允许工作', restricted: '有限制', no: '不允许工作' };
-const short = iso => (iso ? iso.slice(5, 10).split('-').reverse().join('.') + '.' : '—');
+// the date as the rest of the page writes dates; a German-style 24.11. inside a Chinese sentence read as a mistake (patrol 2026-11-20)
+const short = iso => (iso ? iso.slice(0, 10) : '—');
 const CLOCK = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
 const when = iso => {       // 20.11. 15:56 in site time
   if (!iso) return '';

@@ -74,6 +74,10 @@ def my_records(date_from: Optional[date] = Query(None), date_to: Optional[date] 
     employee = _own_employee(db, user)
     start, end = _range(date_from, date_to)
     timesheets, punches = _my_rows(db, employee.id, start, end)
+    # "recorded by" is a login name for some ways of recording (a correction keeps who asked or approved): the
+    # worker reads the person's name, not a login (patrol 2026-11-20)
+    logins = {e.recorded_by for e in punches if e.recorded_by}
+    names = dict(db.execute(select(User.username, User.display_name).where(User.username.in_(logins))).all()) if logins else {}
     return {
         "employee": {"emp_no": employee.emp_no, "name": employee.name},
         "date_from": start.isoformat(), "date_to": end.isoformat(),
@@ -85,7 +89,7 @@ def my_records(date_from: Optional[date] = Query(None), date_to: Optional[date] 
         "clock_events": [{"id": e.id, "work_date": e.work_date.isoformat(), "clock_type": e.clock_type,
                           "clock_time": e.clock_time, "warehouse_code": e.warehouse_code,
                           # how it was recorded, so the worker sees bookings made for them (组长代打 / 平板)
-                          "clock_method": e.clock_method, "recorded_by": e.recorded_by} for e in punches],
+                          "clock_method": e.clock_method, "recorded_by": names.get(e.recorded_by) or e.recorded_by} for e in punches],
     }
 
 

@@ -44,11 +44,19 @@ def _need(user: User, roles: set[str], what: str = "无权操作技能与资质"
 
 
 def _visible_ids(db: Session, user: User) -> Optional[set[int]]:
-    """People whose qualifications this account may see: None = everyone (admin / hr / unbound managers); a team
-    leader the people placed on their packages; a site-bound account the people of its sites."""
+    """People whose qualifications this account may see: None = everyone (admin / hr / unbound managers); a supplier
+    account the supplier's own people; a team leader the people placed on their packages; a site-bound account the
+    people of its sites."""
     from backend.routers.clock import employee_site_codes
     if user.role in WRITE_ROLES:
         return None
+    if user.role == "sup" or user.bound_supplier_id:
+        # A supplier's account: the supplier's own people and nobody else. This branch was missing, so the rule fell
+        # through to "everyone" and a supplier login read the name, number, site and qualifications of the whole
+        # workforce, other suppliers' people included (patrol 2026-11-20).
+        if not user.bound_supplier_id:
+            return set()
+        return set(db.scalars(select(Employee.id).where(Employee.supplier_id == user.bound_supplier_id)).all())
     scope = team_leader_scope(db, user)
     if scope is not None:
         return set(scope["employee_ids"])

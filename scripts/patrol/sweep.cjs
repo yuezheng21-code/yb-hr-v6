@@ -82,7 +82,17 @@ async function visit(page, address, seen) {
     const entry = { username, signed_in: signedIn, pages: [] };
     result.roles[role] = entry;
     if (signedIn !== 200) { await ctx.close(); continue; }
-    const pages = worker ? WORKER_PAGES.map(p => ({ key: p.slice(1), path: p, label: p })) : (byRole[role] || []);
+    // The menu as this account really has it: the app centre lists exactly the entries the account sees (role, its
+    // permission list, whether it is a department's permission owner). The role lists of the source are the
+    // fallback for a build without the marks, and for the customer account, which has no app centre.
+    let pages = worker ? WORKER_PAGES.map(p => ({ key: p.slice(1), path: p, label: p })) : (byRole[role] || []);
+    if (!worker && role !== 'client') {
+      await page.goto(BASE + '/apps', { waitUntil: 'domcontentloaded' }).catch(() => {});
+      await page.waitForSelector('[data-nav]', { timeout: 8000 }).catch(() => {});
+      const real = await page.$$eval('[data-nav]', els => els.map(el => ({ key: el.dataset.nav, path: el.dataset.path, label: (el.innerText || '').trim().split('\n').pop() })));
+      if (real.length) { entry.menu = 'as shown to the account'; pages = [{ key: 'apps', path: '/apps', label: '应用中心' }, ...real.filter(item => item.path !== '/apps')]; }
+      else entry.menu = 'role lists of the source (the app centre showed no marked entries)';
+    }
     for (const item of pages) {
       const got = await visit(page, item.path, seen);
       const problems = [];

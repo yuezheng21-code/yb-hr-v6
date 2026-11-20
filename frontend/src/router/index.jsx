@@ -8,19 +8,24 @@ import {
   BadgeCheck, BadgePercent, Boxes, CalendarClock, Coins, GraduationCap,Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, FileChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
+// A role is listed for an entry only if the server lets it use the page. The patrol's page sweep (scripts/patrol/
+// sweep.cjs) opens every entry as every role; on 2026-11-20 it found these, now taken out: 仪表盘 / 周报月报 / 企业研究
+// for 行政 (the interfaces refuse the role), 集团公司 for 运营经理 (a warehouse-scoped role is refused every
+// company-wide interface), 财务中心 for 运营经理 (no tab of it is for the role), 组织架构图 for a supplier account
+// (the departments are refused to outside accounts). 企业研究 / 知识库 is closed to supplier accounts on the server too.
 export const NAV_ITEMS = [
   // 菜单分组 (2026-11-16, owner: 「细分类一下，拉出来太杂」): by department, the bigger departments split by kind of work
   { group: '我的工作' },
   { key: 'inbox',           icon: Inbox, label: '待办中心',          roles: ['admin','office_admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'apps',           icon: LayoutGrid, label: '应用中心',        roles: ['admin','office_admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
-  { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','office_admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'messages',        icon: Mail, labelKey: 'nav.messages',         roles: ['admin','office_admin','hr','wh','fin','mgr','sup','worker'] },
   { key: 'clock',           icon: Timer, labelKey: 'nav.clock',            roles: ['admin','hr','wh','fin','mgr','worker','sup','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'my_payslips',     icon: Receipt, labelKey: 'nav.my_payslips',     roles: ['worker'] },
   { group: '管理层' },
   { key: 'executive', icon: Gauge, label: '集团董事长 / CEO', roles: ['admin','ceo','chair','operations_director'] },
-  { key: 'group',           icon: Building2, label: '集团公司与内部结算', roles: ['admin','office_admin','fin','hr','mgr','ceo','chair','operations_director'] },
-  { key: 'management_reports', icon: ScrollText, label: '周报 / 月报 / 通告', roles: ['admin','office_admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'group',           icon: Building2, label: '集团公司与内部结算', roles: ['admin','office_admin','fin','hr','ceo','chair','operations_director'] },
+  { key: 'management_reports', icon: ScrollText, label: '周报 / 月报 / 通告', roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'relation_network', icon: Share2, label: '关系网',          roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'relationship_scorecards', icon: Star, label: '合作方 / 人员评分', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { group: '运营 · 现场' },
@@ -57,7 +62,7 @@ export const NAV_ITEMS = [
   { key: 'wms_links',       icon: Boxes, label: '客户仓 WMS（高级设置）', roles: ['admin','operations_director'] },
   { group: '人事 · 员工与组织' },
   { key: 'employees',       icon: Users, labelKey: 'nav.employees',       roles: ['admin','hr','wh','fin','mgr','sup'] },
-  { key: 'org_chart',       icon: Network, label: '组织架构图',      roles: ['admin','office_admin','hr','wh','fin','mgr','sup'] },
+  { key: 'org_chart',       icon: Network, label: '组织架构图',      roles: ['admin','office_admin','hr','wh','fin','mgr'] },
   { key: 'hr_management',   icon: UserCog, label: '人事管理', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'personnel_changes', icon: ClipboardList, label: '工人变更汇总', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'onboarding_docs', icon: FileText, label: '入职材料',         roles: ['admin','hr'] },
@@ -75,7 +80,7 @@ export const NAV_ITEMS = [
   { key: 'templates',       icon: FileSignature, labelKey: 'nav.templates',  roles: ['admin','hr'] },
   { group: '财务' },
   { key: 'settlements',     icon: Wallet, labelKey: 'nav.settlement',       roles: ['admin','hr','fin','sup','mgr'] },
-  { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup','mgr'] },
+  { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup'] },
   { key: 'cost_model',      icon: Calculator, label: '费用标准与毛利测算', roles: ['admin','fin','mgr'] },
   { key: 'cash_book',       icon: Coins, label: '现金账',           roles: ['admin','fin','hr','mgr','wh','warehouse_manager','operations_director','regional_manager'] },
   { key: 'commissions',     icon: BadgePercent, labelKey: 'nav.commissions',      roles: ['admin','fin'] },
@@ -92,7 +97,7 @@ export const NAV_ITEMS = [
   { key: 'admin_flows', icon: FileText, label: '部门流转 / 行政协调', roles: ['admin','office_admin','hr','fin','mgr','wh'] },
   { key: 'mail',            icon: MailOpen, label: '邮件与信函', roles: ['admin','office_admin','fin','hr','mgr','operations_director','regional_manager','ceo','chair'] },
   { key: 'compliance_hub', icon: ShieldCheck, label: '外部顾问与合规', roles: ['admin','office_admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','ceo','chair'] },
-  { key: 'research',       icon: Library, label: '企业研究 / 知识库', roles: ['admin','office_admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'research',       icon: Library, label: '企业研究 / 知识库', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'sop',             icon: BookOpen, labelKey: 'nav.sop',            roles: ['admin','hr','wh','fin','mgr','sup','worker'] },
   { key: 'tickets',         icon: LifeBuoy, label: '工单 / 改进建议', roles: ['admin','office_admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { group: '系统与权限' },

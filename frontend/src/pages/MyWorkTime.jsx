@@ -18,7 +18,8 @@ const monthRange = (month) => {
 
 // Employee self-service: monthly statements to confirm, plus every own record (view + CSV export).
 // how a clock booking was made; bookings made for the worker show who made them (they can dispute the timesheet)
-const METHOD = { gps: '定位打卡', qr: '扫码', qr_gps: '扫码 + 定位', leader: '组长代打', kiosk: '平板刷工牌' };
+// every way the server records a punch (ClockEvent.clock_method); one it does not know reads 自己打卡
+const METHOD = { gps: '定位打卡', qr: '扫码', qr_gps: '扫码 + 定位', leader: '组长代打', kiosk: '平板刷工牌', tablet: '现场平板', correction: '更正补卡', switch: '换工作包' };
 
 export default function MyWorkTime({ token }) {
   const showToast = useToast();

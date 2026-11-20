@@ -91,3 +91,12 @@ test('patrol: the 行政工作台 page lets in the same roles as the server', ()
   assert.deepEqual(onPage, onServer);
   assert.doesNotMatch(page, /user\?\.role [!=]== 'admin'/, 'no check for the administrator alone is left on the page');
 });
+
+test('patrol: 企业研究 / 知识库 is in the menu of exactly the roles the server lets read it, and of no outside account', () => {
+  const server = fs.readFileSync(new URL('../../backend/routers/knowledge.py', import.meta.url), 'utf8');
+  const onServer = [...server.match(/^READ_ROLES = \{([^}]+)\}/m)[1].matchAll(/"(\w+)"/g)].map(m => m[1]).sort();
+  const nav = fs.readFileSync(new URL('../src/router/index.jsx', import.meta.url), 'utf8');
+  const inMenu = [...nav.match(/\{ key: 'research',[^\n]*roles: \[([^\]]*)\]/)[1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
+  assert.deepEqual(inMenu, onServer);
+  for (const outside of ['sup', 'client', 'worker']) assert.ok(!onServer.includes(outside), `${outside} reads the internal manuals`);
+});

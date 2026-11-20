@@ -26,6 +26,7 @@ export default function PermissionDelegation({ token, user }) {
   const [expiresAt, setExpiresAt] = useState(defaultExpiry());
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refused, setRefused] = useState(false);
   const [saving, setSaving] = useState(false);
   const selectedUser = useMemo(() => data?.users?.find(item => String(item.id) === String(selectedId)), [data, selectedId]);
 
@@ -36,7 +37,8 @@ export default function PermissionDelegation({ token, user }) {
       setData(result);
       setSelectedId(current => result.users.some(item => String(item.id) === String(current)) ? current : String(result.users[0]?.id || ''));
     } catch (error) {
-      toast(error.message, 'err');
+      // refused = this account is not the permission owner of a department: said on the page, not as a failure
+      if (error?.status === 403) setRefused(true); else toast(error.message, 'err');
     } finally { setLoading(false); }
   };
 
@@ -66,6 +68,7 @@ export default function PermissionDelegation({ token, user }) {
   };
 
   if (loading && !data) return <div className="mz-empty">正在加载…</div>;
+  if (refused) return <div className="mz-empty">这个页面给各部门的权限负责人用。你的账号没有被指定为部门权限负责人，所以这里没有内容；需要的话请管理员在「用户管理」里指定。</div>;
   if (!data) return <div className="mz-empty">无法读取权限范围，请联系系统管理员。</div>;
 
   return (

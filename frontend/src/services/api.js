@@ -5,6 +5,7 @@ import { uiText } from '../i18n/uiText.js';
  * Uses native fetch with the HttpOnly session cookie.
  */
 import { queueOfflineRequest } from './offlineQueue.js';
+import { plainRefusal } from './refusals.js';
 
 let _sessionExpired = false;
 
@@ -40,9 +41,9 @@ export async function api(path, { method = 'GET', body, token, idempotencyKey, q
       return;
     }
     const payload = await res.json().catch(() => ({ detail: 'Network error' }));
-    const detail = Array.isArray(payload.detail)
+    const detail = plainRefusal(Array.isArray(payload.detail)
       ? payload.detail.map(d => [(d.loc || []).filter(x => x !== 'body').join('.'), d.msg].filter(Boolean).join(': ')).join('；')
-      : (payload.detail && typeof payload.detail === 'object' ? payload.detail.message || JSON.stringify(payload.detail) : payload.detail);
+      : (payload.detail && typeof payload.detail === 'object' ? payload.detail.message || JSON.stringify(payload.detail) : payload.detail));
     const error = new Error(uiText(detail || '请求失败，请稍后重试。'));
     error.sourceMessage = detail;
     error.status = res.status;
@@ -73,7 +74,7 @@ export async function fetchBlob(path, token, extraHeaders = {}) {
       window.location.reload();
     }
     const err = await res.json().catch(() => ({ detail: 'Download failed' }));
-    throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
+    throw new Error(uiText(typeof err.detail === 'string' ? plainRefusal(err.detail) : '请求失败，请稍后重试。'));
   }
   return res.blob();
 }
