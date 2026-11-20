@@ -24,6 +24,12 @@ DATABASE_URL=postgresql://hr:hr@localhost/t18 JWT_SECRET=<any 32+ characters> DI
 
 No local database yet: create one (`createdb`), the first start builds the schema and seeds test data.
 
+Start the server as a background command with the longest running time the harness allows (two hours):
+with the default of 30 minutes it is stopped in the middle of the agents' work (first round, 2026-11-20).
+The agents run two at a time on a four-core machine, so a round takes well over an hour.
+Do not rebuild `frontend/dist` while agents are working: the file names of the pages change and every
+open page reports "could not be opened".
+
 ## 2. Accounts (local only)
 
 ```sh
