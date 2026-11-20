@@ -20164,5 +20164,95 @@
   },
   "你替本人录入和拍照。提交后的内容只有人事能看，这里不会再显示。": {
     "de": "Du erfasst und fotografierst für die Person. Nach dem Einreichen sieht nur die Personalabteilung die Angaben; hier werden sie nicht mehr angezeigt."
+  },
+  "雇佣条款确认": {
+    "de": "Bestätigung der Arbeitsbedingungen"
+  },
+  "工作资格核验": {
+    "de": "Prüfung der Arbeitsberechtigung"
+  },
+  "职业安全培训": {
+    "de": "Arbeitsschutzunterweisung"
+  },
+  "岗位与仓库 SOP 培训": {
+    "de": "Einweisung in Arbeitsplatz und Lager-SOP"
+  },
+  "工时记录培训": {
+    "de": "Einweisung in die Zeiterfassung"
+  },
+  "安全用品配置": {
+    "de": "Ausstattung mit Schutzausrüstung"
+  },
+  "工资与结算资料核对": {
+    "de": "Prüfung der Lohn- und Abrechnungsdaten"
+  },
+  "缺少覆盖派工日期的已签署有效劳动合同": {
+    "de": "Kein unterschriebener, gültiger Arbeitsvertrag für das Einsatzdatum"
+  },
+  "没有已发放并由员工签收的必需安全用品": {
+    "de": "Keine ausgegebene und vom Mitarbeiter quittierte Pflicht-Schutzausrüstung"
+  },
+  "工作资格标记为不适用，但缺少 HR 核验说明": {
+    "de": "Arbeitsberechtigung als „Nicht anwendbar“ markiert, der Prüfvermerk der Personalabteilung fehlt"
+  },
+  "工作资格与证件尚未核验": {
+    "de": "Arbeitsberechtigung und Ausweis sind noch nicht geprüft"
+  },
+  "需关联派工日期有效的工作许可文件，或记录不适用及核验说明": {
+    "de": "Eine am Einsatzdatum gültige Arbeitserlaubnis muss hinterlegt sein, oder „Nicht anwendbar“ mit Prüfvermerk"
+  },
+  "尚未建立入职任务：雇佣条款确认": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Bestätigung der Arbeitsbedingungen"
+  },
+  "入职任务未完成：雇佣条款确认": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Bestätigung der Arbeitsbedingungen"
+  },
+  "尚未建立入职任务：工作资格核验": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Prüfung der Arbeitsberechtigung"
+  },
+  "入职任务未完成：工作资格核验": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Prüfung der Arbeitsberechtigung"
+  },
+  "尚未建立入职任务：职业安全培训": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Arbeitsschutzunterweisung"
+  },
+  "入职任务未完成：职业安全培训": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Arbeitsschutzunterweisung"
+  },
+  "尚未建立入职任务：岗位与仓库 SOP 培训": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Einweisung in Arbeitsplatz und Lager-SOP"
+  },
+  "入职任务未完成：岗位与仓库 SOP 培训": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Einweisung in Arbeitsplatz und Lager-SOP"
+  },
+  "尚未建立入职任务：工时记录培训": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Einweisung in die Zeiterfassung"
+  },
+  "入职任务未完成：工时记录培训": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Einweisung in die Zeiterfassung"
+  },
+  "尚未建立入职任务：安全用品配置": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Ausstattung mit Schutzausrüstung"
+  },
+  "入职任务未完成：安全用品配置": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Ausstattung mit Schutzausrüstung"
+  },
+  "尚未建立入职任务：工资与结算资料核对": {
+    "de": "Onboarding-Aufgabe noch nicht angelegt: Prüfung der Lohn- und Abrechnungsdaten"
+  },
+  "入职任务未完成：工资与结算资料核对": {
+    "de": "Onboarding-Aufgabe nicht erledigt: Prüfung der Lohn- und Abrechnungsdaten"
+  },
+  "缺少有效且通过的培训记录：职业安全培训": {
+    "de": "Kein gültiger, bestandener Schulungsnachweis: Arbeitsschutzunterweisung"
+  },
+  "缺少有效且通过的培训记录：岗位与仓库 SOP 培训": {
+    "de": "Kein gültiger, bestandener Schulungsnachweis: Einweisung in Arbeitsplatz und Lager-SOP"
+  },
+  "缺少有效且通过的培训记录：工时记录培训": {
+    "de": "Kein gültiger, bestandener Schulungsnachweis: Einweisung in die Zeiterfassung"
+  },
+  "{0} 个甲方": {
+    "de": "{0} Auftraggeber"
   }
 }

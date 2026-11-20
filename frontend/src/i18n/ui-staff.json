@@ -3353,5 +3353,45 @@
     "de": "Du hast alles eingereicht – die Personalabteilung prüft es jetzt.",
     "en": "You have handed in everything – HR is checking it now.",
     "ar": "قدّمت كل المطلوب – الموارد البشرية تراجعه الآن."
+  },
+  "缺卡跟进": {
+    "de": "Fehlende Stempelung",
+    "en": "Missing punch follow-up",
+    "ar": "متابعة البصمة الناقصة"
+  },
+  "替岗": {
+    "de": "Zusatzschicht",
+    "en": "Extra shift",
+    "ar": "وردية إضافية"
+  },
+  "进场规则": {
+    "de": "Zutrittsregeln",
+    "en": "Site access rules",
+    "ar": "قواعد دخول الموقع"
+  },
+  "资质检查": {
+    "de": "Qualifikationsprüfung",
+    "en": "Qualification check",
+    "ar": "فحص المؤهلات"
+  },
+  "离职收回": {
+    "de": "Rückgabe bei Austritt",
+    "en": "Return on leaving",
+    "ar": "الاسترجاع عند انتهاء العمل"
+  },
+  "工单": {
+    "de": "Ticket",
+    "en": "Ticket",
+    "ar": "تذكرة"
+  },
+  "合规提醒": {
+    "de": "Compliance-Hinweis",
+    "en": "Compliance reminder",
+    "ar": "تنبيه الامتثال"
+  },
+  "临时用工": {
+    "de": "Kurzfristig Beschäftigte",
+    "en": "Short-term staff",
+    "ar": "العمالة قصيرة الأجل"
   }
 }
