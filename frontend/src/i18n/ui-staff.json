@@ -3393,5 +3393,30 @@
     "de": "Kurzfristig Beschäftigte",
     "en": "Short-term staff",
     "ar": "العمالة قصيرة الأجل"
+  },
+  "这个页面没有加载出来": {
+    "de": "Diese Seite konnte nicht geladen werden",
+    "en": "This page could not be loaded",
+    "ar": "تعذّر تحميل هذه الصفحة"
+  },
+  "你的账号没有这项内容的权限。": {
+    "de": "Für diesen Inhalt hat dieses Konto keine Berechtigung.",
+    "en": "This account has no permission for this content.",
+    "ar": "لا يملك هذا الحساب صلاحية لهذا المحتوى."
+  },
+  "可能是网络断了，或者服务器暂时出错。刷新后再试。": {
+    "de": "Die Verbindung ist möglicherweise unterbrochen oder der Server meldet vorübergehend einen Fehler. Bitte neu laden und erneut versuchen.",
+    "en": "The connection may be down or the server has a temporary error. Reload and try again.",
+    "ar": "قد يكون الاتصال مقطوعًا أو يوجد خطأ مؤقت في الخادم. أعد التحميل ثم حاول مجددًا."
+  },
+  "比平时慢，可以再等一下，或者刷新页面。": {
+    "de": "Das dauert länger als sonst. Bitte noch etwas warten oder die Seite neu laden.",
+    "en": "This is taking longer than usual. Wait a little longer or reload the page.",
+    "ar": "يستغرق هذا وقتًا أطول من المعتاد. انتظر قليلًا أو أعد تحميل الصفحة."
+  },
+  "重试": {
+    "de": "Erneut versuchen",
+    "en": "Try again",
+    "ar": "إعادة المحاولة"
   }
 }

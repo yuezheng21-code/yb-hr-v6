@@ -80,3 +80,14 @@ test('patrol: every reason "not ready for the first day" has German (岗前准�
   for (const reason of shown) assert.ok(office[reason]?.de, `no German for: ${reason}`);
   for (const label of labels) assert.ok(office[label]?.de, `no German for the task name: ${label}`);
 });
+
+test('patrol: the 行政工作台 page lets in the same roles as the server', () => {
+  // The server was opened to 行政 (office_admin) on 2026-11-04; the page went on saying "administrators only",
+  // so the role could not open its own workspace until the patrol's page sweep on 2026-11-20.
+  const page = fs.readFileSync(new URL('../src/pages/admin/AdminWorkspace.jsx', import.meta.url), 'utf8');
+  const server = fs.readFileSync(new URL('../../backend/routers/admin_workspace.py', import.meta.url), 'utf8');
+  const onPage = [...page.match(/const MAY_USE = \[([^\]]+)\]/)[1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
+  const onServer = [...server.match(/def _admin_only[\s\S]*?user\.role not in \{([^}]+)\}/)[1].matchAll(/"(\w+)"/g)].map(m => m[1]).sort();
+  assert.deepEqual(onPage, onServer);
+  assert.doesNotMatch(page, /user\?\.role [!=]== 'admin'/, 'no check for the administrator alone is left on the page');
+});

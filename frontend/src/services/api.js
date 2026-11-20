@@ -46,7 +46,11 @@ export async function api(path, { method = 'GET', body, token, idempotencyKey, q
     const error = new Error(uiText(detail || '请求失败，请稍后重试。'));
     error.sourceMessage = detail;
     error.status = res.status;
-    try { window.__lastApiError = { path, method, status: res.status, detail: String(detail || res.statusText).slice(0, 300), at: new Date().toISOString() }; } catch { /* no window */ }
+    try {
+      window.__lastApiError = { path, method, status: res.status, detail: String(detail || res.statusText).slice(0, 300), at: new Date().toISOString() };
+      // a "loading" spinner that is still up after this failure says so instead of spinning for good (components/Spinner.jsx)
+      window.dispatchEvent(new CustomEvent('hr:api-error', { detail: window.__lastApiError }));
+    } catch { /* no window */ }
     if (payload.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)) error.detail = payload.detail;
     throw error;
   }

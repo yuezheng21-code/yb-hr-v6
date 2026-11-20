@@ -9713,9 +9713,6 @@
   "名下；不对就在「所属公司」里改。": {
     "de": "geführt; falls nicht zutreffend, im Feld „Eigentümerfirma“ ändern."
   },
-  "仅管理员可访问行政工作台": {
-    "de": "Nur Administratoren haben Zugriff auf den Verwaltungs-Arbeitsplatz"
-  },
   "请填写事项标题": {
     "de": "Bitte den Titel des Vorgangs eingeben"
   },
@@ -20254,5 +20251,8 @@
   },
   "{0} 个甲方": {
     "de": "{0} Auftraggeber"
+  },
+  "仅行政和管理员可访问行政工作台": {
+    "de": "Nur Verwaltung und Administratoren haben Zugriff auf den Verwaltungs-Arbeitsplatz"
   }
 }

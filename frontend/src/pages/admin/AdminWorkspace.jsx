@@ -5,6 +5,8 @@ import { Loading } from '../../components/Spinner.jsx';
 import { openFile } from '../PersonnelFile.jsx';
 
 const API = '/api/v1/admin-workspace';
+// the same two roles as the server (routers/admin_workspace.py _admin_only): 行政 and the system administrator
+const MAY_USE = ['admin', 'office_admin'];
 const CATEGORIES = {
   tax: '税务沟通',
   legal: '法务事项',
@@ -109,7 +111,7 @@ export default function AdminWorkspace({ token, user }) {
     }
   };
 
-  useEffect(() => { if (user?.role === 'admin') load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (MAY_USE.includes(user?.role)) load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => (rows || []).filter(row =>
     (category === 'all' || row.category === category)
@@ -118,7 +120,7 @@ export default function AdminWorkspace({ token, user }) {
       .some(value => String(value || '').toLowerCase().includes(query.trim().toLowerCase())))
   ), [rows, category, status, query]);
 
-  if (user?.role !== 'admin') return <div className="mz-empty">仅管理员可访问行政工作台</div>;
+  if (!MAY_USE.includes(user?.role)) return <div className="mz-empty">仅行政和管理员可访问行政工作台</div>;
   if (!rows && !error) return <Loading />;
 
   const openNew = () => setForm(freshForm(category === 'all' ? 'government' : category));
