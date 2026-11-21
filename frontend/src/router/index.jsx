@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgeCheck, BadgePercent, Boxes, CalendarClock, Coins, GraduationCap,Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, FileChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgeCheck, BadgePercent, Bot, Boxes, CalendarClock, Coins, GraduationCap,Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, FileChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 // A role is listed for an entry only if the server lets it use the page. The patrol's page sweep (scripts/patrol/
@@ -17,6 +17,8 @@ export const NAV_ITEMS = [
   // 菜单分组 (2026-11-16, owner: 「细分类一下，拉出来太杂」): by department, the bigger departments split by kind of work
   { group: '我的工作' },
   { key: 'inbox',           icon: Inbox, label: '待办中心',          roles: ['admin','office_admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  // F-48 智能体: what the agents found and hand to this person (routers/agents.READ_ROLES)
+  { key: 'agents',          icon: Bot, label: '智能体',            roles: ['admin','ceo','chair','hr','fin','office_admin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'apps',           icon: LayoutGrid, label: '应用中心',        roles: ['admin','office_admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'messages',        icon: Mail, labelKey: 'nav.messages',         roles: ['admin','office_admin','hr','wh','fin','mgr','sup','worker'] },

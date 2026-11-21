@@ -83,6 +83,7 @@ const PermissionDelegation = lazyPage(() => import('./pages/PermissionDelegation
 const RoleConfirm = lazyPage(() => import('./pages/RoleConfirm.jsx'));
 const Prestart = lazyPage(() => import('./pages/Prestart.jsx'));
 const OnboardingDocs = lazyPage(() => import('./pages/OnboardingDocs.jsx'));
+const AgentsCenter = lazyPage(() => import('./pages/AgentsCenter.jsx'));
 const OfficeOnboarding = lazyPage(() => import('./components/OfficeOnboarding.jsx'));
 const OvertimeAnalysis = lazyPage(() => import('./pages/OvertimeAnalysis.jsx'));
 const AppCenter = lazyPage(() => import('./pages/AppCenter.jsx'));
@@ -124,6 +125,7 @@ const PATH_TO_KEY = {
   '/role-confirm': 'role_confirm',
   '/prestart': 'prestart',
   '/onboarding-docs': 'onboarding_docs',
+  '/agents': 'agents',
   '/overtime-analysis': 'overtime_analysis',
   '/record-gaps': 'record_gaps',   // 0.14 零计件与待归属
   '/site-access': 'site_access',   // 0.6 进场与待归属
@@ -202,6 +204,7 @@ const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
     <Route path="/role-confirm" element={<ProtectedRoute><RoleConfirm {...props} /></ProtectedRoute>} />
     <Route path="/prestart" element={<ProtectedRoute><Prestart {...props} /></ProtectedRoute>} />
     <Route path="/onboarding-docs" element={<ProtectedRoute><OnboardingDocs {...props} /></ProtectedRoute>} />
+    <Route path="/agents" element={<ProtectedRoute><AgentsCenter {...props} /></ProtectedRoute>} />
     <Route path="/overtime-analysis" element={<ProtectedRoute><OvertimeAnalysis {...props} /></ProtectedRoute>} />
     <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
     <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />

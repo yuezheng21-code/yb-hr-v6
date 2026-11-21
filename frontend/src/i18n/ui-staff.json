@@ -3508,5 +3508,10 @@
     "de": "Der gesuchte Inhalt existiert nicht",
     "en": "The content does not exist",
     "ar": "المحتوى المطلوب غير موجود"
+  },
+  "智能体": {
+    "de": "Assistenzagenten",
+    "en": "Agents",
+    "ar": "الوكلاء الأذكياء"
   }
 }

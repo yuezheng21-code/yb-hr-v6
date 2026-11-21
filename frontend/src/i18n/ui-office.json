@@ -20281,5 +20281,305 @@
   },
   "这个页面给各部门的权限负责人用。你的账号没有被指定为部门权限负责人，所以这里没有内容；需要的话请管理员在「用户管理」里指定。": {
     "de": "Diese Seite ist für die Berechtigungsverantwortlichen der Abteilungen. Dieses Konto ist nicht als Berechtigungsverantwortlicher einer Abteilung benannt, deshalb gibt es hier nichts; bei Bedarf benennt der Administrator das Konto in der „Benutzerverwaltung“."
+  },
+  "在处理": {
+    "de": "bearbeitet das"
+  },
+  "现在等：": {
+    "de": "Wartet auf:"
+  },
+  "几天内不再提：": {
+    "de": "So viele Tage nicht mehr melden:"
+  },
+  "一般": {
+    "de": "Normal"
+  },
+  "不急": {
+    "de": "Nicht eilig"
+  },
+  "上个工资月过了 10 号还没锁定": {
+    "de": "Vormonat nach dem 10. noch nicht abgeschlossen"
+  },
+  "上次巡查": {
+    "de": "Letzte Runde"
+  },
+  "不批准、不驳回任何申请": {
+    "de": "Genehmigen oder lehnen keinen Antrag ab"
+  },
+  "不拒绝、不删除、不修改工时记录": {
+    "de": "Weisen keine Arbeitszeitaufzeichnung zurück, löschen oder ändern keine"
+  },
+  "不改工时、工资、合同、账号、权限和设置": {
+    "de": "Ändern keine Arbeitszeiten, Löhne, Verträge, Konten, Berechtigungen und Einstellungen"
+  },
+  "不替人做决定：需要决定的只交给人": {
+    "de": "Entscheiden nicht anstelle von Menschen: Entscheidungen gehen nur an Menschen"
+  },
+  "交接": {
+    "de": "Übergabe"
+  },
+  "交给": {
+    "de": "Zugewiesen"
+  },
+  "交给我的": {
+    "de": "Für mich"
+  },
+  "交给负责这件事的智能体": {
+    "de": "An den zuständigen Agenten übergeben"
+  },
+  "人事、行政，各部门负责的必须项给各部门": {
+    "de": "Personalwesen, Verwaltung; Pflichten einer Abteilung an diese Abteilung"
+  },
+  "人事智能体": {
+    "de": "Personal-Agent"
+  },
+  "什么事": {
+    "de": "Worum es geht"
+  },
+  "从不做": {
+    "de": "Tun nie"
+  },
+  "仓库文员": {
+    "de": "Lagerbüro"
+  },
+  "仓库没有驻仓经理": {
+    "de": "Lager ohne Standortleitung"
+  },
+  "作业记录多天没审批": {
+    "de": "Tätigkeitsnachweise seit Tagen nicht freigegeben"
+  },
+  "全部智能体": {
+    "de": "Alle Agenten"
+  },
+  "全部进行中": {
+    "de": "Alle offenen"
+  },
+  "写下为什么现在不处理。到期后情况还在，智能体会重新打开。": {
+    "de": "Begründen, warum es jetzt nicht erledigt wird. Besteht die Lage danach noch, öffnet der Agent den Punkt wieder."
+  },
+  "写下你的决定。到期后情况还在，智能体会重新打开并把你的决定附上。": {
+    "de": "Entscheidung festhalten. Besteht die Lage danach noch, öffnet der Agent den Punkt wieder und hängt die Entscheidung an."
+  },
+  "决定（必填）": {
+    "de": "Entscheidung (Pflichtfeld)"
+  },
+  "几个智能体每小时把系统看一遍，各管一块：发现的事交给管这件事的智能体和该办的人，到期没人办就往上一级交，情况不在了自己结束。需要决定的事只交给人，它们自己不改任何记录。": {
+    "de": "Mehrere Agenten prüfen das System stündlich, jeder für seinen Bereich: Was sie finden, geht an den zuständigen Agenten und an die Person, die handeln muss; bleibt es bis zur Frist liegen, geht es eine Ebene höher; ist die Lage behoben, schließen sie den Punkt selbst. Entscheidungen gehen nur an Menschen, die Agenten ändern selbst keine Daten."
+  },
+  "到期没人办就往上一级升级": {
+    "de": "Bleibt es bis zur Frist liegen: eine Ebene höher geben"
+  },
+  "原因（必填）": {
+    "de": "Grund (Pflichtfeld)"
+  },
+  "叉车证等资质快到期": {
+    "de": "Ablaufende Qualifikationen wie Staplerschein"
+  },
+  "发现": {
+    "de": "Gefunden"
+  },
+  "发现问题并说明是什么、为什么": {
+    "de": "Probleme finden und erklären, was und warum"
+  },
+  "合同快到期：续签还是结束": {
+    "de": "Ablaufende Verträge: verlängern oder beenden"
+  },
+  "合规必须项过了期限没完成": {
+    "de": "Pflichten über die Frist hinaus nicht erledigt"
+  },
+  "合规智能体": {
+    "de": "Compliance-Agent"
+  },
+  "后台任务出错": {
+    "de": "Fehler in Hintergrundaufgaben"
+  },
+  "在职的人账号却停用了、工人账号没有员工档案": {
+    "de": "Aktive Beschäftigte mit gesperrtem Konto, Mitarbeiterkonten ohne Personalakte"
+  },
+  "处理好了": {
+    "de": "Erledigt"
+  },
+  "复查：还在": {
+    "de": "Nachgeprüft: besteht noch"
+  },
+  "好的，这件事暂时不往上交": {
+    "de": "In Ordnung, der Punkt geht vorerst nicht höher"
+  },
+  "巡查完了：新发现 {0} 件，自己结束 {1} 件，往上交 {2} 件": {
+    "de": "Runde beendet: {0} neu gefunden, {1} selbst geschlossen, {2} höher gegeben"
+  },
+  "工人对工时单的异议没人处理": {
+    "de": "Unbearbeitete Einwände gegen Arbeitszeitnachweise"
+  },
+  "工作许可、证件快到期": {
+    "de": "Ablaufende Arbeitserlaubnisse und Ausweise"
+  },
+  "工时结算智能体": {
+    "de": "Arbeitszeit- und Abrechnungs-Agent"
+  },
+  "工资月截止前没审的工时（工时结算智能体交过来）": {
+    "de": "Vor dem Lohnabschluss nicht geprüfte Arbeitszeiten (vom Abrechnungs-Agenten übergeben)"
+  },
+  "工资月截止前等财务审批的工时": {
+    "de": "Arbeitszeiten, die vor dem Lohnabschluss auf die Freigabe der Buchhaltung warten"
+  },
+  "已决定": {
+    "de": "Entschieden"
+  },
+  "已到期 {0}": {
+    "de": "Überfällig {0}"
+  },
+  "已记下": {
+    "de": "Festgehalten"
+  },
+  "往上交": {
+    "de": "Höher gegeben"
+  },
+  "情况不在了就自己结束这件事": {
+    "de": "Ist die Lage behoben: den Punkt selbst schließen"
+  },
+  "情况有变": {
+    "de": "Lage geändert"
+  },
+  "我来处理": {
+    "de": "Übernehme ich"
+  },
+  "找到该办的人，告诉他截止日期": {
+    "de": "Die zuständige Person finden und ihr die Frist nennen"
+  },
+  "找谁：": {
+    "de": "Wendet sich an:"
+  },
+  "新人没有登录账号": {
+    "de": "Neue Beschäftigte ohne Anmeldekonto"
+  },
+  "新人第一天上班前还缺什么": {
+    "de": "Was neuen Beschäftigten vor dem ersten Tag noch fehlt"
+  },
+  "智能体会马上复查：情况不在了就结束这件事，还在的话会告诉你。": {
+    "de": "Der Agent prüft sofort nach: Ist die Lage behoben, schließt er den Punkt; sonst sagt er es."
+  },
+  "智能体复查了：已经结束": {
+    "de": "Der Agent hat nachgeprüft: erledigt"
+  },
+  "智能体复查了：情况还在": {
+    "de": "Der Agent hat nachgeprüft: besteht noch"
+  },
+  "智能体自己的检查出错": {
+    "de": "Fehler in den Prüfungen der Agenten"
+  },
+  "智能体自己能做什么、不能做什么": {
+    "de": "Was die Agenten selbst tun und was nie"
+  },
+  "暂不处理": {
+    "de": "Vorerst nicht"
+  },
+  "有 {0} 项检查出错，系统自检智能体已交给管理员": {
+    "de": "{0} Prüfung(en) mit Fehler, der System-Agent hat das an die Administration gegeben"
+  },
+  "期限 {0}": {
+    "de": "Frist {0}"
+  },
+  "来龙去脉": {
+    "de": "Verlauf"
+  },
+  "正在巡查…": {
+    "de": "Runde läuft …"
+  },
+  "没人可找": {
+    "de": "Niemand erreichbar"
+  },
+  "派遣期限（18 个月）和同酬（9 个月）节点": {
+    "de": "Überlassungshöchstdauer (18 Monate) und Equal Pay (9 Monate)"
+  },
+  "现在没有交给你的事。": {
+    "de": "Im Moment ist dir nichts zugewiesen."
+  },
+  "现在没有要决定的事。": {
+    "de": "Im Moment gibt es nichts zu entscheiden."
+  },
+  "现在没有进行中的事。": {
+    "de": "Im Moment ist nichts offen."
+  },
+  "现场智能体": {
+    "de": "Standort-Agent"
+  },
+  "现场要办的岗前培训和安全用品（人事智能体交过来）": {
+    "de": "Unterweisungen und Schutzausrüstung vor dem Einsatz, die am Standort erledigt werden (vom Personal-Agenten übergeben)"
+  },
+  "盯着：": {
+    "de": "Behält im Blick:"
+  },
+  "等谁": {
+    "de": "Wartet auf"
+  },
+  "管理员、人事": {
+    "de": "Administration, Personalwesen"
+  },
+  "系统自检智能体": {
+    "de": "System-Agent"
+  },
+  "自动备份有没有开": {
+    "de": "Ob die automatische Sicherung läuft"
+  },
+  "自己做": {
+    "de": "Tun selbst"
+  },
+  "要你决定": {
+    "de": "Deine Entscheidung"
+  },
+  "要决定": {
+    "de": "Zu entscheiden"
+  },
+  "要决定 {0}": {
+    "de": "Zu entscheiden {0}"
+  },
+  "要决定的": {
+    "de": "Zu entscheiden"
+  },
+  "要办的事": {
+    "de": "Zu erledigen"
+  },
+  "让智能体复查": {
+    "de": "Vom Agenten nachprüfen lassen"
+  },
+  "记下": {
+    "de": "Festhalten"
+  },
+  "说办好了": {
+    "de": "Als erledigt gemeldet"
+  },
+  "说明（可不填）": {
+    "de": "Hinweis (optional)"
+  },
+  "财务、人事": {
+    "de": "Buchhaltung, Personalwesen"
+  },
+  "资质复训（合规智能体交过来）": {
+    "de": "Auffrischung von Qualifikationen (vom Compliance-Agenten übergeben)"
+  },
+  "还没巡查过": {
+    "de": "Noch keine Runde"
+  },
+  "还没有结束的事。": {
+    "de": "Noch nichts abgeschlossen."
+  },
+  "进行中 {0}": {
+    "de": "Offen {0}"
+  },
+  "重新打开": {
+    "de": "Wieder geöffnet"
+  },
+  "马上巡一遍": {
+    "de": "Jetzt eine Runde"
+  },
+  "驻仓经理，没人管时区域经理、运营总监": {
+    "de": "Standortleitung; fehlt sie, Regionalleitung und Betriebsdirektion"
+  },
+  "智能体交给我的": {
+    "de": "Von Agenten für mich"
+  },
+  "智能体发现的、等你办或等你决定的事。办好了在「智能体」页面点「处理好了」，智能体会马上复查。": {
+    "de": "Was die Agenten gefunden haben und was auf dich wartet. Erledigt? Auf der Seite „Assistenzagenten“ auf „Erledigt“ tippen, der Agent prüft sofort nach."
   }
 }
