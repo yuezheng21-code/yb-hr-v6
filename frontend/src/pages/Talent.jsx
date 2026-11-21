@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import PositionSelect, { usePositions } from '../components/PositionSelect.jsx';
+import { LANG_OPTIONS } from '../i18n/index.js';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { openFile } from './PersonnelFile.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
@@ -113,7 +114,7 @@ export default function Talent({ token, user }) {
     api('/api/v1/org/meta', { token }).then(m => setDepartments(m.department_tree || [])).catch(() => {});
   }, [token]);
   const hireToEmployee = (tl) => setHire({ talent: tl, join_date: new Date().toISOString().slice(0, 10),
-    position: positions.some(p => p.name === tl.position) ? tl.position : '', primary_warehouse: '', department: '', account_username: '', account_password: '' });
+    position: positions.some(p => p.name === tl.position) ? tl.position : '', primary_warehouse: '', department: '', account_username: '', account_password: '', account_lang: 'zh' });
   const hireTier = positions.find(p => p.name === hire?.position)?.tier;
   const hireNoSite = ['office', 'region'].includes(hireTier);       // an office or region position has no warehouse
   const confirmHire = async () => {
@@ -121,7 +122,7 @@ export default function Talent({ token, user }) {
       const r = await api(`/api/v1/personnel/talent/${hire.talent.id}/hire`, { method: 'POST', token, body: {
         join_date: hire.join_date, position: hire.position || null, department: hire.department || null,
         primary_warehouse: hireNoSite ? null : (hire.primary_warehouse || null),
-        account_username: hire.account_username || null, account_password: hire.account_password } });
+        account_username: hire.account_username || null, account_password: hire.account_password, account_lang: hire.account_lang } });
       showToast(`已创建员工 ${r.emp_no}，请在档案中签订合同`);
       setHire(null);
       navigate(`/employees/${r.employee_id}`);
@@ -411,6 +412,10 @@ export default function Talent({ token, user }) {
             <input className="mz-input" type="password" autoComplete="new-password" minLength={8} maxLength={72} placeholder="至少 8 位" value={hire.account_password}
               onChange={e => setHire({ ...hire, account_password: e.target.value })} />
             <span className="mz-hint">请把这个密码交给本人，本人登录后可以自己改。系统只保存密码哈希，之后不再显示。</span></div>
+          <div className="mz-field"><label>本人看的语言</label>
+            <select className="mz-select" value={hire.account_lang} onChange={e => setHire({ ...hire, account_lang: e.target.value })}>
+              {LANG_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select>
+            <span className="mz-hint">手机界面和系统发给本人的消息（入职材料、临时班……）都用这种语言；本人以后在手机上改语言，这里也跟着改。</span></div>
           <div className="mz-field"><label>登录用户名（可不填）</label>
             <input className="mz-input" value={hire.account_username} placeholder="不填就用姓名拼写（如 annamueller）" maxLength={30} autoCapitalize="none" autoCorrect="off" spellCheck={false}
               onChange={e => setHire({ ...hire, account_username: e.target.value.trim().toLowerCase() })} /></div>

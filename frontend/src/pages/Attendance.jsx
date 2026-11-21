@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { uiText, roleLabel } from '../i18n/uiText.js';
 import { useLang } from '../context/LangContext.jsx';
+import { LANG_OPTIONS } from '../i18n/index.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
@@ -92,7 +93,7 @@ export default function Attendance({ token, user }) {
   const openNew = async () => {
     // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
     const floor = await api('/api/v1/employees/minimum-wage', { token }).then(r => r.hourly_rate).catch(() => 13.9);
-    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:floor,min_wage:floor,status:'active',account_username:'',account_password:'' });
+    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:floor,min_wage:floor,status:'active',account_username:'',account_password:'',account_lang:'zh' });
     setEditModal('new');
   };
   const openEdit = (e) => { setForm({ ...e }); setEditModal(e.id); };
@@ -233,6 +234,10 @@ export default function Attendance({ token, user }) {
               <div className="fg"><label className="fl">工人初始登录密码 *</label>
                 <input className="fi" type="password" value={form.account_password||''} placeholder="至少 8 位" required minLength={8} maxLength={72}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
+              <div className="fg"><label className="fl">本人看的语言</label>
+                <select className="fsl" value={form.account_lang||'zh'} onChange={e => setForm({...form,account_lang:e.target.value})}>
+                  {LANG_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                </select></div>
               <div className="fg ful mz-hint">用户名只用字母和数字（3–30 位），不要符号；不填就用姓名拼写（Anna Müller → annamueller）。工人登录时填用户名、工号（横线可以不打）或邮箱（档案里填了邮箱以后）都可以，不分大小写。系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}
             <div className="fg"><label className="fl">{t('emp.f_biz')}</label>

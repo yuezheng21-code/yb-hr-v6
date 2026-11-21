@@ -20581,5 +20581,38 @@
   },
   "智能体发现的、等你办或等你决定的事。办好了在「智能体」页面点「处理好了」，智能体会马上复查。": {
     "de": "Was die Agenten gefunden haben und was auf dich wartet. Erledigt? Auf der Seite „Assistenzagenten“ auf „Erledigt“ tippen, der Agent prüft sofort nach."
+  },
+  "本人看的语言": {
+    "de": "Sprache der Person"
+  },
+  "手机界面和系统发给本人的消息（入职材料、临时班……）都用这种语言；本人以后在手机上改语言，这里也跟着改。": {
+    "de": "Die App und die Nachrichten des Systems an die Person (Einstellungsunterlagen, Zusatzschichten …) sind in dieser Sprache; ändert die Person die Sprache später in der App, ändert sie sich auch hier."
+  },
+  "当面交付，代本人确认": {
+    "de": "Persönlich übergeben, für die Person bestätigen"
+  },
+  "这件用品已经当面交到本人手里了吗？确认后记为「当面交付，代本人确认」。本人会用手机的，也可以让他在手机上自己确认。": {
+    "de": "Wurde dieser Artikel der Person persönlich übergeben? Nach der Bestätigung wird „persönlich übergeben, für die Person bestätigt“ vermerkt. Wer die App nutzen kann, kann den Erhalt auch selbst in der App bestätigen."
+  },
+  "等本人签收": {
+    "de": "Wartet auf Bestätigung der Person"
+  },
+  "已签收": {
+    "de": "Erhalt bestätigt"
+  },
+  "已发放": {
+    "de": "Ausgegeben"
+  },
+  "已归还": {
+    "de": "Zurückgegeben"
+  },
+  "已损坏": {
+    "de": "Beschädigt"
+  },
+  "已丢失": {
+    "de": "Verloren"
+  },
+  "已更换": {
+    "de": "Ersetzt"
   }
 }

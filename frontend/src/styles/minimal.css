@@ -85,6 +85,11 @@
 .mz-table tbody tr:hover td { background: var(--bg3); }
 .mz-table th:first-child, .mz-table td:first-child { padding-left: 0; }
 .mz-scroll { overflow-x: auto; }
+/* 我的工时 on a phone (patrol 2026-11-21: Arabic dates ran into the next column, the last columns were cut): the table keeps
+   its columns and scrolls sideways inside the card, every cell on one line */
+.wk-table { max-width: 100%; -webkit-overflow-scrolling: touch; }
+.wk-table .mz-table { width: max-content; min-width: 100%; }
+.wk-table .mz-table th, .wk-table .mz-table td { white-space: nowrap; }
 
 /* Drawer */
 .mz-drawer-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 400; display: flex; justify-content: flex-end; }  /* above the phone top bar (.mob-hdr 300), below modals (.mo 1000) */

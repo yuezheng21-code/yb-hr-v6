@@ -10,6 +10,10 @@ export function normalizeLanguage(value, fallback = 'zh') {
 export function savedLanguage() {
   try { return normalizeLanguage(localStorage.getItem('hr7_lang')); } catch { return 'zh'; }
 }
+/** Has a language been chosen on this device (the picker, the sign-in page)? Otherwise the account's language is used. */
+export function hasSavedLanguage() {
+  try { return !!localStorage.getItem('hr7_lang'); } catch { return false; }
+}
 export function persistLanguage(value) {
   const lang = normalizeLanguage(value);
   try { localStorage.setItem('hr7_lang', lang); } catch { /* Private browsing may deny storage. */ }

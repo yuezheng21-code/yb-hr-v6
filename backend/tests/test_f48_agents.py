@@ -242,18 +242,23 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.items(check="sys.checks")[0].status, "resolved")
 
     def test_the_system_agent_reports_failing_jobs_and_a_missing_backup(self):
+        # the backup check is kept for later but not in the round (owner, 2026-11-21: 自动备份先不操作)
+        self.assertNotIn("sys.backup", {c.key for c in C.CHECKS})
         self.only = {"sys.jobs", "sys.backup"}
-        with mock.patch.dict("os.environ", {"DATABASE_URL": "postgresql://x/y"}), \
+        backup = A.Check("sys.backup", "sys", "自动备份", C.backups)
+        with mock.patch.object(C, "CHECKS", C.CHECKS + [backup]), \
+                mock.patch.dict("os.environ", {"DATABASE_URL": "postgresql://x/y"}), \
                 mock.patch("backend.services.backup.configuration", return_value={"enabled": False}):
             self.round(job_failures={"termination(s)": "OperationalError: boom", "salary change(s)": None})
         titles = sorted(i.title for i in self.items())
         self.assertEqual(titles, ["后台任务「离职生效」出错，这一项现在没有自动执行", "自动备份没有开：数据库只有托管平台自带的快照"])
-        backup = self.items(check="sys.backup")[0]
-        self.assertEqual((backup.kind, backup.assigned_role), ("decision", "admin"))
+        item = self.items(check="sys.backup")[0]
+        self.assertEqual((item.kind, item.assigned_role), ("decision", "admin"))
         # a round started by hand has no job results: the job item stays as it is
-        self.round(now=NOW + timedelta(hours=1))
-        self.assertEqual(self.items(check="sys.jobs")[0].status, "open")
-        self.round(now=NOW + timedelta(hours=2), job_failures={"termination(s)": None})
+        with mock.patch.object(C, "CHECKS", C.CHECKS + [backup]), mock.patch.dict("os.environ", {"DATABASE_URL": "sqlite://"}):
+            self.round(now=NOW + timedelta(hours=1))
+            self.assertEqual(self.items(check="sys.jobs")[0].status, "open")
+            self.round(now=NOW + timedelta(hours=2), job_failures={"termination(s)": None})
         self.assertEqual(self.items(check="sys.jobs")[0].status, "resolved")
         self.assertEqual(self.items(check="sys.backup")[0].status, "resolved")            # a test database has no backup to keep
 

@@ -98,10 +98,10 @@ export function WorkTimeView({ statements, records, month, setMonth, confirm, di
         {!records ? <Loading /> : <>
           <div className="mz-muted" style={{ margin: '6px 0' }}>{ui('合计 {hours} 小时（不含已驳回）', { hours: formatNumber(records.total_hours, lang) })}</div>
           {!records.timesheets.length ? <div className="mz-empty">{ui("本月没有工时记录")}</div> : (
-            <div className="mz-scroll"><table className="mz-table">
+            <div className="mz-scroll wk-table"><table className="mz-table">
               <thead><tr><th>{ui("日期")}</th><th>{ui("仓库")}</th><th>{ui("开始")}</th><th>{ui("结束")}</th><th>{ui("休息")}</th><th>{ui("小时")}</th><th>{ui("状态")}</th></tr></thead>
               <tbody>{records.timesheets.map(t => (
-                <tr key={t.id}><td>{formatDate(t.work_date, lang)}</td><td><bdi>{t.warehouse_code}</bdi></td><td><bdi>{t.start_time || '—'}</bdi></td><td><bdi>{t.end_time || '—'}</bdi></td>
+                <tr key={t.id}><td><bdi>{formatDate(t.work_date, lang)}</bdi></td><td><bdi>{t.warehouse_code}</bdi></td><td><bdi>{t.start_time || '—'}</bdi></td><td><bdi>{t.end_time || '—'}</bdi></td>
                   <td>{t.break_minutes ? ui('分钟数：{count}', { count: formatNumber(t.break_minutes, lang) }) : '—'}</td><td className="mn">{formatNumber(t.hours, lang)}</td>
                   <td title={t.reject_reason || ''}>{ui(TS_STATUS[t.approval_status] || t.approval_status)}</td></tr>
               ))}</tbody>
@@ -109,11 +109,11 @@ export function WorkTimeView({ statements, records, month, setMonth, confirm, di
           )}
           <div className="mz-card-t" style={{ marginTop: 12 }}>{ui("打卡记录")}</div>
           {!records.clock_events.length ? <div className="mz-empty">{ui("本月没有打卡记录")}</div> : (
-            <div className="mz-scroll"><table className="mz-table">
+            <div className="mz-scroll wk-table"><table className="mz-table">
               <thead><tr><th>{ui("日期")}</th><th>{ui("类型")}</th><th>{ui("时间")}</th><th>{ui("仓库")}</th><th>{ui("方式")}</th></tr></thead>
               <tbody>{records.clock_events.map(e => (
-                <tr key={e.id}><td>{formatDate(e.work_date, lang)}</td><td>{ui(e.clock_type === 'in' ? '上班' : '下班')}</td><td className="mn"><bdi>{e.clock_time}</bdi></td><td><bdi>{e.warehouse_code || '—'}</bdi></td>
-                  <td>{ui(METHOD[e.clock_method] || '自己打卡')}{e.recorded_by ? <span className="tm"> · {e.recorded_by}</span> : ''}</td></tr>
+                <tr key={e.id}><td><bdi>{formatDate(e.work_date, lang)}</bdi></td><td>{ui(e.clock_type === 'in' ? '上班' : '下班')}</td><td className="mn"><bdi>{e.clock_time}</bdi></td><td><bdi>{e.warehouse_code || '—'}</bdi></td>
+                  <td>{ui(METHOD[e.clock_method] || '自己打卡')}{e.recorded_by ? <span className="tm"> · <bdi>{e.recorded_by}</bdi></span> : ''}</td></tr>
               ))}</tbody>
             </table></div>
           )}

@@ -376,7 +376,8 @@ CHECKS = [
     Check("law.aueg", "law", "派遣期限和同酬", aueg),
     Check("law.obligations", "law", "合规必须项过期", obligations),
     Check("law.skills", "law", "资质到期", qualifications),
-    Check("sys.backup", "sys", "自动备份", backups),
+    # sys.backup (backups) is off: the owner decided on 2026-11-21 not to set up the automatic backup for now, so the agent
+    # does not keep asking. Put the line back when that changes: Check("sys.backup", "sys", "自动备份", backups),
     Check("sys.jobs", "sys", "后台任务", jobs),
     Check("sys.accounts", "sys", "账号和档案对不上", accounts),
 ]

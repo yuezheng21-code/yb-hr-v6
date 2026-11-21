@@ -5,13 +5,15 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Bell, CalendarCheck, HardHat, Receipt, LogOut, ListChecks, MessageSquare } from 'lucide-react';
 import Clock from './Clock.jsx';
-import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
 import MyWorkTime from './MyWorkTime.jsx';
 import MyJobs from './MyJobs.jsx';
 import InstallApp from '../components/InstallApp.jsx';
 import WorkerMessages, { useUnreadCount } from '../components/WorkerMessages.jsx';
 import MyOnboarding, { OnboardingBanner, useMyOnboarding } from '../components/MyOnboarding.jsx';
+import MyPpe from '../components/MyPpe.jsx';
+import WorkerChecks from '../components/WorkerChecks.jsx';
+import '../styles/viz.css';   // .vz-switch (工时单 / 逐条核对); it came with the office three-party page before
 
 // Five doors for a worker: what to do today, my hours, my pay, talk to the leader, what the system has told me (F-17).
 const TABS = [
@@ -33,7 +35,8 @@ function MyHours({ token, user }) {
       <button className={!checks ? 'on' : ''} onClick={() => navigate('/my-work-time')}>{ui("工时单")}</button>
       <button className={checks ? 'on' : ''} onClick={() => navigate('/verifications')}>{ui("逐条核对")}</button>
     </div>
-    {checks ? <Verifications token={token} user={user} /> : <MyWorkTime token={token} />}
+    {/* 逐条核对: the phone page of the worker's own records (owner 2026-11-21), not the office three-party page */}
+    {checks ? <WorkerChecks token={token} /> : <MyWorkTime token={token} />}
   </>;
 }
 
@@ -200,6 +203,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
           })}
         </div>
         {!handingIn && <OnboardingBanner data={onboarding} onOpen={() => navigate('/my-onboarding')} />}
+        {!handingIn && <MyPpe token={token} />}
         <div style={{ paddingTop: 8 }}>{content}</div>
         {active.path === '/my-work-time' && <div data-no-i18n style={{ margin: '18px 2px 0', fontSize: 11, lineHeight: 1.6, color: 'var(--tx3)' }}>{ui("确认表示你已查看这条记录；如工时或数量不符，请选择“提出异议”并写明原因。")}</div>}
       </main>

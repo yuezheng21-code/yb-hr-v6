@@ -144,6 +144,7 @@ class EmployeeBase(PersonnelData):
 class EmployeeCreate(EmployeeBase):
     account_username: Optional[str] = None
     account_password: Optional[str] = None
+    account_lang: Optional[str] = None      # the language the account reads and gets its messages in
 
 
 class EmployeeUpdate(PersonnelData):
@@ -182,6 +183,7 @@ class EmployeeUpdate(PersonnelData):
     tax_mode: Optional[str] = None
     account_username: Optional[str] = None
     account_password: Optional[str] = None
+    account_lang: Optional[str] = None
 
 
 class EmployeeOut(EmployeeBase):

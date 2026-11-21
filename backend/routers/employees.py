@@ -16,6 +16,7 @@ from sqlalchemy import select, func
 from backend.database import get_db
 from backend.models.employee import Employee
 from backend.models.user import User
+from backend.schemas.user import clean_language
 from backend.services import org
 from backend.schemas.employee import EmployeeCreate, EmployeeUpdate, EmployeeOut
 from backend.middleware.auth import get_current_user
@@ -231,6 +232,7 @@ def _create_employee_account(
     username: Optional[str] = None,
     initial_secret: Optional[str] = None,
     actor: Optional[User] = None,
+    lang: Optional[str] = None,
 ) -> User:
     """Create the normal login account required for a newly filed employee. The username is HR's (letters and digits
     only), else the person's name in plain letters (services/login_id); the worker can also log in with an e-mail."""
@@ -253,6 +255,8 @@ def _create_employee_account(
         display_name=employee.name,
         # a new account starts as 工人; the role of the position follows (services/role_sync.follow_position)
         role="worker",
+        # the language HR chose for the person: the first messages (入职材料, 替岗) are already in it
+        lang=clean_language(lang, "zh"),
         account_category="employee" if employee.status == "active" else "terminated",
         is_active=employee.status == "active",
     )
@@ -430,7 +434,7 @@ def create_employee(
         if body.hourly_rate < floor:
             raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
 
-    emp_data = body.model_dump(exclude={"account_username", "account_password"})
+    emp_data = body.model_dump(exclude={"account_username", "account_password", "account_lang"})
     _check_personnel_data(Employee(), emp_data)
     from backend.services.departments import require_department
     from backend.services.positions import by_name as position_named, require_position
@@ -451,6 +455,7 @@ def create_employee(
         username=body.account_username,
         initial_secret=body.account_password,
         actor=user,
+        lang=body.account_lang,
     )
     from backend.services.hr_management import ensure_onboarding_tasks
     from backend.services.role_sync import follow_position
@@ -493,6 +498,7 @@ def update_employee(
     data = body.model_dump(exclude_unset=True)
     account_username = data.pop("account_username", None)
     account_password = data.pop("account_password", None)
+    account_lang = data.pop("account_lang", None)
     protected = {"hourly_rate", "status", "leave_date"}
     if protected.intersection(data):
         raise HTTPException(409, "时薪、离职日期和员工状态只能通过已执行的人事审批变更")
@@ -538,6 +544,7 @@ def update_employee(
             username=account_username,
             initial_secret=account_password,
             actor=user,
+            lang=account_lang,
         )
         from backend.services.role_sync import follow_position
         role_change = follow_position(db, emp, user)

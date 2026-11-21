@@ -29,7 +29,9 @@ from backend.routers import wms_links
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["warehouses"])
 
-WAREHOUSE_READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "sup", "worker",
+# 董事长 / CEO read the list too (owner, 2026-11-21): names, regions, addresses — the customer rates stay with
+# RATE_READ_ROLES and the admin-only fields with the administrator (_warehouse_out). 关系网 groups by region with it.
+WAREHOUSE_READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "sup", "worker", "ceo", "chair",
                         "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 RATE_READ_ROLES = {"admin", "fin", "mgr"}
 

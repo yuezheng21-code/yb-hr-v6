@@ -640,6 +640,7 @@ class HireIn(BaseModel):
     # the first login, as for a new employee in the roster (routers/employees.create_employee)
     account_username: Optional[str] = None
     account_password: Optional[str] = None
+    account_lang: Optional[str] = None      # the language the account reads and gets its messages in
     grade: str = "P1"
     hourly_rate: Optional[float] = None
     source_type: str = "own"
@@ -700,7 +701,8 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
         check_employee(db, emp)   # office / region tier records have no warehouse
     db.add(emp)
     db.flush()
-    _create_employee_account(db, emp, username=body.account_username, initial_secret=body.account_password, actor=user)
+    _create_employee_account(db, emp, username=body.account_username, initial_secret=body.account_password, actor=user,
+                             lang=body.account_lang)
     from backend.services.role_sync import follow_position
     follow_position(db, emp, user)          # the position's role (an office role: confirmed by 管理员 / 董事长)
     from backend.services.hr_management import ensure_onboarding_tasks
