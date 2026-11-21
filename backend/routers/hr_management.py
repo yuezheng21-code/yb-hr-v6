@@ -785,21 +785,42 @@ def update_ppe_issue(issue_id: int, body: PPEIssueStatusIn,
 
 
 @router.post("/ppe-issues/{issue_id}/acknowledge")
-def acknowledge_ppe(issue_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+def acknowledge_ppe(issue_id: int, body: Optional[dict] = Body(None), user: User = Depends(get_current_user), db=Depends(get_db)):
+    """The receipt of protective equipment. The person confirms it on the phone; the site manager or HR may confirm it
+    for them when they hand it over in person (owner, 2026-11-21: 不一定必须工人本人签 — some workers cannot use the
+    phone), which is recorded as such and needs the explicit "in person" confirmation."""
     row = db.get(EmployeePPEIssue, issue_id)
     if row is None:
         raise HTTPException(404, "安全用品记录不存在")
     employee = db.get(Employee, row.employee_id)
-    if user.role in {"admin", "hr", "mgr"}:
+    own = employee is not None and employee.user_id == user.id
+    if not own:
+        if user.role not in {"admin", "hr", "mgr"} | PRESTART_SITE_ROLES:
+            raise HTTPException(403, "只有本人、驻仓经理或人事可以确认签收")
         _prestart_scope(db, row.employee_id, user, "hr.onboarding.write")
-    elif not employee or employee.user_id != user.id:
-        raise HTTPException(403, "仅员工本人或 HR 可以确认签收")
+        if not (body or {}).get("in_person"):
+            raise HTTPException(422, "代本人确认前，请确认用品已经当面交到本人手里")
     if row.status != "issued":
         raise HTTPException(409, "只有当前已发放的安全用品可以签收")
+    if row.acknowledged_at is not None:   # a receipt is confirmed once; who and when stay as they were
+        raise HTTPException(409, f"已经确认过了（{row.acknowledged_by}）")
     row.acknowledged_at = datetime.utcnow()
-    row.acknowledged_by = _actor(user)
+    row.acknowledged_by = _actor(user) if own else f"{_actor(user)}（当面交付，代本人确认）"
     db.commit()
-    return {"ok": True, "id": row.id, "acknowledged_at": row.acknowledged_at.isoformat()}
+    return {"ok": True, "id": row.id, "acknowledged_at": row.acknowledged_at.isoformat(), "acknowledged_by": row.acknowledged_by}
+
+
+@router.get("/my/ppe-issues")
+def my_ppe_issues(user: User = Depends(get_current_user), db=Depends(get_db)):
+    """The person's own protective equipment, for the phone: what was handed out and whether the receipt is confirmed."""
+    employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    if employee is None:
+        return []
+    rows = db.scalars(select(EmployeePPEIssue).where(EmployeePPEIssue.employee_id == employee.id, EmployeePPEIssue.status == "issued")
+                      .order_by(EmployeePPEIssue.issued_on.desc(), EmployeePPEIssue.id.desc())).all()
+    return [{"id": r.id, "item_name": r.item_name, "size": r.size, "quantity": r.quantity, "issued_on": r.issued_on.isoformat(),
+             "required": r.required, "acknowledged_at": r.acknowledged_at.isoformat() + "Z" if r.acknowledged_at else None}
+            for r in rows]
 
 
 class OnboardingTaskUpdate(BaseModel):

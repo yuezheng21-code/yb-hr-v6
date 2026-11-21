@@ -115,6 +115,33 @@ class QualificationTests(unittest.TestCase):
         return pkg
 
     # ── catalogue ──
+    def test_a_supplier_account_sees_the_qualifications_of_its_own_people_only(self):
+        """Patrol 2026-11-20: the rule had no branch for a supplier and fell through to "everyone": a supplier login
+        read name, number, site and qualifications of the whole workforce, other suppliers' people included."""
+        from backend.models.supplier import Supplier
+        mine, other = Supplier(code="S1", name="One"), Supplier(code="S2", name="Two")
+        self.db.add_all([mine, other])
+        self.db.flush()
+        own = Employee(emp_no="S1-1", name="Dana", status="active", source_type="supplier", supplier_id=mine.id, primary_warehouse="W1")
+        theirs = Employee(emp_no="S2-1", name="Emil", status="active", source_type="supplier", supplier_id=other.id, primary_warehouse="W1")
+        sup = User(username="sup1", password_hash="x", display_name="Sup One", role="sup", bound_supplier_id=mine.id)
+        unbound = User(username="sup0", password_hash="x", display_name="Sup None", role="sup")
+        self.db.add_all([own, theirs, sup, unbound])
+        self.db.commit()
+        names = lambda user: sorted(row["name"] for row in skills.matrix(None, None, None, user, self.db)["employees"])
+        self.assertEqual(names(sup), ["Dana"])
+        self.assertEqual(names(unbound), [])
+        self.assertEqual(len(names(self.hr)), 5)                                         # HR still sees everybody
+        self.assertEqual(skills.employee_skills(own.id, sup, self.db)["employee"]["name"], "Dana")
+        for outsider in (self.e1.id, theirs.id):
+            with self.assertRaises(HTTPException) as refused:
+                skills.employee_skills(outsider, sup, self.db)
+            self.assertEqual(refused.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as refused:                                # the dry run of the dispatch gate too
+            skills.check(skills.CheckIn(employee_ids=[own.id, self.e1.id], operation_type_id=self.op.id), sup, self.db)
+        self.assertEqual(refused.exception.status_code, 403)
+        self.assertEqual(skills._visible_ids(self.db, sup), {own.id})
+
     def test_starter_catalogue_is_seeded_once_and_never_overwritten(self):
         n = self.db.scalar(select(func.count(Skill.id)))
         self.assertGreaterEqual(n, 15)

@@ -645,6 +645,19 @@ def cancel(db: Session, case: OnboardingCase, actor: str, reason: str) -> None:
 
 # ── 4 跟进 ───────────────────────────────────────────────────────────────────
 
+def close_when_gone(db: Session, employee: Optional[Employee], actor: str = SYSTEM) -> bool:
+    """The person has left, was set inactive or became a supplier's employee: the open case ends now. Called where the
+    employment ends (services/terminations.end_employment) and before HR's list is read, so that nobody is asked to
+    hand in papers for someone who is gone until the hourly step comes round (patrol 2026-11-20)."""
+    if employee is None or applies(employee):
+        return False
+    case = db.scalar(select(OnboardingCase).where(OnboardingCase.employee_id == employee.id, OnboardingCase.status.in_(OPEN)))
+    if case is None:
+        return False
+    cancel(db, case, actor, "已离职、停用或转为供应商员工")
+    return True
+
+
 def reminder_days(case: OnboardingCase) -> list[date]:
     return ([case.due_date - timedelta(days=n) for n in REMIND_BEFORE]
             + [case.due_date + timedelta(days=REMIND_AFTER_EVERY * n) for n in range(1, REMIND_AFTER_TIMES + 1)])
@@ -679,15 +692,18 @@ def follow_up(db: Session, today: Optional[date] = None, hour: Optional[int] = N
     """The hourly step (services/terminations._run_due_jobs): at most one message of each kind per case and day."""
     local = datetime.now(ZoneInfo("Europe/Berlin"))
     today, hour = today or local.date(), local.hour if hour is None else hour
-    if hour < QUIET_BEFORE_HOUR:
-        return 0
     done = 0
-    for case in db.scalars(select(OnboardingCase).where(OnboardingCase.status.in_(OPEN))).all():
-        employee = db.get(Employee, case.employee_id)
-        if not applies(employee):
+    cases = db.scalars(select(OnboardingCase).where(OnboardingCase.status.in_(OPEN))).all()
+    for case in cases:   # closing a case writes to nobody: at any hour
+        if not applies(db.get(Employee, case.employee_id)):
             cancel(db, case, SYSTEM, "已离职、停用或转为供应商员工")
             done += 1
+    if hour < QUIET_BEFORE_HOUR:
+        return done
+    for case in cases:
+        if case.status not in OPEN:
             continue
+        employee = db.get(Employee, case.employee_id)
         rows = _items(db, case)
         owed, checks = missing(rows), waiting(rows)
         if owed and next_reminder(case, today) == today and remind(db, case, employee, today):
@@ -785,14 +801,16 @@ def mine_view(db: Session, employee: Employee) -> dict:
             "items": [item_view(db, row, values=row.status not in DONE) for row in rows]}
 
 
-def site_view(db: Session, case: OnboardingCase, employee: Employee) -> dict:
+def site_view(db: Session, case: OnboardingCase, employee: Employee, actor: Optional[str] = None) -> dict:
     """For the one who hands in for the person: the list with each item's state, the file names of what is still with
-    the case (to take one back), HR's note on a returned item — and no value and no file content."""
+    the case (to take one back), HR's note on a returned item — and no value and no file content. "mine": this
+    reader handed the waiting item in and may still correct it; what somebody else handed in is HR's to send back."""
     rows, today = _items(db, case), business_date()
     items = []
     for row in rows:
         view = item_view(db, row, values=False)
         view["files"] = ([{"id": blob.id, "name": blob.filename} for blob in _files(db, row)] if row.status not in DONE else [])
+        view["mine"] = row.status == "submitted" and actor is not None and row.submitted_by == actor
         items.append(view)
     return {"case": {"status": case.status, "due_date": case.due_date.isoformat(), "progress": progress(rows),
                      "overdue_days": max(0, (today - case.due_date).days) if missing(rows) else 0,

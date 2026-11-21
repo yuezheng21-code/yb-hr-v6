@@ -6,6 +6,15 @@ import re
 from pydantic import BaseModel, Field, field_validator
 from backend.models.user import ACCOUNT_CATEGORIES
 
+# The languages a person can read the system in (frontend/src/i18n/locale.js SUPPORTED_LANGUAGES). The account's language
+# is the one the page shows and the one system messages are written in (owner, 2026-11-21: 手机语言、账号语言、系统消息语言一致).
+LANGUAGES = ("zh", "de", "en", "ar", "tr", "pl", "hu", "vi")
+
+
+def clean_language(value: Optional[str], default: Optional[str] = None) -> Optional[str]:
+    code = (value or "").strip().lower().replace("_", "-").split("-")[0]
+    return code if code in LANGUAGES else default
+
 
 class UserBase(BaseModel):
     username: str

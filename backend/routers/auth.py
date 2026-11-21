@@ -162,6 +162,22 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return _user_out(user, db)
 
 
+@router.put("/me/lang")
+def set_my_language(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The person's own language: the page shows it and the system writes its messages in it (owner, 2026-11-21:
+    手机语言、账号语言、系统消息语言一致). The page sends it when the person picks a language and at sign-in."""
+    from backend.schemas.user import clean_language
+    lang = clean_language(str(body.get("lang") or ""))
+    if lang is None:
+        raise HTTPException(422, "不支持这种语言")
+    account = db.get(User, user.id)
+    if account is None:
+        raise HTTPException(404, "账号不存在")
+    account.lang = lang
+    db.commit()
+    return {"lang": lang}
+
+
 @router.put("/password")
 def change_password(
     body: ChangePasswordIn,

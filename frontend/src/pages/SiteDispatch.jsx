@@ -67,7 +67,7 @@ export default function SiteDispatch({ token }) {
       await api('/api/v1/work-jobs', { method: 'POST', token, body: {
         warehouse_code: wh, operation_type_id: form.operation_type_id ? Number(form.operation_type_id) : null, title: form.title,
         reference_no: form.reference_no || null, client: form.client || null, planned_qty: form.planned_qty ? Number(form.planned_qty) : null,
-        unit: form.unit, sla_minutes: form.sla_minutes ? Number(form.sla_minutes) : null, due_at: form.due_at || null,
+        unit: selectedType?.unit || form.unit, sla_minutes: form.sla_minutes ? Number(form.sla_minutes) : null, due_at: form.due_at || null,
         self_pick: form.self_pick, employee_ids: form.employee_ids.map(Number),
         work_package_id: form.work_package_id ? Number(form.work_package_id) : null,
       } });
@@ -184,7 +184,7 @@ export default function SiteDispatch({ token }) {
       <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
         <b>新任务</b>
         <div className="sd-form">
-          <label>作业类型<select className="mz-select" value={form.operation_type_id} onChange={e => { const t = types.find(x => String(x.id) === e.target.value); setForm(f => ({ ...f, operation_type_id: e.target.value, unit: t?.unit || f.unit })); }}>
+          <label>作业类型<select className="mz-select" value={form.operation_type_id} onChange={e => { const t = types.find(x => String(x.id) === e.target.value); setForm(f => ({ ...f, operation_type_id: e.target.value, unit: t ? (t.unit || f.unit) : f.unit })); }}>
             <option value="">— 不选（只记时间）—</option>{siteTypes.map(t => <option key={t.id} value={t.id}>{t.name}{t.sla_minutes ? ` · 时效 ${t.sla_minutes} 分` : ''}</option>)}</select></label>
           <label>任务名称<input className="mz-input" value={form.title} placeholder={selectedType ? `默认：${selectedType.name} + 单号` : '如 TEMU 出库打包'} onChange={e => set('title', e.target.value)} /></label>
           <label>柜号 / 单号<span className="sd-scan"><input className="mz-input" value={form.reference_no} onChange={e => set('reference_no', e.target.value)} /><CameraScanButton title="扫柜号 / 单号" onScan={v => set('reference_no', v)} /></span></label>
@@ -193,7 +193,11 @@ export default function SiteDispatch({ token }) {
             {packages.map(p => <option key={p.id} value={p.id}>{p.package_no} · {p.name}</option>)}</select></label>
           <label>客户<input className="mz-input" value={form.client} onChange={e => set('client', e.target.value)} /></label>
           <label>计划数量<input className="mz-input" type="number" min="0" value={form.planned_qty} onChange={e => set('planned_qty', e.target.value)} /></label>
-          <label>单位<input className="mz-input" value={form.unit} placeholder="箱 / 托 / 件" onChange={e => set('unit', e.target.value)} /></label>
+          {/* a job with an operation type is counted (and paid) in the unit of that type: the unit is not free then */}
+          <label>单位{selectedType?.unit
+            ? <input className="mz-input" value={selectedType.unit} readOnly aria-readonly="true" title="按作业类型的单位报数量" style={{ background: 'var(--bg2)', color: 'var(--tx2)' }} />
+            : <input className="mz-input" value={form.unit} placeholder="箱 / 托 / 件" onChange={e => set('unit', e.target.value)} />}
+            {selectedType?.unit && <span style={{ fontSize: 11, color: 'var(--tx3)', fontWeight: 400 }}>按作业类型的单位报数量</span>}</label>
           <label>时效（分钟，开工起算）<input className="mz-input" type="number" min="1" value={form.sla_minutes} placeholder={selectedType?.sla_minutes ? `默认 ${selectedType.sla_minutes}` : '不限'} onChange={e => set('sla_minutes', e.target.value)} /></label>
           <label>或截止时间<input className="mz-input" type="datetime-local" value={form.due_at} onChange={e => set('due_at', e.target.value)} /></label>
         </div>

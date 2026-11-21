@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import PositionSelect, { usePositions } from '../components/PositionSelect.jsx';
+import { LANG_OPTIONS } from '../i18n/index.js';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { openFile } from './PersonnelFile.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
@@ -104,11 +105,24 @@ export default function Talent({ token, user }) {
   // when it is a listed position)
   const [hire, setHire] = useState(null);
   const positions = usePositions(token);
+  // Warehouse, department and the first login are asked for here, as in 花名册 › 新增员工 (patrol 2026-11-20): without a
+  // warehouse the site manager did not see the new person and could not hand in for them, and without a password the
+  // account had one that nobody knew.
+  const [sites, setSites] = useState([]), [departments, setDepartments] = useState([]);
+  useEffect(() => {
+    api('/api/v1/warehouses?limit=1000', { token }).then(rows => setSites((rows || []).filter(w => w.site_type !== 'office' && w.status !== 'inactive'))).catch(() => {});
+    api('/api/v1/org/meta', { token }).then(m => setDepartments(m.department_tree || [])).catch(() => {});
+  }, [token]);
   const hireToEmployee = (tl) => setHire({ talent: tl, join_date: new Date().toISOString().slice(0, 10),
-    position: positions.some(p => p.name === tl.position) ? tl.position : '' });
+    position: positions.some(p => p.name === tl.position) ? tl.position : '', primary_warehouse: '', department: '', account_username: '', account_password: '', account_lang: 'zh' });
+  const hireTier = positions.find(p => p.name === hire?.position)?.tier;
+  const hireNoSite = ['office', 'region'].includes(hireTier);       // an office or region position has no warehouse
   const confirmHire = async () => {
     try {
-      const r = await api(`/api/v1/personnel/talent/${hire.talent.id}/hire`, { method: 'POST', body: { join_date: hire.join_date, position: hire.position || null }, token });
+      const r = await api(`/api/v1/personnel/talent/${hire.talent.id}/hire`, { method: 'POST', token, body: {
+        join_date: hire.join_date, position: hire.position || null, department: hire.department || null,
+        primary_warehouse: hireNoSite ? null : (hire.primary_warehouse || null),
+        account_username: hire.account_username || null, account_password: hire.account_password, account_lang: hire.account_lang } });
       showToast(`已创建员工 ${r.emp_no}，请在档案中签订合同`);
       setHire(null);
       navigate(`/employees/${r.employee_id}`);
@@ -387,9 +401,27 @@ export default function Talent({ token, user }) {
           <div className="mz-field"><label>职位（职位表）</label>
             <PositionSelect token={token} value={hire.position} onChange={v => setHire({ ...hire, position: v })} />
             {hire.talent.position && !positions.some(p => p.name === hire.talent.position) && <span className="mz-hint">意向岗位「{hire.talent.position}」不在职位表里，请选一个职位。</span>}</div>
+          {!hireNoSite && <div className="mz-field"><label>仓库</label>
+            <select className="mz-select" value={hire.primary_warehouse} onChange={e => setHire({ ...hire, primary_warehouse: e.target.value })}>
+              <option value="">— 还没定 —</option>{sites.map(w => <option key={w.code} value={w.code}>{w.code} · {w.name}</option>)}</select>
+            {!hire.primary_warehouse && <span className="mz-hint">不选仓库，驻仓经理看不到这个人，也不能替他代交入职材料；以后可以在花名册里补。</span>}</div>}
+          <div className="mz-field"><label>部门</label>
+            <select className="mz-select" value={hire.department} onChange={e => setHire({ ...hire, department: e.target.value })}>
+              <option value="">未分配</option>{departments.map(d => <option key={d.id} value={d.name}>{'\u3000'.repeat(d.depth || 0)}{d.name}</option>)}</select></div>
+          <div className="mz-field"><label>初始登录密码 *</label>
+            <input className="mz-input" type="password" autoComplete="new-password" minLength={8} maxLength={72} placeholder="至少 8 位" value={hire.account_password}
+              onChange={e => setHire({ ...hire, account_password: e.target.value })} />
+            <span className="mz-hint">请把这个密码交给本人，本人登录后可以自己改。系统只保存密码哈希，之后不再显示。</span></div>
+          <div className="mz-field"><label>本人看的语言</label>
+            <select className="mz-select" value={hire.account_lang} onChange={e => setHire({ ...hire, account_lang: e.target.value })}>
+              {LANG_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select>
+            <span className="mz-hint">手机界面和系统发给本人的消息（入职材料、临时班……）都用这种语言；本人以后在手机上改语言，这里也跟着改。</span></div>
+          <div className="mz-field"><label>登录用户名（可不填）</label>
+            <input className="mz-input" value={hire.account_username} placeholder="不填就用姓名拼写（如 annamueller）" maxLength={30} autoCapitalize="none" autoCorrect="off" spellCheck={false}
+              onChange={e => setHire({ ...hire, account_username: e.target.value.trim().toLowerCase() })} /></div>
           <div className="mz-actions" style={{ justifyContent: 'flex-end' }}>
             <button className="mz-btn" onClick={() => setHire(null)}>取消</button>
-            <button className="mz-btn mz-btn-p" disabled={!hire.join_date || !hire.position} onClick={confirmHire}>建立员工档案</button>
+            <button className="mz-btn mz-btn-p" disabled={!hire.join_date || !hire.position || (hire.account_password || '').length < 8} onClick={confirmHire}>建立员工档案</button>
           </div>
         </Modal>
       )}

@@ -20,6 +20,9 @@ const statusLabel = (v) => ({
   leave_in_week: '本周休假', ok: '正常',
 }[v] || v || '—');
 
+// 安全用品发放记录的状态 (hr_management.update_ppe_issue)
+const PPE_STATUS = { issued: '已发放', returned: '已归还', damaged: '已损坏', lost: '已丢失', replaced: '已更换' };
+
 export default function HRManagement({ token, user }) {
   const navigate = useNavigate();
   const toast = useToast();
@@ -591,8 +594,11 @@ export function OnboardingPanel({ employee, token, toast }) {
       <button className="btn" type="submit">登记发放</button>
     </form>
     {ppe.length === 0 ? <div className="tm">暂无安全用品发放记录。</div> : ppe.map(row => <div key={row.id} className="ab" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--bd)' }}>
-      <span>{row.item_name} ({row.item_code}) · {row.size || '无尺码'} × {row.quantity} · {row.issued_on} · {row.status}{row.acknowledged_at ? ' · 已签收 ' + row.acknowledged_by : ''}</span>
-      <span>{row.status === 'issued' && !row.acknowledged_at && <button className="btn" onClick={async () => { try { await api('/api/v1/hr/ppe-issues/' + row.id + '/acknowledge', { method: 'POST', token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>确认签收</button>}
+      <span>{row.item_name} ({row.item_code}) · {row.size || '无尺码'} × {row.quantity} · {row.issued_on} · {PPE_STATUS[row.status] || row.status}{row.acknowledged_at ? <> · 已签收 <bdi>{row.acknowledged_by}</bdi></> : ' · 等本人签收'}</span>
+      {/* the person confirms on the phone; whoever hands it over may confirm for them in person (owner, 2026-11-21) */}
+      <span>{row.status === 'issued' && !row.acknowledged_at && <button className="btn" onClick={async () => {
+        if (!window.confirm('这件用品已经当面交到本人手里了吗？确认后记为「当面交付，代本人确认」。本人会用手机的，也可以让他在手机上自己确认。')) return;
+        try { await api('/api/v1/hr/ppe-issues/' + row.id + '/acknowledge', { method: 'POST', token, body: { in_person: true } }); await load(); } catch (err) { toast(err.message, 'err'); } }}>当面交付，代本人确认</button>}
       {row.status === 'issued' && <button className="btn" style={{ marginLeft: 6 }} onClick={async () => { try { await api('/api/v1/hr/ppe-issues/' + row.id, { method: 'PATCH', body: { status: 'returned' }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>登记归还</button>}</span>
     </div>)}
   </div>;

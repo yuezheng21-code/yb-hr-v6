@@ -118,6 +118,13 @@ def _scope_assignment_users(
     return list(db.scalars(stmt).all())
 
 
+def _bound_to_site(db: Session, roles: set[str], warehouse_codes: set[str]) -> list[User]:
+    """Active accounts of these roles whose own warehouse binding is one of the sites."""
+    codes = {code.upper() for code in warehouse_codes}
+    rows = db.scalars(select(User).where(User.role.in_(roles), User.is_active.is_(True), User.bound_warehouse.is_not(None))).all()
+    return [row for row in rows if (row.bound_warehouse or "").strip().upper() in codes]
+
+
 def _direct_recipients(db: Session, user: User) -> list[tuple[User, str]]:
     recipients: dict[int, tuple[User, str]] = {}
     if user.role == "worker":
@@ -129,12 +136,10 @@ def _direct_recipients(db: Session, user: User) -> list[tuple[User, str]]:
         for target in assigned:
             recipients[target.id] = (target, "supervisor")
         if not recipients and warehouse_codes:
-            fallback = db.scalars(select(User).where(
-                User.role == "wh",
-                User.is_active.is_(True),
-                User.bound_warehouse.in_(warehouse_codes),
-            )).all()
-            for target in fallback:
+            # No appointment covers the site: the accounts bound to it (docs/组织任命与现场链条.md: 没有有效任命时用账号绑定).
+            # Until 2026-11-20 only the old role wh was looked up here, so on a site run by a 组长 / 驻仓经理 account
+            # without appointments the worker's 反馈组长 had nobody to send to.
+            for target in _bound_to_site(db, {"team_leader", "warehouse_manager", "wh"}, warehouse_codes):
                 recipients[target.id] = (target, "supervisor")
         return list(recipients.values())
 
@@ -153,12 +158,16 @@ def _direct_recipients(db: Session, user: User) -> list[tuple[User, str]]:
         assigned = db.scalars(select(User).where(User.id.in_(assigned_ids or [-1]), User.is_active.is_(True))).all()
         for target in assigned:
             recipients[target.id] = (target, "supervisor")
+        if not recipients and warehouse_codes and user.role == "team_leader":
+            # the same fallback one step up: the site manager account bound to the leader's site
+            for target in _bound_to_site(db, {"warehouse_manager", "wh"}, warehouse_codes):
+                recipients[target.id] = (target, "supervisor")
         if not recipients and warehouse_codes:
             zones = db.scalars(select(Warehouse.zone).where(
                 Warehouse.code.in_(warehouse_codes), Warehouse.zone.is_not(None)
             ).distinct()).all()
             fallback = db.scalars(select(User).where(
-                User.role == "mgr", User.is_active.is_(True), User.bound_zone.in_(zones or [""])
+                User.role.in_(("mgr", "regional_manager")), User.is_active.is_(True), User.bound_zone.in_(zones or [""])
             )).all()
             for target in fallback:
                 recipients[target.id] = (target, "supervisor")

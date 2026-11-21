@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { uiText, roleLabel } from '../i18n/uiText.js';
 import { useLang } from '../context/LangContext.jsx';
+import { LANG_OPTIONS } from '../i18n/index.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
@@ -12,7 +13,6 @@ import { useListTools, ListToolbar, downloadUrl } from '../components/ListTools.
 import { hasPermission } from '../services/permissions.js';
 
 const GRADES = ['P1','P2','P3','P4','P5','P6','P7','P8','P9'];
-const WHS = ['UNA','DHL','BGK','ESN','DBG','BOC','KLN','DUS','WPT','MGL'];
 
 // the work-permit status of a roster row (routers/hr_management._work_authorization_statuses)
 const PERMIT_LABELS = { valid: '有效', expired: '已过期', review: '待核验', not_recorded: '未登记', missing: '未登记',
@@ -85,11 +85,15 @@ export default function Attendance({ token, user }) {
   useEffect(() => { load(); }, [load]);
   const [positions, setPositions] = useState([]);   // 职位表 (docs/花名册主数据与出入口.md): the roster picks from it
   useEffect(() => { api('/api/v1/org/meta', { token }).then(m => { setDepartments(m.department_tree || []); setPositions(m.positions || []); }).catch(() => {}); }, [token]);
+  // The warehouses a person can belong to come from the warehouse list. Until 2026-11-20 this form offered ten codes
+  // written into the page, so a site opened later could not be chosen here (found by the patrol).
+  const [sites, setSites] = useState([]);
+  useEffect(() => { api('/api/v1/warehouses?limit=1000', { token }).then(rows => setSites((rows || []).filter(w => w.site_type !== 'office' && w.status !== 'inactive'))).catch(() => {}); }, [token]);
 
   const openNew = async () => {
     // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
     const floor = await api('/api/v1/employees/minimum-wage', { token }).then(r => r.hourly_rate).catch(() => 13.9);
-    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:floor,min_wage:floor,status:'active',account_username:'',account_password:'' });
+    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:floor,min_wage:floor,status:'active',account_username:'',account_password:'',account_lang:'zh' });
     setEditModal('new');
   };
   const openEdit = (e) => { setForm({ ...e }); setEditModal(e.id); };
@@ -230,6 +234,10 @@ export default function Attendance({ token, user }) {
               <div className="fg"><label className="fl">工人初始登录密码 *</label>
                 <input className="fi" type="password" value={form.account_password||''} placeholder="至少 8 位" required minLength={8} maxLength={72}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
+              <div className="fg"><label className="fl">本人看的语言</label>
+                <select className="fsl" value={form.account_lang||'zh'} onChange={e => setForm({...form,account_lang:e.target.value})}>
+                  {LANG_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                </select></div>
               <div className="fg ful mz-hint">用户名只用字母和数字（3–30 位），不要符号；不填就用姓名拼写（Anna Müller → annamueller）。工人登录时填用户名、工号（横线可以不打）或邮箱（档案里填了邮箱以后）都可以，不分大小写。系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}
             <div className="fg"><label className="fl">{t('emp.f_biz')}</label>
@@ -252,7 +260,8 @@ export default function Attendance({ token, user }) {
               </select></div>
             {!['office', 'region'].includes(form.org_tier) && <div className="fg"><label className="fl">{t('emp.f_wh')}</label>
               <select className="fsl" value={form.primary_warehouse||''} onChange={e => setForm({...form,primary_warehouse:e.target.value})}>
-                <option value="">-</option>{WHS.map(w => <option key={w}>{w}</option>)}
+                <option value="">-</option>{sites.map(w => <option key={w.code} value={w.code}>{w.code} · {w.name}</option>)}
+                {form.primary_warehouse && !sites.some(w => w.code === form.primary_warehouse) && <option value={form.primary_warehouse}>{form.primary_warehouse}</option>}
               </select></div>}
             <div className="fg"><label className="fl">{t('emp.f_pos')}</label>
               <select className="fsl" value={form.position||''} onChange={e => {

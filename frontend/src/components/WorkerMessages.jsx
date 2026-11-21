@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { formatDateTime } from '../i18n/locale.js';
+import { uiText } from '../i18n/uiText.js';
 import '../styles/corrections.css';   // the worker panels share one set of small classes (cards, chips, buttons, notes)
 
 // F-17: the worker's inbox. Corrections, their answers and case notices are sent as system messages; until now a worker had
@@ -25,6 +26,10 @@ export function useUnreadCount(token, refreshKey) {
   }, [token, refreshKey]);
   return count;
 }
+
+/** An automatic message names the function it comes from (打卡, 入职材料, 替岗 ...): shown in the reader's language.
+ *  A person's name stays as it is. */
+export const senderName = (m, lang) => m.sender === 'system' ? uiText(m.sender_display, lang) : m.sender_display;
 
 export default function WorkerMessages({ token, onChange }) {
   const { lang } = useLang();
@@ -67,7 +72,7 @@ export default function WorkerMessages({ token, onChange }) {
         : !items.length && state === 'ready' ? <p className="cx-empty">{text.empty}</p>
         : <ul className="cx-list">{items.map(m => <li key={m.id} className="cx-row" style={m.is_read ? undefined : { borderColor: 'var(--ac)' }}>
           <div className="cx-row-top"><b dir="auto">{m.subject}</b>{!m.is_read && <span className="cx-chip" data-tone="wait">{text.unread}</span>}</div>
-          <div className="cx-meta"><bdi>{formatDateTime(m.created_at, lang)}</bdi>{m.sender_display && <> · {text.from} <bdi>{m.sender_display}</bdi></>}</div>
+          <div className="cx-meta"><bdi>{formatDateTime(m.created_at, lang)}</bdi>{m.sender_display && <> · {text.from} <bdi>{senderName(m, lang)}</bdi></>}</div>
           {m.body && <p className="cx-text" dir="auto">{m.body}</p>}
           {!m.is_read && <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" disabled={busy} onClick={() => markRead(m.id)}>{text.markRead}</button></div>}
         </li>)}</ul>}

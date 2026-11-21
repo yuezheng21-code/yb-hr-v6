@@ -254,10 +254,30 @@ def _messages(db: Session, user: User) -> dict:
     return _group("messages", "未读消息", "/messages", [], "到「消息」打开未读的；看完会自动标为已读。", count=n)
 
 
+# ── 智能体交给我的 (F-48) ───────────────────────────────────────────────────
+def _agents(db: Session, user: User) -> dict:
+    from backend.models.agents import AgentItem
+    from backend.services import agents as AG
+    rows = [i for i in db.scalars(select(AgentItem).where(AgentItem.status == "open").order_by(AgentItem.id.desc()).limit(2000)).all()
+            if AG.is_mine(db, user, i)]
+    rank = {"high": 0, "medium": 1, "low": 2}
+    rows.sort(key=lambda i: (rank.get(i.severity, 1), i.due_at or datetime.utcnow()))
+    now = datetime.utcnow()
+    items = [_item(i.id, "agent", ("【要你决定】" if i.kind == "decision" else "") + i.title,
+                   f"{AG.name(i.agent)} · {AG._due_text(i.due_at)} 前" + (" · 已到期" if i.due_at and i.due_at < now else ""),
+                   f"/agents?open={i.id}", i.due_at, "bad" if i.severity == "high" or (i.due_at and i.due_at < now) else "warn")
+             for i in rows]
+    return _group("agents", "智能体交给我的", "/agents", items,
+                  "智能体发现的、等你办或等你决定的事。办好了在「智能体」页面点「处理好了」，智能体会马上复查。")
+
+
 # ── assembly ────────────────────────────────────────────────────────────────
 def _groups(db: Session, user: User) -> list[dict]:
     """Only the groups that mean something for this role, in the order a person should work through them."""
     out: list[dict] = []
+    from backend.routers.agents import READ_ROLES as AGENT_ROLES
+    if user.role in AGENT_ROLES:
+        out.append(_agents(db, user))
     if user.role in F.WORKFLOW_ROLES:
         out += [_flows_mine(db, user), _flows_requested(db, user)]
     if T._is_handler(user):

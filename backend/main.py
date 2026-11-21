@@ -391,6 +391,8 @@ from backend.routers import relief as relief_v1  # noqa: E402
 app.include_router(relief_v1.router)   # 替岗: relief requests and offers to our own staff
 from backend.routers import onboarding_docs as onboarding_docs_v1  # noqa: E402
 app.include_router(onboarding_docs_v1.router)   # 入职材料: the new hire hands in, HR checks, the system follows up
+from backend.routers import agents as agents_v1  # noqa: E402
+app.include_router(agents_v1.router)   # F-48 智能体: agents that find, hand over, chase and close things themselves
 from backend.routers import wms_links as wms_links_v1  # noqa: E402
 app.include_router(wms_links_v1.router)
 from backend.routers import org as org_v1  # noqa: E402
@@ -440,6 +442,10 @@ def catch_all(full_path: str):
             else:
                 cache_control = "public, max-age=86400"
             return FileResponse(candidate, headers={"Cache-Control": cache_control})
+    # An address under /api/ that no interface answers is "not found", not the start page: with the page (and 200)
+    # a wrong or removed interface looks like a success to the caller and to the request statistics.
+    if full_path == "api" or full_path.startswith("api/"):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
     index = os.path.join(_DIST_DIR, "index.html")
     if os.path.exists(index):
         return FileResponse(index, headers={"Cache-Control": "no-cache"})

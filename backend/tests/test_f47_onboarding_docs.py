@@ -312,6 +312,35 @@ class OnboardingDocsTests(unittest.TestCase):
         again = R.start_case(R.StartIn(employee_id=self.eva.id), self.hr, self.db)
         self.assertEqual((again["status"], again["progress"]["missing"], self.item("tax").status), ("collecting", 5, "accepted"))
 
+    def test_the_case_ends_with_the_employment_and_not_an_hour_later(self):
+        """Patrol 2026-11-20: after a termination had taken effect HR's list still showed the person as 进行中 with the
+        hint to hand in for them, until the hourly step ran (and never before 8 o'clock)."""
+        from backend.services.terminations import end_employment
+        self.hand_in("tax", {"tax_id": TAX})
+        self.eva.leave_date = DAY
+        with mock.patch("backend.routers.staffing.end_placements_at_leave", return_value=[]):
+            end_employment(self.db, self.eva, commit=False, revoke_wms="after_commit")
+        self.db.commit()
+        case = self.db.get(OnboardingCase, self.case.id)
+        self.assertEqual((self.eva.status, case.status, case.closed_reason), ("inactive", "cancelled", "已离职、停用或转为供应商员工"))
+        self.assertEqual((self.item("tax").status, self.item("tax").data), ("pending", None))     # nothing unchecked is kept
+        # set inactive in the roster instead (no termination): gone from HR's list at the next look, at any hour
+        omar_case = flow.open_case(self.db, self.omar, "Hrone")
+        self.db.commit()
+        self.omar.status = "inactive"
+        self.db.commit()
+        with mock.patch.object(R, "business_date", return_value=DAY):
+            listed = R.list_cases(0, self.hr, self.db)
+        self.assertEqual([row["employee"]["name"] for row in listed["items"]], [])
+        self.assertEqual(self.db.get(OnboardingCase, omar_case.id).status, "cancelled")
+        # and the hourly step closes at night too; it only does not write to anybody then
+        self.omar.status = "active"
+        again = flow.open_case(self.db, self.omar, "Hrone", restart=True)
+        self.omar.source_type = "supplier"
+        self.db.commit()
+        self.assertEqual(flow.follow_up(self.db, today=DAY, hour=3), 1)
+        self.assertEqual(self.db.get(OnboardingCase, again.id).status, "cancelled")
+
     # ── who sees what ──
     def test_only_hr_reads_values_and_files_and_the_site_sees_the_progress(self):
         self.upload("identity")
@@ -372,6 +401,10 @@ class OnboardingDocsTests(unittest.TestCase):
         put("bank", {"iban": IBAN}, self.lead)
         put("bank", {"iban": IBAN, "account_holder": "Eva Muster"}, self.lead)
         self.assertEqual(json.loads(self.item("bank").data)["account_holder"], "Eva Muster")
+        # the dialog offers 重新填 only where the server will take it: on what this reader handed in (patrol 2026-11-20)
+        flags = lambda user: {i["code"]: i["mine"] for i in R.for_person(self.eva.id, user, self.db)["items"] if i["status"] == "submitted"}
+        self.assertEqual(flags(self.lead), {"tax": False, "health": False, "bank": True})
+        self.assertEqual(flags(self.hr), {"tax": False, "health": False, "bank": False})
         # HR may hand in without accepting (a second pair of eyes checks it)
         put("social", {"social_security_no": SOCIAL}, self.hr)
         self.assertEqual((self.item("social").status, self.item("social").submitted_by, self.eva.social_security_no), ("submitted", "Hrone", None))
@@ -430,7 +463,7 @@ class OnboardingDocsTests(unittest.TestCase):
         self.db.add(talent)
         self.db.commit()
         with mock.patch.object(PR, "require_employee_assignment_scope"), mock.patch.object(PR, "minimum_wage_floor", return_value=12.82):
-            out = PR.hire_from_talent(talent.id, PR.HireIn(join_date=START), self.hr, self.db)
+            out = PR.hire_from_talent(talent.id, PR.HireIn(join_date=START, account_password="Start-2026"), self.hr, self.db)
         case = self.db.scalar(select(OnboardingCase).where(OnboardingCase.employee_id == out["employee_id"]))
         self.assertEqual((case.status, case.due_date, case.created_by), ("collecting", DUE, "Hrone"))
         hired = self.db.get(Employee, out["employee_id"])

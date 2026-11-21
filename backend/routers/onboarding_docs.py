@@ -123,7 +123,7 @@ def _not_someone_elses(db: Session, case: OnboardingCase, code: str, actor: str)
 def for_person(employee_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The list of one person for whoever hands in for them: states, file names, HR's notes — no values."""
     employee, case = _for_person(db, user, employee_id)
-    return flow.site_view(db, case, employee)
+    return flow.site_view(db, case, employee, user.display_name or user.username)
 
 
 @router.put("/for/{employee_id}/items/{code}")
@@ -132,7 +132,7 @@ def submit_for_person(employee_id: int, code: str, body: SubmitIn, user: User = 
     employee, case = _for_person(db, user, employee_id, lock=True)
     flow.submit(db, case, employee, code, body.values, body.remark, user.display_name or user.username, for_person=True)
     db.commit()
-    return flow.site_view(db, case, employee)
+    return flow.site_view(db, case, employee, user.display_name or user.username)
 
 
 @router.post("/for/{employee_id}/items/{code}/files", status_code=201)
@@ -143,7 +143,7 @@ async def upload_for(employee_id: int, code: str, file: UploadFile = File(...), 
     blob = await store_upload(db, file, user.display_name or user.username)
     flow.add_file(db, case, code, blob, user.display_name or user.username)
     db.commit()
-    return flow.site_view(db, case, employee)
+    return flow.site_view(db, case, employee, user.display_name or user.username)
 
 
 @router.delete("/for/{employee_id}/items/{code}/files/{file_id}")
@@ -152,7 +152,7 @@ def remove_for(employee_id: int, code: str, file_id: int, user: User = Depends(g
     _not_someone_elses(db, case, code, user.display_name or user.username)
     flow.remove_file(db, case, code, file_id)
     db.commit()
-    return flow.site_view(db, case, employee)
+    return flow.site_view(db, case, employee, user.display_name or user.username)
 
 
 # ── HR ──────────────────────────────────────────────────────────────────────
@@ -182,6 +182,10 @@ def list_cases(closed: int = Query(0, ge=0, le=1), user: User = Depends(get_curr
     if not closed:
         stmt = stmt.where(OnboardingCase.status.in_(flow.OPEN))
     rows = db.execute(scoped_employees(stmt, user).order_by(OnboardingCase.due_date, OnboardingCase.id).limit(500)).all()
+    # a person set inactive by another way than a termination (the roster) since the last hourly step: closed now
+    if any([flow.close_when_gone(db, employee, flow.SYSTEM) for _, employee in rows]):
+        db.commit()
+        rows = [(case, employee) for case, employee in rows if closed or case.status in flow.OPEN]
     today = business_date()
     items = [flow.case_view(db, case, employee, today) for case, employee in rows]
     order = {"checking": 0, "collecting": 1, "complete": 2, "cancelled": 3}

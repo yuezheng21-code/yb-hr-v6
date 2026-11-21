@@ -190,6 +190,8 @@ def end_employment(db, emp, *, now: Optional[datetime] = None, deactivate_login:
         emp.badge_code = None
         emp.badge_voided_at = now.astimezone(timezone.utc).replace(tzinfo=None)
     placements = end_placements_at_leave(db, emp.id, leave, actor)
+    from backend.services.onboarding_docs import close_when_gone
+    close_when_gone(db, emp, actor)   # 入职材料: an open collection ends with the employment, not an hour later
     aliases = 0
     for alias in db.scalars(select(OperatorAlias).where(OperatorAlias.employee_id == emp.id)).all():
         if alias.valid_until is None or alias.valid_until > leave:
@@ -386,14 +388,25 @@ def _run_due_jobs(db) -> None:
             ("missing-hours reminder(s) before the payroll cutoff", lambda db: __import__("backend.services.pay_gate", fromlist=["pay_gate"]).remind_missing_hours(db)),
             ("client-WMS access re-checked after placement end(s)", revoke_ended_placements),
             ("onboarding document follow-up(s)", lambda db: __import__("backend.services.onboarding_docs", fromlist=["onboarding_docs"]).follow_up(db)))
+    from backend.services import agents
     for label, job in jobs:
         try:  # one failing job must not stop the others
             n = job(db)
+            agents.record_job(label, None)
             if n:
                 print(f"   HR job: {label} → {n}")
         except Exception as exc:
             db.rollback()
+            agents.record_job(label, f"{type(exc).__name__}: {exc}"[:300])   # the system agent reports it
             print(f"⚠ HR job {label} failed: {type(exc).__name__}: {exc}")
+    # F-48: the agents' round, last, so that the system agent sees how the jobs above went
+    try:
+        summary = agents.run(db, job_failures=agents.job_results())
+        if summary["new"] or summary["resolved"] or summary["escalated"]:
+            print(f"   agents: {summary['new']} new, {summary['resolved']} closed, {summary['escalated']} up, {summary['messages']} message(s)")
+    except Exception as exc:
+        db.rollback()
+        print(f"⚠ agents round failed: {type(exc).__name__}: {exc}")
 
 
 _HR_JOB_LOCK_ID = 497782012

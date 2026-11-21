@@ -3353,5 +3353,165 @@
     "de": "Du hast alles eingereicht – die Personalabteilung prüft es jetzt.",
     "en": "You have handed in everything – HR is checking it now.",
     "ar": "قدّمت كل المطلوب – الموارد البشرية تراجعه الآن."
+  },
+  "缺卡跟进": {
+    "de": "Fehlende Stempelung",
+    "en": "Missing punch follow-up",
+    "ar": "متابعة البصمة الناقصة"
+  },
+  "替岗": {
+    "de": "Zusatzschicht",
+    "en": "Extra shift",
+    "ar": "وردية إضافية"
+  },
+  "进场规则": {
+    "de": "Zutrittsregeln",
+    "en": "Site access rules",
+    "ar": "قواعد دخول الموقع"
+  },
+  "资质检查": {
+    "de": "Qualifikationsprüfung",
+    "en": "Qualification check",
+    "ar": "فحص المؤهلات"
+  },
+  "离职收回": {
+    "de": "Rückgabe bei Austritt",
+    "en": "Return on leaving",
+    "ar": "الاسترجاع عند انتهاء العمل"
+  },
+  "工单": {
+    "de": "Ticket",
+    "en": "Ticket",
+    "ar": "تذكرة"
+  },
+  "合规提醒": {
+    "de": "Compliance-Hinweis",
+    "en": "Compliance reminder",
+    "ar": "تنبيه الامتثال"
+  },
+  "临时用工": {
+    "de": "Kurzfristig Beschäftigte",
+    "en": "Short-term staff",
+    "ar": "العمالة قصيرة الأجل"
+  },
+  "这个页面没有加载出来": {
+    "de": "Diese Seite konnte nicht geladen werden",
+    "en": "This page could not be loaded",
+    "ar": "تعذّر تحميل هذه الصفحة"
+  },
+  "你的账号没有这项内容的权限。": {
+    "de": "Für diesen Inhalt hat dieses Konto keine Berechtigung.",
+    "en": "This account has no permission for this content.",
+    "ar": "لا يملك هذا الحساب صلاحية لهذا المحتوى."
+  },
+  "可能是网络断了，或者服务器暂时出错。刷新后再试。": {
+    "de": "Die Verbindung ist möglicherweise unterbrochen oder der Server meldet vorübergehend einen Fehler. Bitte neu laden und erneut versuchen.",
+    "en": "The connection may be down or the server has a temporary error. Reload and try again.",
+    "ar": "قد يكون الاتصال مقطوعًا أو يوجد خطأ مؤقت في الخادم. أعد التحميل ثم حاول مجددًا."
+  },
+  "比平时慢，可以再等一下，或者刷新页面。": {
+    "de": "Das dauert länger als sonst. Bitte noch etwas warten oder die Seite neu laden.",
+    "en": "This is taking longer than usual. Wait a little longer or reload the page.",
+    "ar": "يستغرق هذا وقتًا أطول من المعتاد. انتظر قليلًا أو أعد تحميل الصفحة."
+  },
+  "重试": {
+    "de": "Erneut versuchen",
+    "en": "Try again",
+    "ar": "إعادة المحاولة"
+  },
+  "要改的话，请人事退回这一项。": {
+    "de": "Für Änderungen bitte die Personalabteilung um Rückgabe dieses Punkts bitten.",
+    "en": "To change it, ask HR to send this item back.",
+    "ar": "للتعديل، اطلب من الموارد البشرية إعادة هذا البند."
+  },
+  "更正补卡": {
+    "de": "Durch Korrektur ergänzt",
+    "en": "Added by correction",
+    "ar": "أُضيف بالتصحيح"
+  },
+  "换工作包": {
+    "de": "Wechsel des Arbeitspakets",
+    "en": "Work package change",
+    "ar": "تغيير حزمة العمل"
+  },
+  "你的账号没有这项权限": {
+    "de": "Dieses Konto hat dafür keine Berechtigung",
+    "en": "This account does not have this permission",
+    "ar": "هذا الحساب لا يملك هذه الصلاحية"
+  },
+  "这项操作只有管理员能做": {
+    "de": "Das kann nur ein Administrator",
+    "en": "Only an administrator can do this",
+    "ar": "هذا الإجراء للمسؤول فقط"
+  },
+  "这项操作只有管理员和人事能做": {
+    "de": "Das können nur Administratoren und die Personalabteilung",
+    "en": "Only administrators and HR can do this",
+    "ar": "هذا الإجراء للمسؤولين والموارد البشرية فقط"
+  },
+  "你的账号限定了仓库或供应商范围，不能看全公司的这项数据": {
+    "de": "Dieses Konto ist auf Lager oder Lieferanten beschränkt und kann diese unternehmensweiten Daten nicht sehen",
+    "en": "This account is limited to certain warehouses or suppliers and cannot see this company-wide data",
+    "ar": "هذا الحساب مقيّد بمستودعات أو مورّدين محددين ولا يمكنه رؤية بيانات الشركة كلها"
+  },
+  "这个仓库不在你的账号范围内": {
+    "de": "Dieses Lager liegt außerhalb des Bereichs dieses Kontos",
+    "en": "This warehouse is outside this account's scope",
+    "ar": "هذا المستودع خارج نطاق هذا الحساب"
+  },
+  "这个片区不在你的账号范围内": {
+    "de": "Diese Region liegt außerhalb des Bereichs dieses Kontos",
+    "en": "This region is outside this account's scope",
+    "ar": "هذه المنطقة خارج نطاق هذا الحساب"
+  },
+  "这家供应商不在你的账号范围内": {
+    "de": "Dieser Lieferant liegt außerhalb des Bereichs dieses Kontos",
+    "en": "This supplier is outside this account's scope",
+    "ar": "هذا المورّد خارج نطاق هذا الحساب"
+  },
+  "这条业务线不在你的账号范围内": {
+    "de": "Dieser Geschäftsbereich liegt außerhalb des Bereichs dieses Kontos",
+    "en": "This business line is outside this account's scope",
+    "ar": "خط الأعمال هذا خارج نطاق هذا الحساب"
+  },
+  "这个供应商账号还没有绑定供应商，请联系管理员": {
+    "de": "Dieses Lieferantenkonto ist noch keinem Lieferanten zugeordnet. Bitte an den Administrator wenden.",
+    "en": "This supplier account is not linked to a supplier yet. Please contact the administrator.",
+    "ar": "حساب المورّد هذا غير مرتبط بمورّد بعد. يُرجى التواصل مع المسؤول."
+  },
+  "这个账号还没有关联员工档案，请联系人事": {
+    "de": "Dieses Konto ist noch keiner Personalakte zugeordnet. Bitte an die Personalabteilung wenden.",
+    "en": "This account is not linked to an employee record yet. Please contact HR.",
+    "ar": "هذا الحساب غير مرتبط بملف موظف بعد. يُرجى التواصل مع الموارد البشرية."
+  },
+  "请先登录": {
+    "de": "Bitte zuerst anmelden",
+    "en": "Please sign in first",
+    "ar": "يُرجى تسجيل الدخول أولًا"
+  },
+  "登录已过期，请重新登录": {
+    "de": "Die Anmeldung ist abgelaufen. Bitte erneut anmelden.",
+    "en": "The sign-in has expired. Please sign in again.",
+    "ar": "انتهت صلاحية تسجيل الدخول. يُرجى تسجيل الدخول مجددًا."
+  },
+  "这次登录已经退出，请重新登录": {
+    "de": "Diese Sitzung wurde abgemeldet. Bitte erneut anmelden.",
+    "en": "This session was signed out. Please sign in again.",
+    "ar": "تم تسجيل الخروج من هذه الجلسة. يُرجى تسجيل الدخول مجددًا."
+  },
+  "密码已修改，请重新登录": {
+    "de": "Das Passwort wurde geändert. Bitte erneut anmelden.",
+    "en": "The password was changed. Please sign in again.",
+    "ar": "تم تغيير كلمة المرور. يُرجى تسجيل الدخول مجددًا."
+  },
+  "要找的内容不存在": {
+    "de": "Der gesuchte Inhalt existiert nicht",
+    "en": "The content does not exist",
+    "ar": "المحتوى المطلوب غير موجود"
+  },
+  "智能体": {
+    "de": "Assistenzagenten",
+    "en": "Agents",
+    "ar": "الوكلاء الأذكياء"
   }
 }

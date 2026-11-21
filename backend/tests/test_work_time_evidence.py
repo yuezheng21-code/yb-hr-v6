@@ -163,6 +163,21 @@ class SelfServiceTests(Base_):
         with self.assertRaises(HTTPException):
             work_time.my_records(date_from=None, date_to=None, user=self.hr, db=self.db)  # no employee file
 
+    def test_a_punch_made_by_somebody_else_names_the_person_not_the_login(self):
+        """Patrol 2026-11-20: a clock-out added by an approved correction read 自己打卡 · <login name>."""
+        from backend.models.clock import ClockEvent
+        self.db.add_all([
+            ClockEvent(employee_id=self.emp.id, emp_name="Worker One", work_date=date(2026, 10, 6), clock_type="out",
+                       clock_time="16:30:00", warehouse_code="WH1", clock_method="correction", recorded_by=self.hr.username),
+            ClockEvent(employee_id=self.emp.id, emp_name="Worker One", work_date=date(2026, 10, 6), clock_type="in",
+                       clock_time="08:00:00", warehouse_code="WH1", clock_method="kiosk", recorded_by="现场平板 · Tablet"),
+        ])
+        self.db.commit()
+        data = work_time.my_records(date_from=date(2026, 10, 1), date_to=date(2026, 10, 31), user=self.worker, db=self.db)
+        seen = {e["clock_method"]: e["recorded_by"] for e in data["clock_events"]}
+        self.assertEqual(seen, {"correction": self.hr.display_name, "kiosk": "现场平板 · Tablet"})
+        self.assertNotEqual(self.hr.display_name, self.hr.username)
+
 
 class LocationRetentionTests(Base_):
     def test_old_coordinates_are_removed_but_booking_kept(self):

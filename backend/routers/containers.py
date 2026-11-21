@@ -30,9 +30,21 @@ _logger = logging.getLogger(__name__)
 SPLIT_METHOD_LABELS = {"equal": "平均", "hours": "按工时", "coefficient": "按系数"}   # 0.14: only equal is split automatically
 
 
-def _enrich(cn: ContainerRecord) -> dict:
-    """Convert a ContainerRecord ORM object to a dict with computed total_hours and worker_count."""
+# What the customer pays for a container is a commercial figure: for the roles that have the 柜量记录 page and for
+# finance. The reads had no such limit, so a team leader, a site manager and a supplier account whose scope covers
+# the warehouse got the customer's price through the interface (patrol 2026-11-20). They still get the record.
+REVENUE_ROLES = {"admin", "hr", "fin", "mgr", "wh"}
+
+
+def _revenue(cn: ContainerRecord, user: Optional[User]):
+    return cn.client_revenue if user is not None and user.role in REVENUE_ROLES else None
+
+
+def _enrich(cn: ContainerRecord, user: Optional[User] = None) -> dict:
+    """Convert a ContainerRecord ORM object to a dict with computed total_hours and worker_count; the customer's
+    price only for the roles it is for (no user = nobody)."""
     d = ContainerOut.model_validate(cn).model_dump()
+    d["client_revenue"] = _revenue(cn, user)
     if cn.start_time and cn.end_time:
         d["total_hours"] = compute_hours(cn.start_time, cn.end_time)
     worker_ids = []
@@ -155,7 +167,7 @@ def list_containers(
     if date_to:
         stmt = stmt.where(ContainerRecord.work_date <= date_to)
     visible = [cn for cn in db.scalars(stmt).all() if _container_in_scope(db, cn, user)]
-    return [_enrich(cn) for cn in visible[skip:skip + limit]]
+    return [_enrich(cn, user) for cn in visible[skip:skip + limit]]
 
 
 @router.get("/duplicates")
@@ -190,7 +202,7 @@ def list_duplicate_containers(
         groups.append({"warehouse_code": w, "container_no": c, "work_date": d.isoformat(), "load_type": load_type,
                        "records": [{"id": cn.id, "cn_no": cn.cn_no, "approval_status": cn.approval_status,
                                     "is_split_to_timesheet": bool(cn.is_split_to_timesheet), "group_pay": cn.group_pay,
-                                    "client_revenue": cn.client_revenue, "worker_count": len(_worker_ids(cn))}
+                                    "client_revenue": _revenue(cn, user), "worker_count": len(_worker_ids(cn))}
                                    for cn in records]})
     return {"groups": groups, "total": len(groups),
             "hint": "同一个柜同一天同一装卸方向有多条柜记录（录重了）。这些柜拆出来的卸柜工时不会自动放行工资，"
@@ -220,7 +232,7 @@ def create_container(
 @router.get("/{cn_id}")
 def get_container(cn_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     cn = _get_scoped_container(db, cn_id, user)
-    return _enrich(cn)
+    return _enrich(cn, user)
 
 
 class ContainerEdit(ContainerUpdate):

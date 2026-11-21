@@ -636,6 +636,11 @@ class HireIn(BaseModel):
     join_date: date
     position: Optional[str] = None
     primary_warehouse: Optional[str] = None
+    department: Optional[str] = None
+    # the first login, as for a new employee in the roster (routers/employees.create_employee)
+    account_username: Optional[str] = None
+    account_password: Optional[str] = None
+    account_lang: Optional[str] = None      # the language the account reads and gets its messages in
     grade: str = "P1"
     hourly_rate: Optional[float] = None
     source_type: str = "own"
@@ -648,6 +653,16 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
     """人才库候选人 → 员工档案（招聘与人事打通）。"""
     _hr(user)
     require_permission(user, "employees.write")
+    # The same first password as 花名册 › 新增员工 asks for. Without one the account got a random password nobody
+    # knew, while the system counted the person as reachable: the 入职材料 list and its reminders went to a login
+    # that could not be used (patrol 2026-11-20).
+    if (body.account_username or "").strip():
+        from backend.services.login_id import clean_username
+        clean_username(body.account_username)
+    if not body.account_password or len(body.account_password) < 8:
+        raise HTTPException(422, "新员工必须设置至少 8 位初始密码")
+    if len(body.account_password.encode("utf-8")) > 72:
+        raise HTTPException(422, "初始密码不能超过 72 个 UTF-8 字节")
     require_employee_assignment_scope(
         db,
         user,
@@ -672,14 +687,22 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
             rate = floor
         elif rate < floor:
             raise HTTPException(400, f"时薪 €{rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
+    from backend.services.departments import require_department
     emp = Employee(emp_no=_next_emp_no(db), name=t.name, phone=t.phone, nationality=t.nationality,
                    languages=t.languages, skills=t.skills, position=position,
-                   primary_warehouse=body.primary_warehouse, grade=body.grade,
+                   primary_warehouse=(body.primary_warehouse or "").strip().upper() or None, grade=body.grade,
+                   department=require_department(db, body.department),
+                   # 组织层级 from the 职位表, as in the roster: the person is on the site's lists from the first day
+                   org_tier=positions.by_name(db, position).tier if position else None,
                    hourly_rate=rate, source_type=body.source_type,
                    supplier_id=body.supplier_id, biz_line=body.biz_line, status="active", join_date=body.join_date)
+    if emp.org_tier:
+        from backend.services.org import check_employee
+        check_employee(db, emp)   # office / region tier records have no warehouse
     db.add(emp)
     db.flush()
-    _create_employee_account(db, emp)
+    _create_employee_account(db, emp, username=body.account_username, initial_secret=body.account_password, actor=user,
+                             lang=body.account_lang)
     from backend.services.role_sync import follow_position
     follow_position(db, emp, user)          # the position's role (an office role: confirmed by 管理员 / 董事长)
     from backend.services.hr_management import ensure_onboarding_tasks

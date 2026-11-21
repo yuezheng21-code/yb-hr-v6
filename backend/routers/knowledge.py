@@ -16,7 +16,10 @@ from backend.services.markdown_lite import render
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["knowledge"])
 DOCS_DIR = Path(__file__).resolve().parents[2] / "docs"
-READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "sup", "operations_director", "regional_manager", "warehouse_manager", "team_leader", "ceo", "chair"}
+# The company's own people only. Until 2026-11-20 the role sup was in this list, so an outside labour supplier's login
+# could read all of it: group structure, tax and financing, how audits and risk events are handled (found by the
+# patrol). A supplier, a customer and a worker account have no business here.
+READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "team_leader", "ceo", "chair"}
 
 CATEGORIES = [
     ("labor", "用工模式与合同", "零星用工三种模式、派遣与承揽、合同模板、入职试工"),

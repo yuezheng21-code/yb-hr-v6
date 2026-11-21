@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Navigate } from 'react-router-dom';
 import { usePolling } from '../context/PageTabContext.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
@@ -18,6 +19,7 @@ export default function Dashboard({ token, user }) {
   const [commissionSummary, setCommissionSummary] = useState(null);
   const [dispatchSummary, setDispatchSummary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [refused, setRefused] = useState(false);
 
   const refresh = useCallback(() => {
     const role = user?.role;
@@ -26,7 +28,7 @@ export default function Dashboard({ token, user }) {
     const canCommission = ['admin', 'fin'].includes(role);
     const canDispatch = ['admin', 'hr', 'fin'].includes(role);
     const load = () => Promise.all([
-      api('/api/v1/dashboard/stats', { token }).catch(() => null),
+      api('/api/v1/dashboard/stats', { token }).catch(e => { if (e?.status === 403) setRefused(true); return null; }),
       api('/api/v1/dashboard/charts', { token }).catch(() => null),
       canFinance ? api('/api/v1/dashboard/margin-analysis?months=' + MARGIN_ANALYSIS_MONTHS, { token }).catch(() => null) : Promise.resolve(null),
       canReferral ? api('/api/v1/dashboard/referral-summary', { token }).catch(() => null) : Promise.resolve(null),
@@ -41,7 +43,22 @@ export default function Dashboard({ token, user }) {
   usePolling(refresh, 60000);
 
   if (loading) return <Loading />;
+  // '/' is where the logo and every unknown address lead. A role without this board gets its start page instead of
+  // an empty one; a board that did not load says so instead of showing nothing (patrol 2026-11-20: 行政 saw a blank page).
+  if (refused) return <Navigate to="/apps" replace />;
+  if (!stats && !charts) return <NotLoaded onRetry={() => { setLoading(true); refresh(); }} />;
   return <DashboardView {...{ stats, charts, margin, referralSummary, commissionSummary, dispatchSummary, user }} />;
+}
+
+function NotLoaded({ onRetry }) {
+  const { ui } = useLang();
+  return (
+    <div className="loading" role="alert" style={{ flexDirection: 'column', textAlign: 'center' }}>
+      <b style={{ color: 'var(--tx)' }}>{ui('这个页面没有加载出来')}</b>
+      <span>{ui('可能是网络断了，或者服务器暂时出错。刷新后再试。')}</span>
+      <button type="button" className="mz-btn" onClick={onRetry}>{ui('重试')}</button>
+    </div>
+  );
 }
 
 export function DashboardView({ stats, charts, margin, referralSummary, commissionSummary, dispatchSummary, user }) {
