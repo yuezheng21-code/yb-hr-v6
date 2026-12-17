@@ -350,6 +350,8 @@ app.include_router(integrations_v7.router)
 app.include_router(operations_v7.router)
 app.include_router(client_bi_v7.router)
 app.include_router(personnel_v7.router)
+from backend.routers import personnel_corrections  # noqa: E402
+app.include_router(personnel_corrections.router)
 app.include_router(hr_management_v1.router)
 app.include_router(management_reporting_v1.router)
 app.include_router(management_reviews.router)
