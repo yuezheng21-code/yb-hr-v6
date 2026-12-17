@@ -1,0 +1,25 @@
+.mr-panel { margin-block: 12px; padding: 14px; color: var(--tx); overflow-wrap: anywhere; }
+.mr-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.mr-panel .mr-trigger, .mr-list button { background: transparent; color: inherit; border: 0; text-align: start; font: inherit; cursor: pointer; }
+.mr-panel .mr-trigger { display: flex; justify-content: space-between; align-items: center; font-weight: 650; width: 100%; padding: 4px; min-height: 38px; }
+.mr-panel .mr-trigger span { font-size: 22px; color: var(--ac); }
+.mr-panel .mr-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 12px; }
+.mr-columns { display: grid; grid-template-columns: minmax(155px, 28%) minmax(0, 1fr); gap: 18px; margin-top: 16px; }
+.mr-list { display: grid; align-content: start; gap: 5px; max-height: 62vh; overflow-y: auto; }
+.mr-list button { display: grid; gap: 5px; border: 1px solid var(--bd); border-radius: 9px; padding: 12px; }
+.mr-list button[aria-pressed=true] { border-color: var(--ac); background: color-mix(in srgb,var(--ac) 9%,transparent); }
+.mr-list small { color: var(--tx2); font-size: 12px; }
+.mr-panel :is(input:not([type=checkbox]),textarea,select) { max-width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--bd); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; padding: 9px; }
+.mr-detail :is(label,fieldset) { display: grid; gap: 10px; }
+.mr-detail { min-width: 0; line-height: 1.55; }
+.mr-detail textarea { width: 100%; min-height: 78px; resize: vertical; }
+.mr-detail p { margin: 0 0 10px; }
+.mr-detail bdi { white-space: pre-wrap; }
+.mr-ratings { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(215px,100%),1fr)); gap: 8px; }
+.mr-ratings > div { background: var(--bg2); border: 1px solid var(--bd); border-radius: 9px; padding: 10px; display: grid; gap: 8px; }
+.mr-alert { color: var(--og); }
+@media(max-width: 760px) {
+  .mr-columns { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .mr-list { max-height: 175px; }
+  .mr-panel .mr-tools > * { max-width: 100%; }
+}
