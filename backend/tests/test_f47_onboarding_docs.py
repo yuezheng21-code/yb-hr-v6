@@ -88,7 +88,7 @@ class OnboardingDocsTests(unittest.TestCase):
         return R.submit_mine(code, R.SubmitIn(values=values, remark=remark), user or self.eva_user, self.db)
 
     def upload(self, code, user=None, name="foto.png", data=PNG):
-        return asyncio.run(R.upload_mine(code, UploadFile(io.BytesIO(data), filename=name), user or self.eva_user, self.db))
+        return asyncio.run(R.upload_mine(code, [UploadFile(io.BytesIO(data), filename=name)], user or self.eva_user, self.db))
 
     def accept(self, code, **body):
         return R.accept_item(self.case.id, code, R.AcceptIn(**body), self.hr, self.db)
@@ -163,7 +163,7 @@ class OnboardingDocsTests(unittest.TestCase):
         self.accept("bank", values={"iban": IBAN, "account_holder": "Eva Muster"})        # HR enters it for the person
         self.assertEqual((self.eva.iban, self.eva.account_holder), (IBAN, "Eva Muster"))
         kinds = [e.kind for e in self.db.scalars(select(OnboardingEvent).where(OnboardingEvent.case_id == self.case.id).order_by(OnboardingEvent.id))]
-        self.assertEqual(kinds, ["opened", "invited", "submitted", "submitted", "accepted", "accepted", "accepted"])
+        self.assertEqual(kinds, ["opened", "invited", "files_added", "submitted", "submitted", "accepted", "accepted", "accepted"])
 
     def test_a_wrong_number_is_refused_with_what_is_wrong(self):
         self.refused(lambda: self.hand_in("tax", {"tax_id": "86095742718"}), 400, "税号")
@@ -204,8 +204,8 @@ class OnboardingDocsTests(unittest.TestCase):
         self.refused(lambda: self.hand_in("permit", {"permit_type": "residence_permit", "permit_valid_until": "2027-06-30"}), 400, "请上传许可的照片")
         self.refused(lambda: self.upload("permit", name="notes.docx", data=b"PK\x03\x04 doc"), 400, "照片或 PDF")
         self.refused(lambda: self.upload("tax"), 400, "不需要上传文件")
-        for _ in range(3):
-            self.upload("permit")
+        for page in range(3):
+            self.upload("permit", data=PNG + bytes([page]))
         self.refused(lambda: self.upload("permit"), 400, "最多 3 个文件")
         first = json.loads(self.item("permit").file_ids)[0]
         R.remove_mine("permit", first, self.eva_user, self.db)
@@ -370,7 +370,7 @@ class OnboardingDocsTests(unittest.TestCase):
     # ── handed in for the person (owner, 2026-11-20: 「可以由用人仓库的驻仓或者人事专员提交」) ──
     def test_the_site_manager_or_hr_hands_in_for_the_person_and_does_not_get_it_back(self):
         put = lambda code, values, user, remark=None: R.submit_for_person(self.eva.id, code, R.SubmitIn(values=values, remark=remark), user, self.db)
-        add = lambda code, user: asyncio.run(R.upload_for(self.eva.id, code, UploadFile(io.BytesIO(PNG), filename="ausweis.png"), user, self.db))
+        add = lambda code, user: asyncio.run(R.upload_for(self.eva.id, code, [UploadFile(io.BytesIO(PNG), filename="ausweis.png")], user, self.db))
         seen = R.for_person(self.eva.id, self.lead, self.db)
         self.assertEqual((seen["employee"]["name"], seen["case"]["progress"]["missing"]), ("Eva", 6))
         add("identity", self.lead)
