@@ -1,3 +1,4 @@
+import PersonnelCorrections from '../components/PersonnelCorrections.jsx';
 import { currentLanguage } from '../i18n/locale.js';
 import { uiText } from '../i18n/uiText.js';
 import { useContext, useState, useEffect, useRef } from 'react';
@@ -203,6 +204,10 @@ export default function PersonnelFile({ token, user }) {
           ))}
         </div>
       </div>
+
+      {canWrite && ['hr','admin'].includes(user.role) && String(e.id) === String(id) &&
+        <PersonnelCorrections key={user.id+':'+id} employeeId={e.id} token={token} user={user}
+          onChanged={() => { load(); loadApprovals(); }} />}
 
       <div className="mz-grid mz-g4">
         <Stat label="当前合同" value={ac ? (CONTRACT[ac.contract_type] || ac.contract_type).split(' ')[0] : '无'} note={ac ? `${ac.start_date} → ${ac.end_date || '无固定期限'}` : '尚未签订生效合同'} warn={!ac && !left} />

@@ -1,3 +1,4 @@
+import PersonnelCorrections from '../components/PersonnelCorrections.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
@@ -40,9 +41,16 @@ export default function PersonnelChanges({ token, user }) {
   }, [token, query, user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    if (!hasPermission(user, 'changes.read')) return;
     api('/api/v1/warehouses?limit=1000', { token }).then(setWarehouses).catch(() => {});
     api('/api/v1/suppliers?limit=1000', { token }).then(setSuppliers).catch(() => {});
-  }, [token]);
+  }, [token, user]);
+
+  const review = (['admin','hr'].includes(user.role) && hasPermission(user,'personnel.read') && hasPermission(user,'employees.write'))
+    || (['mgr','wh'].includes(user.role) && hasPermission(user,'changes.read'))
+    || (user.role === 'fin' && hasPermission(user,'hr.feed.finance.read'));
+  const corrections = review && <PersonnelCorrections key={user.id+':'+user.role} token={token} user={user}/>;
+  if (review && !hasPermission(user,'changes.read')) return <div className="mz">{corrections}</div>;
 
   if (!hasPermission(user, 'changes.read')) return <div className="mz-empty">您没有查看工人变更汇总的权限</div>;
   const set = (key, value) => setFilters(current => ({ ...current, [key]: value }));
@@ -50,6 +58,7 @@ export default function PersonnelChanges({ token, user }) {
 
   return (
     <div className="mz">
+      {corrections}
       <div className="mz-head">
         <div>
           <div style={{ fontSize: 18, fontWeight: 600 }}>工人变更汇总</div>

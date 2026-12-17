@@ -886,6 +886,8 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     emp = _scoped_emp(db, emp_id, user, "employees.write")
     from backend.services.positions import require_position
     body.position = require_position(db, body.position, emp.position)   # 职位表 (decision A): the contract's position too
+    db.flush()
+    db.refresh(emp, with_for_update=True)
     home_before = emp.primary_warehouse
     body.employer_entity_id = _contract_employer(db, emp, body.employer_entity_id)
     warnings, checked = _check_contract(body, db, emp.id)
@@ -951,6 +953,9 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     c = EmployeeContract(employee_id=emp.id, created_by=user.display_name,
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
                          **data)
+    from backend.services.personnel_corrections import snapshot, capture
+    prior = snapshot(db, emp) if (c.status == "active" and c.start_date > today and not c.signed_date
+                                  and not employer_change and not other_employers and not training and not stale) else None
     # everything below that ends, cancels or truncates a contract (and the pay fields that go with it) is one change:
     # refused with 409, and nothing kept, when it would move a day of a paid month to another employer or pay basis —
     # e.g. a backdated contract with the old employer that cancels a later contract whose payslip is issued
@@ -1065,6 +1070,8 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
             base_hourly_rate=c.hourly_rate, components_json="[]", status="active",
             notes="由生效劳动合同初始化", created_by=user.display_name,
         ))
+    if prior is not None:
+        capture(db, emp, "contract", c.id, prior)
     details = {"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
                "weekly_hours": c.weekly_hours, "employer": _employer_label(db, c.employer_entity_id) if c.employer_entity_id else None}
     if training:
@@ -1628,6 +1635,8 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
         from backend.services.terminations import end_employment, termination_due
         # the contracts end on the last day: the days up to it keep their employer and pay basis in every paid month
         # (same check as every other change of contracts; the days after it nobody pays)
+        from backend.services.personnel_corrections import snapshot, capture
+        prior = snapshot(db, emp)
         with paid_months_unchanged(db, emp):
             emp.leave_date = last_day
             # During the notice period the contract keeps running until the last day; the hourly
@@ -1640,6 +1649,7 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
                 # (start_pending_wms_revokes), so the request never waits N × 10 s for unreachable WMS
                 end_employment(db, emp, deactivate_login=bool(p.get("deactivate_login", True)), actor=_actor(user),
                                commit=False, revoke_wms="after_commit")
+        capture(db, emp, "termination", approval.id, prior)
         return _event(db, emp, "termination", f"离职（{p['termination_type']}），最后工作日 {last_day:%Y-%m-%d}", user,
                       event_date=date.fromisoformat(p["notice_date"]) if p.get("notice_date") else business_date(),
                       details={**p, "approval_id": approval.id, "approval_status": "executed"})
@@ -1761,6 +1771,10 @@ def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Dep
     approval, emp = row
     require_approval_permission(user, approval.approval_type)
     _require_decision_right(user, approval)   # 0.15: managers decide ordinary leave only
+    if approval.approval_type == "termination":
+        db.flush()
+        db.refresh(emp, with_for_update=True)
+        db.refresh(approval, with_for_update=True)
     # A salary change approved for a future date can still be withdrawn until it takes effect.
     revoking_scheduled = approval.status == "scheduled" and body.status == "rejected"
     if approval.status not in PENDING_APPROVAL_STATUSES and not revoking_scheduled:
