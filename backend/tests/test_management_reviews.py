@@ -50,6 +50,7 @@ def portal(tmp_path, monkeypatch):
         for i in range(4, 10):
             db.add(User(id=i, role="worker", display_name=f"Lead {i}", username=f"user{i}",
                         password_hash="unused", manager_user_id=2))
+            db.flush()
             db.add(Employee(id=i, name=f"Lead {i}", emp_no=f"E{i}", grade=f"P{i}",
                             primary_warehouse="A", user_id=i))
         db.commit()
@@ -189,3 +190,28 @@ def test_changed_time_needs_fresh_review(portal):
     item = board(4).json()["rows"][0]["monthly"]
     assert item["data"]["evaluation"]["time"]["hours"] == 6
     assert [r["version"] for r in item["history"]] == list(range(1, 7))
+
+
+def test_concurrent_first_submission(portal):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _, post, session = portal
+    gate = Barrier(5, timeout=10)
+
+    def write(_):
+        gate.wait()
+        return post(2, "plan", 0).status_code
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        assert sorted(pool.map(write, range(5))) == [200, 409, 409, 409, 409]
+    with session() as db:
+        assert len(db.scalars(select(Event)).all()) == 1
+
+
+def test_supplier_source_without_link_is_excluded(portal):
+    board, post, session = portal
+    with session.begin() as db:
+        db.get(Employee, 4).source_type = "supplier"
+    assert not board(4).json()["rows"]
+    assert post(1, "plan", 0).status_code == 404

@@ -62,7 +62,7 @@ def roster(db, actor, end, employee_id=None):
     manager = actor.role in SUPERVISORS and ("*" in keys or "management.report.write" in keys)
     stmt = select(Employee, User).outerjoin(User, Employee.user_id == User.id).where(
         Employee.grade.in_(GRADES), Employee.status == "active",
-        Employee.supplier_id.is_(None), or_(Employee.join_date.is_(None), Employee.join_date <= end),
+        Employee.source_type == "own", Employee.supplier_id.is_(None), or_(Employee.join_date.is_(None), Employee.join_date <= end),
         or_(User.id.is_(None), ~User.role.in_(["client", "sup"])),
         or_(User.id.is_(None), ~User.account_category.in_(EXTERNAL)),
         User.bound_supplier_id.is_(None),
