@@ -25,16 +25,17 @@ window.HB.push(
  ['src',[['Temu 在欧洲的卖家合规要求介绍（行业媒体刊登的平台稿）','https://www.just-style.com/sponsored/how-temu-is-strengthening-marketplace-accountability-in-europe/'],['ChannelEngine：Temu 平台对接指南（GPSR 字段）','https://support.channelengine.com/hc/en-us/articles/37953752722205-Temu-marketplace-guide'],['inriver：Temu 商品数据要求','https://www.inriver.com/resources/product-data-requirements-temu/']]]
 ]},
 {id:'tiktok',n:8,t:'TikTok Shop 货物的箱唛和标签',sum:'出库看面单上的订单号，入平台仓看后台生成的入库标签。直播一结束单量会猛增。',b:[
- ['p','TikTok Shop 在德国有两种发货方式：卖家自己发（由我们这样的仓代发），或者放进平台的履约仓（FBT，Fulfilled by TikTok，2025 年 3 月底起在德国开放）。'],
+ ['p','TikTok Shop 德国区分 3PL 卖家发货、4PL 平台分配承运及面单、FBT 平台仓履约。先看当前订单所属模式。FBT 补货的 Goods ID 和 IBR 与消费者包裹不同。'],
  ['tb',['情况','标签','怎么认','现场要做的'],
   ['卖家自发货的订单','从卖家后台或 ERP 打出的快递面单，常用 100 × 150 mm 热敏标签','面单上有承运商条码；参考号或页眉处有平台订单号（一长串数字）','按承运商分笼。订单号和拣货单一致才封箱'],
+  ['平台配送 4PL','Seller Center 生成的当前包裹标签','平台分配承运商与追踪号；依任务查交接方式','拣配、贴标与实物交接仍要复核'],
   ['货从我们仓转去 FBT 仓','卖家在后台建入库单后生成的箱标，每箱一张；整托发时还有托标','一张入库单对应一批箱标。箱标上有入库单号和箱序','一箱一标，不复印。同一托只放同一张入库单的货'],
   ['单件商品','商品条码（EAN 或平台条码）','一个 SKU 一种条码','无码或错码不发'],
   ['退货','原面单或退货面单','先看退货原因和商品状态','按客户规则分：可再售、要整理、报废']],
  ['ul',['直播和短视频带货的单量很不均匀：一场直播后几小时内订单会集中下来。看到波次突然变大，先报组长调人，不要硬扛到截单。','平台对发货时效有要求，超时卖家会被扣分。截单时间以客户给的为准，过了截单的单子单独放，不混进已交接的笼车。','同款多色多码很常见。拣货时逐件看颜色和尺码，不凭外包装颜色判断。','赠品和组合装（买一送一、套装）按订单行逐项核对，少放一件也是错发。']],
  ['warn','FBT 的入库标签、预约和包装要求以卖家后台当期版本为准，本章不替代它。'],
  ['terms',[['直播带货','Live-Shopping','live commerce'],['发货时效','Versandfrist','dispatch SLA'],['截单时间','Annahmeschluss / Cut-off','cut-off time'],['波次','Welle','wave'],['组合装','Bundle / Set','bundle'],['赠品','Zugabe / Gratisartikel','free gift'],['入库单','Anlieferavis / Einlagerungsauftrag','inbound order'],['可再售','wiederverkaufsfähig','resaleable']]],
- ['photo',['TikTok Shop 订单的出库面单（遮掉收件人）','FBT 入库箱标（遮掉入库单号后半段）','同款多色多码的拣货位','直播后的爆单波次看板']]
+ ['photo',['TikTok Shop 订单的出库面单（遮掉收件人）','获准、完整脱敏的德国 FBT 入库箱标（公开真样尚未核实）','同款多色多码的拣货位','直播后的爆单波次看板']]
 ]},
 {id:'eu',n:9,t:'德国和欧洲主流平台的箱唛',sum:'先问一句：这个订单是我们发给买家，还是发进平台的仓？两种的标签完全不同。',b:[
  ['p','除了亚马逊，客户还会在很多欧洲平台上卖货。对仓库来说，所有平台都归到两类。'],

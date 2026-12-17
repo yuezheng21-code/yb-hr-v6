@@ -71,13 +71,14 @@ h4{margin:22px 0 4px;font-size:14px;letter-spacing:.08em;color:var(--amb2)}
 .foot{margin-top:26px;font-size:12.5px;color:var(--mu);line-height:1.6}
 @media print{html,body{background:#fff;color:#000}#top,.nav,#q{display:none}.wrap{max-width:none}article{break-after:page}.tw,figure{break-inside:avoid;border-color:#bbb}th{background:#eee;color:#000}td:first-child,article .sum,h4,.part{color:#000}.photo,.src,figcaption,.lead,.foot{color:#333}figcaption{background:#eee}}
 @media(prefers-reduced-motion:no-preference){.ch{transition:transform .12s}.ch:active{transform:scale(.99)}}
-</style></head><body>
+</style><link rel="stylesheet" href="handbook-exercises.css"></head><body>
 <div id="top"><button id="back" aria-label="返回">‹ 返回</button><h1 id="ttl">现场基础教材</h1><button id="all">全部</button></div>
 <div class="wrap" id="app"></div>
 <script src="symbols.js"></script>
 <script src="handbook-1.js"></script>
 <script src="handbook-2.js"></script>
 <script src="handbook-3.js"></script>
+<script src="handbook-exercises.js"></script>
 <script>
 (function(){
 var HB=(window.HB||[]).slice().sort(function(a,b){return a.n-b.n});
@@ -330,16 +331,18 @@ function block(b){var k=b[0];
  if(k==='photo')return '<h4>待补的现场照片</h4><div class="photo">这一章用的是示意图。请现场拍下面这些实物照片（遮掉客户和个人信息）补进来：<ul>'+b[1].map(function(x){return '<li>'+e(x)+'</li>'}).join('')+'</ul></div>';
  if(k==='src')return '<h4>来源</h4><ul class="src">'+b[1].map(function(x){return '<li><a href="'+e(x[1])+'" target="_blank" rel="noopener noreferrer">'+e(x[0])+'</a></li>'}).join('')+'</ul>';
  return ''}
-function chapter(c){return '<article id="c-'+c.id+'"><h2>'+c.n+'　'+e(c.t)+'</h2><p class="sum">'+e(c.sum)+'</p>'+c.b.map(block).join('')+'</article>'}
+var HX=window.HandbookExtras;
+function chapter(c){return '<article id="c-'+c.id+'"><h2>'+c.n+'　'+e(c.t)+'</h2><p class="sum">'+e(c.sum)+'</p>'+HX.feature(c.id)+c.b.filter(function(x){return x[0]!=='photo'&&x[0]!=='src'}).map(block).join('')+HX.sources(c)+HX.exercise(c.id)+'</article>'}
 function idx(c){return HB.indexOf(c)}
-function text(c){return (c.t+' '+c.sum+' '+JSON.stringify(c.b)).toLowerCase()}
+function text(c){return (c.t+' '+c.sum+' '+JSON.stringify(c.b)+' '+HX.terms(c.id)).toLowerCase()}
 function toc(q){var h='',n=0;q=(q||'').trim().toLowerCase();
  PARTS.forEach(function(p){var cs=HB.filter(function(c){return c.n>=p[1]&&c.n<=p[2]&&(!q||text(c).indexOf(q)>=0)});if(!cs.length)return;h+='<div class="part">'+p[0]+'</div>';
   cs.forEach(function(c){n++;h+='<button class="ch'+(read[c.id]?' done':'')+'" data-id="'+c.id+'"><span class="n">'+(read[c.id]?'✓':c.n)+'</span><span><h3>'+e(c.t)+'</h3><p>'+e(c.sum)+'</p></span></button>'})});
  return n?h:'<p class="lead">没有找到「'+e(q)+'」。换一个词试试，比如 T1、封条、围长、碳带。</p>'}
 var view='';
+HX.bind($('#app'));
 function home(){view='';$('#ttl').textContent='现场基础教材';$('#all').style.display='';var done=HB.filter(function(c){return read[c.id]}).length;
- $('#app').innerHTML='<input id="q" type="search" placeholder="搜索：柜号、T1、围长、叉车证、碳带…" aria-label="搜索教材"><p class="prog">共 '+HB.length+' 章，已学 '+done+' 章</p><p class="lead">拆柜、理货、代发都要用到的基本功。每章先讲怎么认，再讲现场怎么做，最后是中德英三语的关键用语。</p><div id="list">'+toc('')+'</div><p class="foot">图是自己画的结构示意，不是真实标签。平台和承运商的规定会变，表里的数字以当期官方要求和客户入仓要求为准；安全规定以公司的安全须知和现场负责人的指令为准。</p>';
+ $('#app').innerHTML='<input id="q" type="search" placeholder="搜索：柜号、T1、围长、叉车证、碳带…" aria-label="搜索教材"><p class="prog">共 '+HB.length+' 章，已学 '+done+' 章</p><p class="lead">拆柜、理货、代发都要用到的基本功。每章在同一页看现场要点、图示或实拍、关键用语和练习。限时柜、CMR、亚马逊和货架章还有现场实操。</p><div id="list">'+toc('')+'</div><p class="foot">示意不作业务单据；实拍署名，官方样张按国家和版本阅读。德国 Temu 履约面单及 TikTok FBT 入库公开真样尚未核实。章内小题进度仅存本机；实操草稿和自查不保存、不上传。</p>';
  $('#q').oninput=function(){$('#list').innerHTML=toc(this.value)};window.scrollTo(0,0)}
 function show(id){var c=HB.filter(function(x){return x.id===id})[0];if(!c)return home();view=id;var i=idx(c),pv=HB[i-1],nx=HB[i+1];$('#ttl').textContent=c.n+' · '+c.t;$('#all').style.display='none';
  $('#app').innerHTML=chapter(c)+'<div class="nav"><button id="pv"'+(pv?'':' disabled')+'>‹ 上一章</button><button class="go" id="ok">'+(read[c.id]?'已学 ✓':'学完了')+'</button><button id="nx"'+(nx?'':' disabled')+'>下一章 ›</button></div>';
@@ -349,7 +352,7 @@ function all(){view='*';$('#ttl').textContent='现场基础教材 · 全部';$('
 function go(id){try{history.replaceState(null,'',id?'#'+id:location.pathname+location.search)}catch(x){}route(id)}
 function route(id){if(id==='*'||id==='all')all();else if(id)show(id);else home()}
 document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('.ch');if(b)go(b.dataset.id)});
-$('#back').onclick=function(){if(view)go('');else if(window.parent!==window)window.parent.postMessage({go:'hub'},'*');else location.href='index.html'};
+$('#back').onclick=function(){if(view)go('');else if(window.parent!==window)window.parent.postMessage({go:'hub'},'*');else if(!document.documentElement.hasAttribute('data-offline'))location.href='index.html';else {go('');$('#q').focus()}};
 $('#all').onclick=function(){go('all')};
 window.addEventListener('hashchange',function(){route(location.hash.slice(1))});
 route(location.hash.slice(1));
