@@ -1,3 +1,4 @@
+import ManagementReviews from '../components/ManagementReviews.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../services/api.js';
 import { hasPermission } from '../services/permissions.js';
@@ -93,6 +94,7 @@ export default function ManagementReports({ token, user }) {
         </div>
       </div>
 
+      <ManagementReviews key={user.id} token={token} user={user} />
       {hasPermission(user, 'management.report.write') && <form className="mz-card" style={{ padding: 14, marginBottom: 14 }} onSubmit={submit}>
         <div className="ab" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
           <select value={type} onChange={e => setType(e.target.value)}>

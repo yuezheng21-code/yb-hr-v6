@@ -1,3 +1,4 @@
+import ManagementReviews from '../components/ManagementReviews.jsx';
 import { useLang, LangSwitcher } from '../context/LangContext.jsx';
 import { roleLabel } from '../i18n/uiText.js';
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -203,6 +204,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
           })}
         </div>
         {!handingIn && <OnboardingBanner data={onboarding} onOpen={() => navigate('/my-onboarding')} />}
+        {!handingIn && active.path === '/my-jobs' && <ManagementReviews key={user.id} token={token} user={user} compact />}
         {!handingIn && <MyPpe token={token} />}
         <div style={{ paddingTop: 8 }}>{content}</div>
         {active.path === '/my-work-time' && <div data-no-i18n style={{ margin: '18px 2px 0', fontSize: 11, lineHeight: 1.6, color: 'var(--tx3)' }}>{ui("确认表示你已查看这条记录；如工时或数量不符，请选择“提出异议”并写明原因。")}</div>}
