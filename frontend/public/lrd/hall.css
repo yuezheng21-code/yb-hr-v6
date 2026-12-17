@@ -1,0 +1,55 @@
+@media screen{
+:root{--amb:#ffb32f;--amb2:#ffd18b;--g0:#0b141e;--g1:#131e29;--g2:#1a2938;--g3:#273b4d;--line:#354654;--glass:linear-gradient(112deg,#1c2a38,#131e29);--gold:#ffb32f;--hz:#ffb32f}
+body,#app:not(.shiftFloor){background:#0b141e!important}
+#app :is(.card,.rec,#panel,#sheet,.wave,#wave,.lane,.btn,.go,#endT,#turn,#frame,#mapW,#dlg .box){border-radius:5px!important}
+#app #top,#app #hud{border-bottom:1px solid #354654;background:#111e2a}
+#app #hud{gap:6px;padding:4px}
+#app #hud .cell{min-width:0}
+#hudName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#app #sheet,#app #dlg .box,#app .card{border-color:#40566a!important;box-shadow:0 6px 20px #0004!important}
+#app .go,#app .btn:not(.alt,.bad,.danger,.off),#app #endT{background:linear-gradient(#ffc257,#f5a525)!important;color:#111a21!important;box-shadow:inset 0 1px #ffe4a0,0 2px 0 #915710!important}
+#app #hud button,#hallGuide button{background:#263b4d;color:#e3edf4;min-height:40px;min-width:40px;border:1px solid #405469;border-radius:4px;font:bold 13px system-ui}
+#mini{pointer-events:auto;cursor:pointer;touch-action:manipulation}
+#hallGuide{margin:auto;padding:0;width:min(94vw,440px);max-width:96vw;max-height:92vh;background:#101b27;border:1px solid #496072;color:#e9f2f9;box-shadow:0 16px 54px #0009;border-radius:7px;overscroll-behavior:contain}
+#hallGuide::backdrop{background:#020a13c9}
+#hallGuide header{position:sticky;top:0;display:flex;gap:6px;background:#172636;padding:9px;z-index:1}
+#hallGuide button{padding:0 14px;min-height:44px}
+#hallGuide .active{color:#152030;background:#ffb32f}
+#hallClose{margin-left:auto}
+#hallGuide article{padding:10px;overflow:auto;max-height:calc(91vh - 64px);touch-action:pan-y}
+#hallGuide article>canvas{display:block;width:100%;height:auto}
+#hallGuide article div{display:grid;grid-template-columns:78px 1fr;align-items:center;font:600 14px/1.35 system-ui;text-align:left;border-bottom:1px solid #2b3d4c;padding:6px 0}
+#hallGuide div canvas{height:34px;width:auto;justify-self:center}
+#hallGuide small{color:#afc6d6;font-size:12px;display:block}
+#hallGuide p{margin:8px 0;color:#d4e5f1;font:14px/1.5 system-ui;text-align:left}
+}
+@media screen{
+#hallGuide header button{padding:0 10px}
+#hallGuide button[hidden]{display:none}
+#hallGuide section{display:grid;grid-template-columns:repeat(8,1fr);gap:3px}
+#hallGuide section button{min-height:50px;min-width:0;padding:0;border-bottom:3px solid #ee8b2e;font:700 clamp(10px,2.7vw,14px) monospace}
+#hallGuide section button:active{background:#ffbf3e;color:#132231}
+#app .wbtn{min-height:38px;border:1px solid #3c5163;border-radius:4px}
+#app .wbtn.hz{border-color:#ffb32f}
+#app>.box{background:var(--glass);border-radius:5px}
+@media(max-width:350px){#hallGuide header button{padding:0 6px;font-size:12px}}
+}
+@media screen{
+#rackLens{position:absolute;top:7px;left:50%;transform:translateX(-50%);display:flex;align-items:center;padding:3px;gap:3px;background:#0b141eed;border-radius:6px;border:1px solid #53697c;z-index:7}
+#rackLens[hidden]{display:none}
+#rackLens button{min-width:65px;min-height:37px;border:0;border-radius:3px;font:700 14px system-ui;color:#d9e7f1;background:#213244;touch-action:manipulation}
+#rackLens button[aria-pressed=true],#hallGuide nav button[aria-pressed=true]{background:#ffbb44;color:#0f1b27}
+#hallGuide header{gap:4px;padding:8px;align-items:center}
+#hallGuide header button{padding:0 10px;white-space:nowrap}
+#hallGuide #hallClose{font-size:23px}
+#hallGuide figure{margin:10px 0}
+#hallGuide figure canvas{display:block;width:100%;height:auto;border-radius:5px}
+#hallGuide section.grid-field{grid-template-columns:repeat(6,1fr)}
+#hallGuide section.grid-pick{grid-template-columns:repeat(4,1fr);margin-bottom:10px}
+#hallGuide section button[aria-pressed=true]{background:#ffba39;color:#121d24}
+#hallGuide nav:not(:empty){display:flex;gap:5px;margin-bottom:12px}
+#hallGuide nav button{flex:1}
+#hallGuide article{max-height:calc(90dvh - 60px)}
+@media(max-width:360px){#hallGuide header button{padding:0 6px;font-size:12px}#hallGuide header{gap:3px}}
+@media(max-height:610px){#rackLens{top:3px}#rackLens button{min-height:32px}}
+}

@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0d1728">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="莱茵渡">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<title>莱茵渡：仓库人生</title>
+<style>
+:root{color-scheme:dark;--gold:#f7cc3d;--ink:#eff0f1;--muted:#b0b5bb;--body:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;--display:"Saira Condensed","DIN Condensed","Arial Narrow",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#141517;color:var(--ink);font-family:var(--body)}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+#mod{position:fixed;inset:0;width:100%;height:100%;border:0;display:none;background:#141517}
+#hub{position:fixed;inset:0;overflow-y:auto;background:radial-gradient(ellipse at 50% -10%,#494f55 0%,#212427 45%,#141517 80%)}
+.wrap{max-width:520px;margin:0 auto;padding:18px 14px 30px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:28px;letter-spacing:.06em;text-align:center;color:#ffe48a;text-shadow:0 2px 0 #5a3a00,0 0 18px rgba(255,210,60,.45)}
+.sub{text-align:center;font-size:12.5px;color:var(--muted);margin-top:-8px}
+.me{display:flex;gap:12px;align-items:center;padding:12px;border-radius:10px;background:linear-gradient(#2f3236,#1d1f21);border:2px solid var(--gold);box-shadow:0 0 0 3px #2a1f08,0 0 24px rgba(151,157,164,.2)}
+.badge{flex:0 0 auto;width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--display);font-weight:800;font-size:30px;color:#2a1a00;background:radial-gradient(circle at 40% 35%,#fff2b0,#f5c115 60%,#8a5a08);border:3px solid #fff3c4;box-shadow:0 0 14px rgba(255,210,60,.6)}
+.me b{font-size:17px;color:#ffe48a}.me p{font-size:12.5px;color:var(--muted);line-height:1.5}
+.ladder{display:flex;gap:3px}
+.ladder span{flex:1;text-align:center;padding:4px 0;border-radius:4px;font-family:var(--display);font-weight:800;font-size:13px;background:#2e3135;color:#6f7780}
+.ladder span.done{background:#5e656c;color:#eff0f1}.ladder span.on{background:linear-gradient(#ffe48a,#f5bf0d);color:#2a1700}
+.cards{display:flex;flex-direction:column;gap:10px}
+.card{position:relative;display:flex;gap:12px;align-items:stretch;text-align:left;padding:12px;border-radius:10px;background:linear-gradient(100deg,#3a3e42,#25282b);border:1px solid #60676f;overflow:hidden}
+.card::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 60%,rgba(255,255,255,.06));pointer-events:none}
+.card .ic{flex:0 0 auto;width:54px;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:var(--display);font-weight:800;font-size:15px;line-height:1.1;color:#fff;background:linear-gradient(#3ab0ff,#1f5fb8);border:1px solid #8fd8ff;text-align:center}
+.card .ic small{font-size:10px;font-weight:600;opacity:.85}
+.card h3{font-size:16px;color:#ffe9b0;display:flex;gap:6px;align-items:center}
+.card p{font-size:12.5px;color:#d6d8db;line-height:1.5;margin-top:3px}
+.card .st{font-size:11px;margin-top:5px;color:#8fd8ff}
+.card.lock{filter:saturate(.35);opacity:.78;border-color:#3d4247}
+.card.lock .ic{background:linear-gradient(#656c75,#3a3e42);border-color:#858c95}
+.card.now{border:2px solid var(--gold);box-shadow:0 0 18px rgba(255,210,60,.35)}
+.tag{font-size:10px;padding:1px 6px;border-radius:8px;background:#c0281f;color:#fff;font-weight:700}
+.tag.g{background:#1f8a4a}.tag.y{background:#b88f08}
+.go{display:block;width:100%;padding:13px;border-radius:9px;background:linear-gradient(#ffe48a,#f5bf0d);color:#2a1700;font-weight:800;font-size:17px;border:1px solid #fff1c0;box-shadow:0 3px 0 #7a4a00}
+.small{font-size:11.5px;color:var(--muted);line-height:1.55;text-align:center}
+#dlg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(12,12,13,.75);padding:16px;z-index:9}
+#dlg.on{display:flex}
+#dlg .box{max-width:420px;width:100%;padding:16px;border-radius:10px;background:linear-gradient(#2f3236,#1d1f21);border:2px solid var(--gold);display:flex;flex-direction:column;gap:10px}
+#dlg h2{color:#ffe48a;font-size:18px}#dlg p{font-size:13.5px;line-height:1.55;color:#e2e3e5}
+.rec{padding:12px;border-radius:10px;background:linear-gradient(#292c2f,#1c1e21);border:1px solid #60676f;display:flex;flex-direction:column;gap:8px}
+.rec h2{font-size:15px;color:#ffe9b0}
+.rec table{width:100%;border-collapse:collapse;font-size:12.5px}.rec td{padding:4px 2px;border-bottom:1px solid #3b3f43}.rec td.n{text-align:right;font-weight:700}
+.rec .pk{font-size:12.5px;line-height:1.55;color:#c9f5d2}.rec .pk b{color:#9fffb4;font-weight:700;margin-right:6px}.rec .mu{font-size:11.5px;color:var(--muted);line-height:1.5}
+.alt{display:block;width:100%;padding:11px;border-radius:9px;background:linear-gradient(#5e656c,#3b3f43);border:1px solid #9299a1;font-weight:700}
+
+.pbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(10,16,28,.85);border:1px solid rgba(216,178,90,.35);font-size:12.5px}
+.pbar .pm{flex:1 1 160px;color:#c9d3df}.pbar .pm b{color:#f6e3ad}
+.pbar .pb{padding:6px 10px;border-radius:4px;background:linear-gradient(180deg,#3e86d6,#1c4f93);border:1px solid #d8b25a;color:#f2f8ff;font-size:12px;font-weight:700}
+.pbar .pb.alt2{background:#141c2a;border-color:#4a5260;color:#c9d3df}
+#dlg .box label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#9fb3c8}
+#dlg .box input,#dlg .box select,#dlg .box textarea,#pdash input{background:#0d141f;border:1px solid #4a5260;border-radius:4px;padding:9px;color:#eef2f8;font:inherit;font-size:15px}
+#dlg .box textarea{min-height:64px;resize:vertical}
+#dlg .box .ck{flex-direction:row;align-items:center;gap:8px;color:#dfe6f0}
+.prow{display:flex;gap:8px}.prow>*{flex:1;min-width:0}
+.notice{font-size:12.5px;line-height:1.6;color:#dfe6f0;padding:10px;border-radius:4px;background:rgba(216,178,90,.08);border-inline-start:3px solid #d8b25a}
+.plist{display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow:auto}.plist button{text-align:start}.plist small{display:block;font-size:11px;color:#9fb3c8;font-weight:400}
+.stars{display:flex;gap:6px}.stars button{flex:1;padding:8px}.stars button.on{background:linear-gradient(#ffe48a,#d8a43a);color:#2a1700}
+.code{font-family:ui-monospace,monospace;word-break:break-all;padding:10px;background:#0d141f;border:1px dashed #d8b25a;border-radius:4px;font-size:13px}
+.mu{font-size:12px;color:#9fb3c8;line-height:1.5}
+#pdash{position:fixed;inset:0;z-index:8;display:none;overflow:auto;background:#0b1220}
+#pdash.on{display:block}
+#pdash .dw{max-width:980px;margin:0 auto;padding:14px 12px 40px;display:flex;flex-direction:column;gap:10px}
+#pdash .dh{display:flex;align-items:center;gap:10px}#pdash .dh h2{flex:1;color:#f6e3ad;font-size:19px}#pdash .dh .alt{width:auto;padding:8px 14px}
+#pdash h3{font-size:14px;color:#f6e3ad;margin-top:6px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.kp{padding:10px;border-radius:6px;background:linear-gradient(100deg,rgba(24,40,68,.92),rgba(14,24,42,.92));border:1px solid rgba(216,178,90,.3);display:flex;flex-direction:column;gap:2px}
+.kp span{font-size:11.5px;color:#9fb3c8}.kp b{font-size:24px;color:#fff;font-variant-numeric:tabular-nums}.kp small{font-size:11px;color:#7f93ab}
+.rare{display:flex;flex-wrap:wrap;gap:6px}.rare span{padding:5px 8px;border-radius:4px;background:#121c2c;border:1px solid #2a3a52;font-size:12.5px}.rare b{color:#ffd84a;margin-inline-start:4px}
+#pdash .scroll{overflow-x:auto}#pdash table{width:100%;border-collapse:collapse;font-size:12.5px;white-space:nowrap}
+#pdash th,#pdash td{padding:7px 6px;border-bottom:1px solid #22324a;text-align:left}#pdash th{color:#9fb3c8;font-weight:600}#pdash td.n,#pdash th.n{text-align:right;font-variant-numeric:tabular-nums}
+#pdash .mini{display:inline-block;width:auto;padding:4px 8px;font-size:11.5px;margin-inline-start:4px}
+</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="dock.css">
+<style>
+#hub .profileLine{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#hub .profileLine .me{min-width:0;flex:1}
+#hub .quality{display:flex;align-items:center;color:#b9cfde;gap:5px;font-size:14px}
+#quality{font:600 16px system-ui;color:#f6cb68;border:1px solid #536576;min-height:44px;background:#162636;border-radius:6px;padding:4px}
+@media(max-width:365px){#hub .quality{font-size:0;gap:0}#hub .profileLine .me{gap:7px}}
+</style>
+</head>
+<body>
+<div id="hub"><div class="wrap">
+  <header class="quay">
+    <div class="port"><i></i>DUISBURG &nbsp; / &nbsp; DE</div>
+    <h1>莱茵渡<span>仓库人生</span></h1>
+    <div class="quayLine"></div>
+  </header>
+  <div class="profileLine"><div class="me" id="me"></div>
+    <label class="quality">画质<select id="quality" aria-label="3D 画质"><option value="hi">高清</option><option value="mid">均衡</option><option value="low">省电</option></select></label>
+  </div>
+  <div class="pbar" id="pbar" hidden style="display:none"></div>
+  <div class="ladder" id="lad"></div>
+  <button class="go" id="cont">继续</button>
+  <h2 class="sectionBar">职业生涯</h2>
+  <div class="cards" id="cards"></div>
+  <div class="rec" id="rec"></div>
+  <p class="small">职级在现场层（打工人）和经营层里都会涨，大厅取两边最高的那个。没解锁的层可以试玩，试玩不影响生涯。</p>
+</div></div>
+<iframe id="mod" title="游戏" allow="fullscreen; autoplay"></iframe>
+<div id="dlg"><div class="box" id="dbox"></div></div>
+<script src="leg.js"></script>
+<script>
+(function(){
+"use strict";
+var $=function(s){return document.querySelector(s)};
+var quality=$('#quality');
+var saved=null;
+function refreshQuality(){
+  try{saved=localStorage.getItem('lrd_gfx')}catch(e){}
+  quality.value=['hi','mid','low'].indexOf(saved)>=0?saved:(/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?'mid':'hi')
+}
+quality.onchange=function(){try{localStorage.setItem('lrd_gfx',quality.value)}catch(e){refreshQuality()}};
+refreshQuality();
+function rk(g){return g?+String(g).slice(1):1}
+// Single-stroke pictograms for the career stations.
+var stationIcons={
+ field:'M2 19h20M4 16h16V8l-8-4-8 4zM8 16v-6h8v6M8 13h8',
+ team:'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 19v-2a6 5 0 0 1 12 0v2M15 5a3 3 0 0 1 0 6m2 2q5 1 5 6',
+ site:'M2 6h12v11H8m-4 0H2V6m12 4h5l3 4v3h-2m-4 0h-2M4 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0m12 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+ multi:'M3 19V5l6-2 6 3 6-2v14l-6 2-6-3zM9 3v14m6-11v14',
+ corp:'M2 21h20M5 21V4h10v17m0-12h5v12M8 8h4m-4 4h4m-4 4h4',
+ onb:'M3 6h18v13H3zM8 3v5m8-5v5M6 12h5m-5 3h8',
+ book:'M4 5a2 2 0 0 1 2-2h14v15H6a2 2 0 0 0-2 2zM4 20a2 2 0 0 0 2 2h14v-4M8 8h8m-8 4h6',
+ pass:'M4 4h16v16H4zM12 7l1.5 3 3.5.5-2.5 2.4.6 3.6-3.1-1.6-3.1 1.6.6-3.6L7 10.5l3.5-.5z',
+ daily:'M4 13a8 8 0 1 0 16 0 8 8 0 1 0-16 0M12 9v4l3 2M10 2h4',
+ board:'M3 20V10h6v10M9 20V4h6v16m0 0v-7h6v7M2 20h20',
+ assess:'M6 4h12v17H6zM9 3h6v3H9zM9 13l2 2 4-5',
+ train:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10'
+};
+function station(id){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+stationIcons[id]+'"/></svg>'}
+var LAYERS=[
+  {id:'field',ic:'现场',r:'P1–P3',min:1,max:3,t:'现场作业',d:'拆柜、分货、打膜和装车，轮岗体验一件代发。',src:'field.html'},
+  {id:'team',ic:'小组',r:'P4',min:4,max:4,t:'组长带班',d:'分配岗位、班前交底，带队应对爆仓和突击检查。',src:'field.html'},
+  {id:'site',ic:'驻仓',r:'P5',min:5,max:5,t:'驻仓调度',d:'分配月台和班组，赶在截单前处理积压。',src:'site.html'},
+  {id:'multi',ic:'多仓',r:'P6–P7',min:6,max:7,t:'多仓经营',d:'在北威州各仓之间调车、调人，应对旺季和缺勤。',src:'multi.html'},
+  {id:'corp',ic:'公司',r:'P8–P9',min:8,max:9,t:'公司经营',d:'每周排班、谈客户，平衡利润、合规和团队状态。',src:'company.html?role=3'},
+  {id:'onb',ic:'入职',r:'新员工',min:0,max:9,t:'入职培训',d:'四种语言，四个章节。学完实操再提交成绩。',src:'onboard.html',free:1},
+  {id:'book',ic:'教材',r:'基本功',min:0,max:9,t:'现场基础教材',d:'18 章图文：认柜、单证、箱唛、快递、叉车、标志、托盘、货架、打印。',src:'handbook.html',free:1},
+  {id:'pass',ic:'赛季',r:'图鉴',min:0,max:9,t:'赛季与图鉴',d:'收集 24 张知识卡，集齐 12 张可参加赛季小测。',src:'pass.html',free:1},
+  {id:'daily',ic:'挑战',r:'每日',min:0,max:9,t:'每日挑战',d:'每天一柜，同样的突发事件，挑战个人最好成绩。',src:'field.html?daily=1',free:1},
+  {id:'board',ic:'榜单',r:'每日',min:0,max:9,t:'排行榜',d:'查看本机排名和你近七天的每日挑战成绩。',src:'board.html',free:1},
+  {id:'assess',ic:'测评',r:'P4+',min:0,max:9,t:'管理岗测评',d:'P4 组长与 P5 驻仓主管的情景、实操和面试测评。',src:'assess.html',free:1},
+  {id:'train',ic:'训练场',r:'不限',min:0,max:9,t:'现场 3D 关卡',d:'12 个练习关卡，熟悉拆柜、上架、拣货和装车。',src:'levels.html',free:1}
+];
+function read(k){try{return JSON.parse(localStorage.getItem(k)||'null')}catch(e){return null}}
+function career(){
+  var f=read('lrd_run1'),c=read('lrd_hr_save5'),gF=f?f.g:'P1',gC=null,wk=0;
+  if(c&&c.G){var G=c.G,me=G.meId!=null?G.staff.filter(function(s){return s.id===G.meId})[0]:null;gC=me?me.g:G.startG;wk=G.week}
+  var g=rk(gC)>rk(gF)?gC:gF;
+  return {g:g,f:f,c:c,gF:gF,gC:gC,wk:wk};
+}
+function layerOf(g){var r=rk(g);for(var i=0;i<5;i++)if(r>=LAYERS[i].min&&r<=LAYERS[i].max)return LAYERS[i];return LAYERS[0]}
+function render(){
+  var k=career(),r=rk(k.g),cur=layerOf(k.g),f=k.f;
+  var TT={P1:'见习工',P2:'装卸工',P3:'熟练工',P4:'组长',P5:'驻仓经理',P6:'区域主管',P7:'区域经理',P8:'部门经理',P9:'运营总监'};
+  $('#me').innerHTML='<div class="badge">'+k.g+'</div><div><b>'+TT[k.g]+'</b><p>'+(f&&f.month?'现场干了 '+f.month+' 个月 · 口碑 '+Math.round(f.rep)+(f.inst?' · 副本通关 '+f.inst+' 次':''):'等待首次出勤')+(k.c&&k.c.G?'<br>经营层：第 '+k.wk+' 周':'')+'</p></div>';
+  $('#lad').innerHTML=['P1','P2','P3','P4','P5','P6','P7','P8','P9'].map(function(g){var x=rk(g);return '<span class="'+(x===r?'on':x<r?'done':'')+'">'+g+'</span>'}).join('');
+  rec(f);
+  $('#cont').textContent=(f||k.c?'继续生涯':'开始上班')+'　'+cur.t;
+  $('#cont').onclick=function(){open(cur)};
+  $('#cards').innerHTML=LAYERS.map(function(L,i){
+    var lock=!L.free&&r<L.min,now=L===cur;
+    return (L.id==='onb'?'<h2 class="sectionBar">训练与挑战</h2>':'')+'<button class="card'+(lock?' lock':'')+(now?' now':'')+'" data-i="'+i+'"><div class="ic">'+station(L.id)+'<small>'+L.r+'</small></div><div><h3>'+L.t+(now?' <span class="tag g">当前</span>':'')+(lock?' <span class="tag">'+'P'+L.min+' 解锁</span>':'')+(L.wip?' <span class="tag y">建设中</span>':'')+'</h3><p>'+L.d+'</p></div></button>';
+  }).join('');
+  Array.prototype.forEach.call(document.querySelectorAll('.card'),function(b){b.onclick=function(){
+    var L=LAYERS[+b.dataset.i];
+    if(!L.free&&r<L.min){dlg('<h2>'+L.t+' 还没解锁</h2><p>这一层要升到 P'+L.min+' 才算进生涯。现在可以先试玩：试玩用的是单独的开局，不改你的职级。</p><button class="go" id="try">试玩</button><button class="alt" id="cx">先不了</button>');
+      $('#try').onclick=function(){closeDlg();open(L,true)};$('#cx').onclick=closeDlg;return}
+    if(L.id!=='train'&&L!==cur&&rk(L.max)<r&&!L.free){dlg('<h2>回到 '+L.t+'</h2><p>你已经是 '+k.g+'，这一层是以前的职位。进去玩不会降级。</p><button class="go" id="try">进去看看</button><button class="alt" id="cx">算了</button>');$('#try').onclick=function(){closeDlg();open(L)};$('#cx').onclick=closeDlg;return}
+    open(L);
+  }});
+}
+function rec(f){
+  if(!f||!f.month){$('#rec').style.display='none';return}
+  $('#rec').style.display='flex';var L=LEG(f),v=L.v;
+  var rows=[['现场（P1–P4）','干了 '+(v.months-v.sDays-v.mWeeks)+' 个月 · 副本通关 '+v.mentor+' 次'],
+    ['驻仓（P5）',v.sDays?v.sDays+' 天 · 最好 '+v.sBest+' 分 · 平行经营 '+v.par+' 次':'还没到'],
+    ['多仓（P6–P7）',v.mWeeks?v.mWeeks+' 周 · 最好 '+v.mBest+' 分 · 副本 '+v.mInst+' 次':'还没到'],
+    ['领导口碑',Math.round(v.rep)+' · KPI '+(f.kpi||[]).slice(-6).join(' ')]];
+  $('#rec').innerHTML='<h2>生涯档案</h2><table>'+rows.map(function(r){return '<tr><td>'+r[0]+'</td><td class="n">'+r[1]+'</td></tr>'}).join('')+'</table>'+
+    (L.txt.length?'<div class="pk">'+L.txt.map(function(t){return '<div><b>'+t[0]+'</b>'+t[1]+'</div>'}).join('')+'</div>':'')+
+    '<p class="mu">下面一层干得好，上面一层开局就轻松：副本带出来的组更熟练，口碑和成绩换成客户满意、车辆和投资人信任。</p>';
+}
+function dlg(h){$('#dbox').innerHTML=h;$('#dlg').classList.add('on')}
+function closeDlg(){$('#dlg').classList.remove('on')}
+function open(L,trial){
+  var src=L.src,co=L.id==='corp';
+  if((L.id==='site'||L.id==='multi')&&trial)src+='?trial=1';
+  if(co&&trial)src+='&trial=1';
+  else if(co){var c=read('lrd_hr_save5');if(c&&c.G&&!c.G.done)src='company.html'}
+  $('#mod').src=src;$('#mod').style.display='block';$('#hub').style.display='none';
+}
+function hub(){refreshQuality();$('#mod').src='about:blank';$('#mod').style.display='none';$('#hub').style.display='block';render()}
+window.addEventListener('message',function(e){
+  var d=e.data||{};
+  if(d.go==='hub')hub();
+  else if(d.go==='company'){var k=career();open(rk(k.g)>=8?LAYERS[4]:rk(k.g)>=6?LAYERS[3]:LAYERS[2])}
+  else if(d.go==='field')open(LAYERS[0]);
+});
+render();
+window.__shell={career:career,open:function(i){open(LAYERS[i])},hub:hub};
+try{var CAP=window.Capacitor;if(CAP&&CAP.Plugins&&CAP.Plugins.App){CAP.Plugins.App.addListener('backButton',function(){
+  if($('#dlg')&&$('#dlg').classList.contains('on')){$('#dlg').classList.remove('on');return}
+  if($('#mod').style.display==='block'){hub();return}
+  CAP.Plugins.App.minimizeApp()})}}catch(e){}
+})();
+</script>
+<div id="pdash" aria-label="试点看板"></div>
+<script src="pass.js"></script>
+<script src="pilot.js"></script>
+<script>
+(function(){
+"use strict";
+var P=window.LRDPILOT,$=function(s){return document.querySelector(s)};
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function hm(t){if(!t)return '—';var d=new Date(+t);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
+function dlg(h){$('#dbox').innerHTML=h;$('#dlg').classList.add('on')}
+function closeDlg(){$('#dlg').classList.remove('on')}
+var LANGS=[['zh','中文'],['de','Deutsch'],['en','English'],['ar','العربية'],['tw','Twi / Hausa / Pidgin（先用英语）']];
+function bar(){var e=$('#pbar');if(!e)return;var id=P.pid(),m=P.meta()||{};
+  if(!P.ready()){e.innerHTML='<span class="pm">正在连接试点后台…</span>';return}
+  if(!P.online()){e.innerHTML='<span class="pm">本机模式：进度只存在这台手机上'+(m.name?' · '+esc(m.name):'')+'</span><button class="pb" id="pcode">交成绩码</button>';$('#pcode').onclick=showCode;return}
+  if(!id){e.innerHTML='<span class="pm"><b>试点</b> · 这台设备还没选学员</span><button class="pb" id="psel">选学员 / 新建</button><button class="pb alt2" id="pdb">看板</button>'}
+  else{e.innerHTML='<span class="pm"><b>'+esc(m.name||'学员')+'</b>'+(m.team?' · '+esc(m.team):'')+' · 已同步 '+hm(localStorage.getItem('lrd_psync'))+'</span><button class="pb" id="psel">换人</button><button class="pb" id="pfb">反馈</button><button class="pb alt2" id="pdb">看板</button>'}
+  $('#psel').onclick=choose;$('#pdb').onclick=dash;if($('#pfb'))$('#pfb').onclick=feedback}
+function choose(){dlg('<h2>选学员</h2><p class="mu">正在读取名单…</p>');P.list().then(function(L){L.sort(function(a,b){return (b.updatedAt||0)-(a.updatedAt||0)});
+  dlg('<h2>选学员</h2><p>在这台设备上玩的人先选自己，进度会自动存到他名下；换人时会先把上一个人的进度存好。</p>'+
+   (L.length?'<div class="plist">'+L.filter(function(x){return !x.viaCode}).map(function(x){return '<button class="alt" data-id="'+esc(x.id)+'">'+esc(x.name)+'<small>'+esc([x.team,x.site].filter(Boolean).join(' · '))+'</small></button>'}).join('')+'</div>':'<p class="mu">还没有学员。</p>')+
+   '<button class="go" id="pnew">新建学员</button>'+(P.pid()?'<button class="alt" id="pout">退出当前学员</button>':'')+'<button class="alt" id="px">取消</button>');
+  [].forEach.call(document.querySelectorAll('.plist button'),function(b){b.onclick=function(){var d=L.filter(function(x){return x.id===b.dataset.id})[0];dlg('<h2>正在切换…</h2>');P.switchTo(d).then(function(){closeDlg();location.reload()})}});
+  $('#pnew').onclick=create;$('#px').onclick=closeDlg;if($('#pout'))$('#pout').onclick=function(){P.leave().then(function(){closeDlg();location.reload()})}})}
+function create(){dlg('<h2>新建试点学员</h2>'+
+  '<div class="notice"><b>告知（请念给学员听，或让他自己读）</b><br>这是莱茵渡的培训游戏试点。游戏会记录：入职培训过了几章、收集了哪些知识卡、小测成绩、每日挑战分数、玩了哪几天，以及你填的反馈。<br>这些只给运营总监和区域经理看，用来改进培训，不用来扣工资或处罚。可以用昵称。试点结束 3 个月内删除。你可以随时要求删除自己的记录。</div>'+
+  '<label>姓名或昵称<input id="pn" maxlength="30"></label><div class="prow"><label>组<input id="pt" maxlength="20" placeholder="如 A 组"></label><label>仓库<input id="ps" maxlength="30"></label></div>'+
+  '<label>主要语言<select id="pl">'+LANGS.map(function(l){return '<option value="'+l[0]+'">'+l[1]+'</option>'}).join('')+'</select></label>'+
+  '<label class="ck"><input type="checkbox" id="pok"> 学员已知道以上内容，同意参加</label><button class="go" id="pgo" disabled>创建并开始</button><button class="alt" id="px">取消</button>');
+  var upd=function(){$('#pgo').disabled=!($('#pok').checked&&$('#pn').value.trim())};$('#pok').onchange=upd;$('#pn').oninput=upd;$('#px').onclick=closeDlg;
+  $('#pgo').onclick=function(){$('#pgo').disabled=true;var lang=$('#pl').value==='tw'?'en':$('#pl').value;
+    P.create({name:$('#pn').value.trim(),team:$('#pt').value.trim(),site:$('#ps').value.trim(),lang:lang}).then(function(d){return P.switchTo(d)}).then(function(){closeDlg();location.reload()}).catch(function(){dlg('<h2>没存上</h2><p>后台暂时连不上，稍后再试。</p><button class="alt" id="px">关闭</button>');$('#px').onclick=closeDlg})}}
+function feedback(){var q=[['hard','哪里看不懂、不会操作？'],['bore','哪里觉得无聊、想跳过？'],['learn','学到了什么以前不知道的？']];
+  dlg('<h2>试点反馈</h2><p class="mu">可以让学员口述，你帮他打字。</p>'+q.map(function(x){return '<label>'+x[1]+'<textarea id="f_'+x[0]+'" maxlength="400"></textarea></label>'}).join('')+
+   '<label>整体打分<div class="stars">'+[1,2,3,4,5].map(function(n){return '<button class="alt st" data-n="'+n+'">'+n+'</button>'}).join('')+'</div></label><button class="go" id="fgo">提交</button><button class="alt" id="px">取消</button>');
+  var sc=0;[].forEach.call(document.querySelectorAll('.st'),function(b){b.onclick=function(){sc=+b.dataset.n;[].forEach.call(document.querySelectorAll('.st'),function(x){x.classList.toggle('on',+x.dataset.n<=sc)})}});
+  $('#px').onclick=closeDlg;$('#fgo').onclick=function(){var o={score:sc};q.forEach(function(x){o[x[0]]=$('#f_'+x[0]).value.trim().slice(0,400)});P.sync().then(function(){return P.feedback(o)}).then(function(ok){dlg('<h2>'+(ok?'收到，谢谢':'没存上，稍后再试')+'</h2><button class="go" id="px">好</button>');$('#px').onclick=closeDlg})}}
+function showCode(){var c=P.code();dlg('<h2>我的成绩码</h2><p>把这串码发给培训负责人，他录入看板。</p><div class="code">'+esc(c)+'</div><button class="go" id="pcp">复制</button><button class="alt" id="px">关闭</button>');
+  $('#px').onclick=closeDlg;$('#pcp').onclick=function(){try{navigator.clipboard.writeText(c).then(function(){$('#pcp').textContent='已复制'})}catch(e){}}}
+// 看板
+function act7(s){var n=0,now=Date.now();(s&&s.days||[]).forEach(function(d){if(now-new Date(d+'T12:00:00')<7*864e5)n++});return n}
+function dash(){var D=$('#pdash');D.classList.add('on');D.innerHTML='<div class="dw"><div class="dh"><h2>试点看板</h2><button class="alt" id="dx">关闭</button></div><p class="mu">正在读取…</p></div>';$('#dx').onclick=function(){D.classList.remove('on')};
+  P.sync().then(P.list).then(function(L){L.sort(function(a,b){return String(a.team).localeCompare(String(b.team))||String(a.name).localeCompare(String(b.name))});
+    var N=L.length,S=function(x){return x.s||{}},nOnb=L.filter(function(x){return S(x).onb>=5}).length,nQ=L.filter(function(x){return S(x).quiz&&S(x).quiz.passed}).length,nQa=L.filter(function(x){return S(x).quiz}).length,nR=L.filter(function(x){return act7(S(x))>=2}).length;
+    var avg=function(f){return N?(L.reduce(function(a,x){return a+(f(x)||0)},0)/N):0};
+    var CS=(window.LRDPASS&&LRDPASS.CARDS)||[],cnt={};CS.forEach(function(c){cnt[c.id]=0});L.forEach(function(x){(S(x).cards||[]).forEach(function(id){if(id in cnt)cnt[id]++})});
+    var rare=CS.slice().sort(function(a,b){return cnt[a.id]-cnt[b.id]}).slice(0,6);
+    var pct=function(a,b){return b?Math.round(a/b*100)+'%':'—'};
+    var h='<div class="dw"><div class="dh"><h2>试点看板</h2><button class="alt" id="dx">关闭</button></div>'+
+     '<div class="kpis">'+[['学员',N,''],['入职培训完成',pct(nOnb,N),nOnb+' / '+N+' 人过完 5 章'],['平均过章',avg(function(x){return S(x).onb}).toFixed(1),'满分 5'],['小测通过',pct(nQ,nQa),nQ+' / '+nQa+' 人参加过'],['7 天回访',pct(nR,N),'近 7 天玩了 2 天以上'],['平均图鉴',avg(function(x){return (S(x).cards||[]).length}).toFixed(1),'满 24 张']].map(function(k){return '<div class="kp"><span>'+k[0]+'</span><b>'+k[1]+'</b><small>'+k[2]+'</small></div>'}).join('')+'</div>'+
+     (N?'<h3>收集最少的知识卡（大家最少碰到的内容）</h3><div class="rare">'+rare.map(function(c){return '<span>'+c.ic+' '+esc(c.t.z)+' <b>'+cnt[c.id]+'</b></span>'}).join('')+'</div>':'')+
+     '<h3>学员明细</h3><div class="scroll"><table><tr><th>学员</th><th>组</th><th>语言</th><th class="n">入职</th><th class="n">图鉴</th><th class="n">等级</th><th class="n">小测</th><th class="n">每日最好</th><th class="n">近7天</th><th class="n">测评</th><th>最后同步</th><th></th></tr>'+
+     (N?L.map(function(x){var s=S(x),fb=x.fb;return '<tr><td>'+esc(x.name)+(x.viaCode?' <small>码</small>':'')+'</td><td>'+esc(x.team)+'</td><td>'+esc(x.lang)+'</td><td class="n">'+(s.onb||0)+'/5</td><td class="n">'+((s.cards||[]).length)+'</td><td class="n">'+(s.lv||1)+'</td><td class="n">'+(s.quiz?s.quiz.score+'/5':'—')+'</td><td class="n">'+((s.daily&&s.daily.best)||'—')+'</td><td class="n">'+act7(s)+'</td><td class="n">'+(s.assess?esc(s.assess.total)+(s.assess.L?' '+esc(s.assess.L):''):'—')+'</td><td>'+(x.updatedAt?new Date(x.updatedAt).toLocaleDateString('zh-CN')+' '+hm(x.updatedAt):'—')+'</td><td>'+(fb?'<button class="alt mini" data-fb="'+esc(x.id)+'">反馈</button>':'')+'<button class="alt mini" data-del="'+esc(x.id)+'">删</button></td></tr>'}).join(''):'<tr><td colspan="12" class="mu">还没有学员。在大厅点「选学员 / 新建」开始。</td></tr>')+'</table></div>'+
+     '<h3>录入成绩码</h3><div class="prow"><input id="ci" placeholder="LRD1-…"><button class="go" id="cgo" style="flex:0 0 90px">录入</button></div><p class="mu" id="cmsg">没登录的手机可以在大厅点「交成绩码」，把码发过来在这里录入。</p>'+
+     '<button class="alt" id="dcsv">复制为表格（CSV）</button><p class="mu">数据只有游戏的所有者和编辑者能看到。试点结束后请在 3 个月内删除。</p></div>';
+    D.innerHTML=h;$('#dx').onclick=function(){D.classList.remove('on')};
+    [].forEach.call(D.querySelectorAll('[data-fb]'),function(b){b.onclick=function(){var x=L.filter(function(y){return y.id===b.dataset.fb})[0],f=x.fb||{};dlg('<h2>'+esc(x.name)+' 的反馈</h2><p class="mu">打分 '+(f.score||'—')+' / 5 · '+(f.at?new Date(f.at).toLocaleDateString('zh-CN'):'')+'</p><p><b>看不懂：</b>'+esc(f.hard||'—')+'</p><p><b>无聊：</b>'+esc(f.bore||'—')+'</p><p><b>学到：</b>'+esc(f.learn||'—')+'</p><button class="alt" id="px">关闭</button>');$('#px').onclick=closeDlg}});
+    [].forEach.call(D.querySelectorAll('[data-del]'),function(b){b.onclick=function(){var x=L.filter(function(y){return y.id===b.dataset.del})[0];dlg('<h2>删除 '+esc(x.name)+' 的记录？</h2><p>进度和反馈都会删掉，不能恢复。</p><button class="go" id="dy">删除</button><button class="alt" id="px">取消</button>');$('#px').onclick=closeDlg;$('#dy').onclick=function(){P.remove(x.id).then(function(){if(P.pid()===x.id)P.leave();closeDlg();dash()})}}});
+    $('#cgo').onclick=function(){var o=P.decode($('#ci').value);if(!o){$('#cmsg').textContent='这串码不对，请检查有没有抄错。';return}P.importCode(o).then(function(){dash()})};
+    $('#dcsv').onclick=function(){var rows=[['学员','组','仓库','语言','入职章节','图鉴','等级','小测','每日最好','近7天活跃','测评','最后同步']].concat(L.map(function(x){var s=S(x);return [x.name,x.team,x.site,x.lang,s.onb||0,(s.cards||[]).length,s.lv||1,s.quiz?s.quiz.score:'',(s.daily&&s.daily.best)||'',act7(s),s.assess?s.assess.total:'',x.updatedAt?new Date(x.updatedAt).toISOString().slice(0,16):'']}));
+      var csv=rows.map(function(r){return r.map(function(v){v=String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')}).join('\n');try{navigator.clipboard.writeText(csv).then(function(){$('#dcsv').textContent='已复制，可以粘贴到 Excel'})}catch(e){}};
+  }).catch(function(){D.innerHTML='<div class="dw"><div class="dh"><h2>试点看板</h2><button class="alt" id="dx">关闭</button></div><p>后台暂时连不上，稍后再试。</p></div>';$('#dx').onclick=function(){D.classList.remove('on')}})}
+var PILOT_ON=false;if(PILOT_ON){P.on(bar);P.init();bar()}
+if(PILOT_ON)window.addEventListener('message',function(e){var d=e.data||{};if(d.go)setTimeout(function(){P.sync().then(bar)},300)});
+if(PILOT_ON)document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')P.sync()});
+if(PILOT_ON)setInterval(function(){if($('#hub').style.display!=='none')P.sync().then(bar)},60000);
+})();
+</script>
+
+</body>
+</html>

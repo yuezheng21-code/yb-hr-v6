@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>赛季与图鉴</title>
+<link rel="stylesheet" href="theme.css">
+<style>
+:root{color-scheme:dark;--gold:#d8b25a;--g2:#f6e3ad;--ink:#eef2f8;--mu:#9fb3c8;--blue:#64b8ff}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{min-height:100%;background:#0b1220;color:var(--ink);font-family:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Noto Naskh Arabic",sans-serif}
+body{background-image:radial-gradient(90% 40% at 50% 0,#2a4268 0,#14223a 55%,#0b1220 85%)}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+#app{max-width:560px;margin:0 auto;padding:10px 12px 40px;display:flex;flex-direction:column;gap:12px}
+.top{display:flex;align-items:center;gap:8px}
+.top h1{flex:1;font-size:17px;color:var(--g2);letter-spacing:.04em}
+.top .langs{display:flex;gap:3px}
+.top .langs button{padding:4px 7px;font-size:12px;border:1px solid rgba(216,178,90,.35);background:rgba(14,24,42,.9);border-radius:3px}
+.top .langs button.on{background:linear-gradient(#f3d58a,#c9962e);color:#1d1405;font-weight:800}
+.hb{width:34px;height:34px;border:1px solid var(--gold);border-radius:4px;color:var(--g2);font-size:12px}
+.panel{background:linear-gradient(100deg,rgba(24,40,68,.92),rgba(14,24,42,.92));border:1px solid rgba(216,178,90,.3);border-radius:6px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.panel h2{font-size:15px;color:var(--g2);display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.panel h2 small{font-size:11.5px;color:var(--mu);font-weight:500}
+.lvrow{display:flex;gap:12px;align-items:center}
+.lvb{flex:0 0 74px;height:74px;display:flex;flex-direction:column;align-items:center;justify-content:center;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:linear-gradient(180deg,#f3d58a,#9a6a1a);color:#1d1405}
+.lvb small{font-size:9px;letter-spacing:1px}.lvb b{font-size:28px;line-height:1}
+.xpw{flex:1;display:flex;flex-direction:column;gap:5px}
+.bar{height:10px;border-radius:5px;background:rgba(255,255,255,.08);overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#2d6fc0,#64b8ff);box-shadow:0 0 8px #64b8ff}
+.mu{font-size:12px;color:var(--mu);line-height:1.5}
+.track{display:flex;gap:0;overflow-x:auto;padding:8px 2px 4px;scroll-snap-type:x mandatory}
+.node{flex:0 0 74px;display:flex;flex-direction:column;align-items:center;gap:5px;scroll-snap-align:center;position:relative}
+.node::before{content:"";position:absolute;top:19px;left:-50%;right:50%;height:2px;background:#3a4a62;z-index:0}
+.node:first-child::before{display:none}
+.node.on::before{background:var(--gold)}
+.dia{position:relative;z-index:1;width:38px;height:38px;display:flex;align-items:center;justify-content:center;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:#1a2436;color:#6f819a;font-weight:800;font-size:14px}
+.node.on .dia{background:linear-gradient(180deg,#f3d58a,#a67a2a);color:#1d1405}
+.node.cur .dia{box-shadow:0 0 0 2px #fff;background:linear-gradient(180deg,#9fd8ff,#2d6fc0);color:#fff}
+.rw{font-size:10.5px;text-align:center;color:#c9d3df;line-height:1.3;min-height:28px}
+.node:not(.on) .rw{color:#5f7593}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-inline-end:3px;border:1px solid rgba(255,255,255,.4)}
+.eq{display:flex;gap:10px;align-items:center}
+.fig{flex:0 0 76px;height:96px;position:relative}
+.fig .hat{position:absolute;left:21px;top:4px;width:34px;height:20px;border-radius:17px 17px 4px 4px;border:2px solid #000}
+.fig .head{position:absolute;left:24px;top:20px;width:28px;height:24px;border-radius:50%;background:#f0c8a0;border:2px solid #000}
+.fig .body{position:absolute;left:16px;top:44px;width:44px;height:40px;border-radius:12px 12px 6px 6px;border:2px solid #000}
+.fig .body::after{content:"";position:absolute;left:0;right:0;top:16px;height:5px;background:#e8f2ff;opacity:.85}
+.fig .legs{position:absolute;left:22px;top:82px;width:32px;height:12px;background:#22324a;border-radius:0 0 4px 4px}
+.chips{display:flex;flex-wrap:wrap;gap:5px;flex:1}
+.chip{padding:5px 8px;border-radius:3px;font-size:12px;border:1px solid rgba(216,178,90,.35);background:rgba(10,16,28,.8)}
+.chip.on{border-color:#ffd84a;box-shadow:0 0 8px rgba(255,216,74,.5);color:#ffe7a8}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.card{aspect-ratio:3/4;border-radius:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:4px;background:linear-gradient(180deg,#22344f,#121c2c);border:1px solid rgba(216,178,90,.45);text-align:center}
+.card .i{font-size:24px}.card .n{font-size:11px;line-height:1.25;color:#eef2f8}.card .c{font-size:9px;color:#d8b25a;letter-spacing:1px}
+.card.lock{background:repeating-linear-gradient(45deg,#121a26 0 6px,#0f1621 6px 12px);border-color:#2a3446}
+.card.lock .i{filter:grayscale(1) brightness(.35)}.card.lock .n{color:#4a5a72}
+.card.new{animation:nw 1.2s ease-in-out infinite}@keyframes nw{50%{box-shadow:0 0 12px #ffd84a}}
+.btn{display:block;width:100%;padding:12px;text-align:center;font-weight:800;border:2px solid var(--gold);color:#f2f8ff;background:linear-gradient(180deg,#3e86d6,#1c4f93 55%,#123a70);clip-path:polygon(3% 0,97% 0,100% 50%,97% 100%,3% 100%,0 50%)}
+.btn:disabled{filter:grayscale(.9);opacity:.5}
+.btn.alt{background:#141c2a;color:#c9d3df;border-color:#4a5260}
+#dlg{position:fixed;inset:0;z-index:20;background:rgba(4,8,14,.82);display:none;align-items:center;justify-content:center;padding:14px}
+#dlg.on{display:flex}
+#dbox{width:100%;max-width:440px;max-height:90vh;overflow:auto;background:linear-gradient(180deg,#1a2a45,#0f1828);border:1px solid var(--gold);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.big{font-size:44px;text-align:center}
+.ok,.no{padding:10px;border-radius:4px;font-size:14px;line-height:1.55}
+.ok{background:rgba(31,138,74,.22);border-inline-start:3px solid #7ff0a8}
+.no{background:rgba(155,42,32,.22);border-inline-start:3px solid #ff8a7a}
+.opt{display:block;width:100%;text-align:start;padding:11px;border-radius:4px;border:1px solid rgba(120,150,190,.35);background:rgba(14,24,42,.9);font-size:14px;line-height:1.5}
+.opt.r{border-color:#7ff0a8;background:rgba(31,138,74,.3)}.opt.w{border-color:#ff8a7a;background:rgba(155,42,32,.3)}
+.badge{display:flex;gap:8px;align-items:center;padding:10px;border:1px solid #d8b25a;background:linear-gradient(90deg,rgba(80,56,12,.85),rgba(30,22,8,.6));border-radius:4px}
+.badge i{font-style:normal;font-size:24px}
+</style>
+<link rel="stylesheet" href="hall.css">
+</head>
+<body>
+<div id="app"></div>
+<div id="dlg"><div id="dbox"></div></div>
+<script src="pass.js"></script>
+<script>
+(function(){
+"use strict";
+var P=window.LRDPASS,$=function(s){return document.querySelector(s)},EMB=window.parent!==window;
+var UI={
+ z:{t:'赛季与图鉴',lv:'赛季等级',today:'今天',cap:'每日上限',left:'天后结束',rew:'奖励',eq:'我的装扮',vest:'背心',helmet:'安全帽',title:'称号',none:'默认',codex:'知识图鉴',got:'已收集',how:'在游戏里碰到这件事就会解锁。',right:'对的做法',wrong:'常见错误',quiz:'赛季结业小测',quizNeed:'收集 12 张卡后可以参加',qq:'这种情况下，哪种做法是对的？',pass:'通过！获得「第 1 季结业」徽章，经验 +100',fail:'没通过，多玩几局再来',next:'下一题',close:'关闭',done:'已通过结业小测',earn:'怎么拿经验：现场作业每个班、完成任务、每日挑战、入职培训过章。'},
+ e:{t:'Season & Codex',lv:'Season level',today:'Today',cap:'daily cap',left:'days left',rew:'Rewards',eq:'My look',vest:'Vest',helmet:'Helmet',title:'Title',none:'Default',codex:'Knowledge codex',got:'Collected',how:'Unlocks when you meet this in the game.',right:'Right way',wrong:'Common mistake',quiz:'Season final quiz',quizNeed:'Collect 12 cards to unlock',qq:'In this situation, what is right?',pass:'Passed! Season 1 badge and +100 XP',fail:'Not passed. Play more and retry',next:'Next',close:'Close',done:'Final quiz passed',earn:'Earn XP from shifts, missions, the daily challenge and onboarding chapters.'},
+ d:{t:'Saison & Wissen',lv:'Saisonstufe',today:'Heute',cap:'Tageslimit',left:'Tage übrig',rew:'Belohnungen',eq:'Mein Look',vest:'Weste',helmet:'Helm',title:'Titel',none:'Standard',codex:'Wissenskarten',got:'Gesammelt',how:'Wird freigeschaltet, wenn es im Spiel passiert.',right:'Richtig',wrong:'Typischer Fehler',quiz:'Saison-Abschlusstest',quizNeed:'Ab 12 Karten verfügbar',qq:'Was ist hier richtig?',pass:'Bestanden! Saison-1-Abzeichen, +100 EP',fail:'Nicht bestanden. Weiter üben',next:'Weiter',close:'Schließen',done:'Abschlusstest bestanden',earn:'EP gibt es für Schichten, Aufgaben, die Tageschallenge und Einarbeitungskapitel.'},
+ a:{t:'الموسم والمعرفة',lv:'مستوى الموسم',today:'اليوم',cap:'الحد اليومي',left:'يوماً متبقياً',rew:'المكافآت',eq:'مظهري',vest:'السترة',helmet:'الخوذة',title:'اللقب',none:'افتراضي',codex:'بطاقات المعرفة',got:'تم الجمع',how:'تُفتح عندما تواجه هذا في اللعبة.',right:'الطريقة الصحيحة',wrong:'خطأ شائع',quiz:'اختبار نهاية الموسم',quizNeed:'متاح بعد جمع 12 بطاقة',qq:'ما الصحيح في هذا الموقف؟',pass:'نجحت! شارة الموسم الأول و100 نقطة',fail:'لم تنجح. العب أكثر وحاول مجدداً',next:'التالي',close:'إغلاق',done:'تم اجتياز الاختبار',earn:'تحصل على النقاط من الورديات والمهام والتحدي اليومي وفصول التدريب.'}};
+var p=P.load(),L=p.lang||'z';
+function T(k){return (UI[L]||UI.z)[k]||UI.z[k]}
+function tx(o){return o[L]||(L!=="z"&&o.e)||o.z}
+function hex(v){return '#'+('000000'+v.toString(16)).slice(-6)}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function daysLeft(){return Math.max(0,Math.ceil((new Date(P.SEASON.end+'T23:59:59')-new Date())/864e5))}
+function render(){
+  p=P.load();L=p.lang||'z';document.documentElement.dir=L==='a'?'rtl':'ltr';
+  var lv=P.lv(p.xp),inLv=lv>=P.TIERS?P.PER:p.xp%P.PER,owned=Object.keys(p.cards).length,eq=p.equip||{};
+  var h='<div class="top"><h1>'+T('t')+'</h1><div class="langs">'+[['z','中文'],['d','DE'],['e','EN'],['a','عربي']].map(function(x){return '<button data-l="'+x[0]+'" class="'+(L===x[0]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'+(EMB?'<button class="hb" id="hub">⌂</button>':'')+'</div>';
+  h+='<div class="panel"><h2>'+esc(P.SEASON.name)+'<small>'+daysLeft()+' '+T('left')+'</small></h2><div class="lvrow"><div class="lvb"><small>LV</small><b>'+lv+'</b></div><div class="xpw"><div class="bar"><i style="width:'+Math.round(inLv/P.PER*100)+'%"></i></div><div class="mu">'+T('lv')+' '+lv+' / '+P.TIERS+' · '+inLv+' / '+P.PER+' XP</div><div class="mu">'+T('today')+' '+p.day.xp+' / '+P.DAYCAP+' XP（'+T('cap')+'）</div></div></div><p class="mu">'+T('earn')+'</p></div>';
+  h+='<div class="panel"><h2>'+T('rew')+'</h2><div class="track" id="trk">';
+  for(var i=1;i<=P.TIERS;i++){var rs=P.REW.filter(function(r){return r.lv===i});h+='<div class="node'+(i<=lv?' on':'')+(i===lv?' cur':'')+'"><div class="dia">'+i+'</div><div class="rw">'+rs.map(function(r){return (r.k!=='title'?'<span class="sw" style="background:'+hex(r.v)+'"></span>':'')+esc(tx(r.n))}).join('<br>')+'</div></div>'}
+  h+='</div></div>';
+  var opts=function(k){return P.REW.filter(function(r){return r.k===k&&r.lv<=lv})};
+  h+='<div class="panel"><h2>'+T('eq')+'</h2><div class="eq"><div class="fig"><div class="hat" style="background:'+hex(eq.helmet==null?0xd0302a:eq.helmet)+'"></div><div class="head"></div><div class="body" style="background:'+hex(eq.vest==null?0xffb21a:eq.vest)+'"></div><div class="legs"></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px">';
+  [['vest',T('vest')],['helmet',T('helmet')],['title',T('title')]].forEach(function(x){h+='<div class="mu">'+x[1]+'</div><div class="chips"><button class="chip'+(eq[x[0]]==null?' on':'')+'" data-k="'+x[0]+'" data-v="">'+T('none')+'</button>'+opts(x[0]).map(function(r){return '<button class="chip'+(eq[x[0]]===r.v?' on':'')+'" data-k="'+x[0]+'" data-v="'+r.v+'">'+(r.k!=='title'?'<span class="sw" style="background:'+hex(r.v)+'"></span>':'')+esc(x[0]==='title'?r.v:tx(r.n))+'</button>'}).join('')+'</div>'});
+  h+='</div></div></div>';
+  h+='<div class="panel"><h2>'+T('codex')+'<small>'+T('got')+' '+owned+' / '+P.CARDS.length+'</small></h2><div class="grid">'+P.CARDS.map(function(c){var o=p.cards[c.id],nw=o&&Date.now()-o<864e5;return '<button class="card'+(o?'':' lock')+(nw?' new':'')+'" data-c="'+c.id+'"><span class="i">'+c.ic+'</span><span class="n">'+(o?esc(tx(c.t)):'？？？')+'</span><span class="c">'+c.cat+'</span></button>'}).join('')+'</div></div>';
+  h+='<div class="panel"><h2>'+T('quiz')+'</h2>'+(p.quiz&&p.quiz.passed?'<div class="badge"><i>🏅</i><div><b>'+T('done')+'</b><div class="mu">'+p.quiz.score+' / 5</div></div></div>':'<p class="mu">'+(owned<12?T('quizNeed')+'（'+owned+' / 12）':'5 × '+T('qq'))+'</p><button class="btn" id="qz"'+(owned<12?' disabled':'')+'>'+T('quiz')+'</button>')+'</div>';
+  $('#app').innerHTML=h;
+  [].forEach.call(document.querySelectorAll('.langs button'),function(b){b.onclick=function(){var q=P.load();q.lang=b.dataset.l;P.save(q);render()}});
+  [].forEach.call(document.querySelectorAll('.chip'),function(b){b.onclick=function(){var q=P.load();q.equip=q.equip||{};var k=b.dataset.k,v=b.dataset.v;if(v==='')delete q.equip[k];else q.equip[k]=k==='title'?v:+v;P.save(q);render()}});
+  [].forEach.call(document.querySelectorAll('.card'),function(b){b.onclick=function(){cardDlg(b.dataset.c)}});
+  if($('#qz'))$('#qz').onclick=quiz;if($('#hub'))$('#hub').onclick=function(){window.parent.postMessage({go:'hub'},'*')};
+  var t=$('#trk');if(t)t.scrollLeft=Math.max(0,(lv-3)*74);
+}
+function dlg(h){$('#dbox').innerHTML=h;$('#dlg').classList.add('on')}
+function closeDlg(){$('#dlg').classList.remove('on');render()}
+function cardDlg(id){var c=P.CARDS.filter(function(x){return x.id===id})[0],o=p.cards[id];
+  if(!o){dlg('<div class="big">❔</div><p class="mu" style="text-align:center">'+c.cat+' · '+T('how')+'</p><button class="btn alt" id="x">'+T('close')+'</button>');$('#x').onclick=closeDlg;return}
+  dlg('<div class="big">'+c.ic+'</div><h2 style="text-align:center;color:#f6e3ad">'+esc(tx(c.t))+'</h2><div class="ok"><b>✓ '+T('right')+'</b><br>'+esc(tx(c.ok))+'</div><div class="no"><b>✗ '+T('wrong')+'</b><br>'+esc(tx(c.bad))+'</div>'+(L!=='z'?'<p class="mu">中文：'+esc(c.ok.z)+'</p>':'')+'<button class="btn alt" id="x">'+T('close')+'</button>');$('#x').onclick=closeDlg}
+function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=a[i];a[i]=a[j];a[j]=t}return a}
+function quiz(){var own=P.CARDS.filter(function(c){return p.cards[c.id]}),qs=shuffle(own.slice()).slice(0,5),i=0,score=0;
+  function q(){var c=qs[i],other=shuffle(P.CARDS.filter(function(x){return x.id!==c.id}))[0];
+    var op=shuffle([{t:tx(c.ok),r:1},{t:tx(c.bad),r:0},{t:tx(other.ok),r:0}]);
+    dlg('<p class="mu">'+(i+1)+' / 5</p><div class="big">'+c.ic+'</div><h2 style="text-align:center;color:#f6e3ad">'+esc(tx(c.t))+'</h2><p class="mu" style="text-align:center">'+T('qq')+'</p>'+op.map(function(o,k){return '<button class="opt" data-k="'+k+'">'+esc(o.t)+'</button>'}).join('')+'<div id="nx"></div>');
+    [].forEach.call(document.querySelectorAll('.opt'),function(b){b.onclick=function(){if(b.dataset.done)return;[].forEach.call(document.querySelectorAll('.opt'),function(x,k){x.dataset.done=1;if(op[k].r)x.classList.add('r')});if(op[+b.dataset.k].r)score++;else b.classList.add('w');
+      $('#nx').innerHTML='<button class="btn" id="n">'+(i<4?T('next'):'OK')+'</button>';$('#n').onclick=function(){i++;if(i<5)q();else end()}}})}
+  function end(){var ok=score>=4,msg=ok?T('pass'):T('fail');if(ok){var pp=P.load();pp.quiz={passed:true,score:score,at:Date.now()};P.save(pp);P.xp(100,'结业小测',true)}
+    dlg('<div class="big">'+(ok?'🏅':'📚')+'</div><h2 style="text-align:center;color:#f6e3ad">'+score+' / 5</h2><p style="text-align:center">'+msg+'</p><button class="btn" id="x">'+T('close')+'</button>');$('#x').onclick=closeDlg}
+  q()}
+render();
+})();
+</script>
+</body>
+</html>

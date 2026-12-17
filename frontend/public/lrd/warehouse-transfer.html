@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>现场基础教材 · 莱茵渡</title>
+<p>这个入口已经并入<a href="handbook.html">现场基础教材</a>。</p>
+<script>
+const chapters={"receiving":"cmr","time":"time","dispatch":"amz","rack":"rack"};
+const current=location.hash.slice(1);
+const possible=new URLSearchParams(location.search).get('chapter')||'';
+const chapter=Object.values(chapters).includes(possible)?possible:chapters[current];
+location.replace('handbook.html'+(typeof chapter==='string'?'#'+chapter:''));
+</script></html>
