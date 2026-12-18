@@ -2033,7 +2033,7 @@ def _sop_published(db: Session, s: SopDocument, rev) -> dict:
             "description": rev.description, "content": rev.content, "file_id": rev.file_id, "version": rev.version_label,
             "code": rev.sop_code, "file": blob_meta(db.get(FileBlob, rev.file_id)) if rev.file_id else None, "media": media,
             "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
-            "flowchart": body.get("flowchart", []), "intro": body.get("intro", "")}
+            "flowchart": body.get("flowchart", []), "intro": body.get("intro", ""), "handbook": body.get("handbook")}
 
 
 def _sop_draft(db: Session, s: SopDocument) -> dict:
@@ -2044,7 +2044,7 @@ def _sop_draft(db: Session, s: SopDocument) -> dict:
             "description": s.description, "content": s.content, "file_id": s.file_id, "code": s.code, "required": s.required,
             "is_active": s.is_active, "file": blob_meta(db.get(FileBlob, s.file_id)) if s.file_id else None, "media": media,
             "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
-            "flowchart": body.get("flowchart", []), "intro": body.get("intro", "")}
+            "flowchart": body.get("flowchart", []), "intro": body.get("intro", ""), "handbook": body.get("handbook")}
 
 
 @router.get("/sop")
@@ -2116,6 +2116,11 @@ async def _sop_save(db: Session, user: User, s: SopDocument, title, category, la
         for node in nodes:
             if not isinstance(node, dict) or node.get("type") not in {"start", "action", "decision", "end"} or not str(node.get("label", "")).strip():
                 raise HTTPException(400, "流程图节点类型和名称无效")
+        if body.get("handbook") is not None:   # 教材格式 (backend/seed/handbook_sops.py): rendered blocks beside the steps
+            from backend.seed.handbook_sops import validate_handbook
+            problem = validate_handbook(body["handbook"])
+            if problem:
+                raise HTTPException(400, problem)
     if not s.file_id and not (s.content or "").strip():
         raise HTTPException(400, "请填写 SOP 正文")
 
