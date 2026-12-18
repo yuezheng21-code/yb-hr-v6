@@ -3,9 +3,11 @@ the person by the manager of their site or by HR; HR checks them. The values and
 roles that read the personnel file) gets them back — who hands in for someone types them and does not see them again."""
 from __future__ import annotations
 
+from hashlib import sha256
+from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import Response, APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,7 +20,9 @@ from backend.models.user import User
 from backend.routers.clock import _resolve_employee
 from backend.services import onboarding_docs as flow
 from backend.services.access import business_date, require_permission, scoped_employees
-from backend.services.file_store import file_response, store_upload
+from backend.models.personnel import FileBlob
+from backend.services.file_store import MAX_BYTES, file_response, normalize_upload_filename, store_bytes
+from backend.services.onboarding_queue import QueueFilter, inbox
 
 router = APIRouter(prefix="/api/v1/onboarding-docs", tags=["onboarding documents"])
 
@@ -42,11 +46,49 @@ class StartIn(BaseModel):
     employee_id: int = Field(gt=0)
 
 
+async def _attach(db, case, code, files, actor):
+    """Validate the entire selection before any storage writes. Scope deduplication to this item."""
+    item = flow._open_item(db, case, code)
+    if not flow.ITEMS[code].get("files"):
+        raise HTTPException(400, "这一项不需要上传文件")
+    if item.status in flow.DONE:
+        raise HTTPException(409, "这一项已经办完，不能再改")
+    ids = flow._load(item.file_ids, [])
+    if len(files) + len(ids) > flow.MAX_FILES:
+        raise HTTPException(400, f"每一项最多 {flow.MAX_FILES} 个文件")
+    seen = set(db.scalars(select(FileBlob.sha256).where(FileBlob.id.in_(ids)))) if ids else set()
+    signatures = {".pdf": b"%PDF", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG"}
+    batch = []
+    for upload in files:
+        name = normalize_upload_filename(upload.filename or "file")
+        ext = Path(name).suffix.lower()
+        if ext not in flow.FILE_EXT:
+            raise HTTPException(400, "请上传照片或 PDF")
+        data = await upload.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise HTTPException(413, "单个文件不能超过 15 MB")
+        if not data or not data.startswith(signatures.get(ext, b"")) or (
+            ext == ".webp" and (data[:4] != b"RIFF" or data[8:12] != b"WEBP")
+        ) or (ext == ".heic" and (data[4:8] != b"ftyp" or not any(
+                brand in data[8:64] for brand in (b"heic", b"heix", b"hevc", b"hevx")))):
+            raise HTTPException(400, "文件为空或与格式不符")
+        digest = sha256(data).hexdigest()
+        if digest in seen:
+            raise HTTPException(409, "同一项材料中有重复文件")
+        seen.add(digest)
+        batch.append((data, name, upload.content_type))
+    for data, name, mime in batch:
+        flow.add_file(db, case, code, store_bytes(db, data, name, mime, actor), actor)
+        db.flush()
+    flow._event(db, case, actor, "files_added", f"{flow.ITEMS[code]['label']} × {len(batch)}")
+
+
 # ── the person ──────────────────────────────────────────────────────────────
 
 def _mine(db: Session, user: User, *, lock: bool = False) -> tuple[Employee, OnboardingCase]:
     employee = _resolve_employee(user, db, lock=lock)
-    case = db.scalar(select(OnboardingCase).where(OnboardingCase.employee_id == employee.id))
+    stmt = select(OnboardingCase).where(OnboardingCase.employee_id == employee.id)
+    case = db.scalar(stmt.with_for_update() if lock else stmt)
     if case is None or case.status == "cancelled":
         raise HTTPException(404, "你没有要交的入职材料")
     return employee, case
@@ -69,11 +111,10 @@ def submit_mine(code: str, body: SubmitIn, user: User = Depends(get_current_user
 
 
 @router.post("/mine/items/{code}/files", status_code=201)
-async def upload_mine(code: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+async def upload_mine(code: str, file: list[UploadFile] = File(...), user: User = Depends(get_current_user),
                       db: Session = Depends(get_db)):
     employee, case = _mine(db, user, lock=True)
-    blob = await store_upload(db, file, user.display_name or user.username)
-    flow.add_file(db, case, code, blob, user.display_name or user.username)
+    await _attach(db, case, code, file, user.display_name or user.username)
     db.commit()
     return flow.mine_view(db, employee)
 
@@ -82,6 +123,7 @@ async def upload_mine(code: str, file: UploadFile = File(...), user: User = Depe
 def remove_mine(code: str, file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     employee, case = _mine(db, user, lock=True)
     flow.remove_file(db, case, code, file_id)
+    flow._event(db, case, user.display_name or user.username, "file_removed", flow.ITEMS[code]["label"])
     db.commit()
     return flow.mine_view(db, employee)
 
@@ -136,12 +178,11 @@ def submit_for_person(employee_id: int, code: str, body: SubmitIn, user: User = 
 
 
 @router.post("/for/{employee_id}/items/{code}/files", status_code=201)
-async def upload_for(employee_id: int, code: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+async def upload_for(employee_id: int, code: str, file: list[UploadFile] = File(...), user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
     employee, case = _for_person(db, user, employee_id, lock=True)
     _not_someone_elses(db, case, code, user.display_name or user.username)
-    blob = await store_upload(db, file, user.display_name or user.username)
-    flow.add_file(db, case, code, blob, user.display_name or user.username)
+    await _attach(db, case, code, file, user.display_name or user.username)
     db.commit()
     return flow.site_view(db, case, employee, user.display_name or user.username)
 
@@ -151,6 +192,7 @@ def remove_for(employee_id: int, code: str, file_id: int, user: User = Depends(g
     employee, case = _for_person(db, user, employee_id, lock=True)
     _not_someone_elses(db, case, code, user.display_name or user.username)
     flow.remove_file(db, case, code, file_id)
+    flow._event(db, case, user.display_name or user.username, "file_removed", flow.ITEMS[code]["label"])
     db.commit()
     return flow.site_view(db, case, employee, user.display_name or user.username)
 
@@ -171,6 +213,15 @@ def _case(db: Session, user: User, case_id: int, *, write: bool) -> tuple[Onboar
     if case is None or employee is None:
         raise HTTPException(404, "没有这份入职材料")
     return case, employee
+
+
+@router.post("/queue")
+def queue(body: QueueFilter, response: Response, user: User = Depends(get_current_user),
+          db: Session = Depends(get_db)):
+    """Read-only. Keep search terms out of request URLs."""
+    _hr(db, user, write=False)
+    response.headers["Cache-Control"] = "private, no-store"
+    return inbox(db, user, body)
 
 
 @router.get("/cases")
@@ -265,12 +316,11 @@ def item_not_applicable(case_id: int, code: str, body: NoteIn, user: User = Depe
 
 
 @router.post("/cases/{case_id}/items/{code}/files", status_code=201)
-async def upload_for_person(case_id: int, code: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+async def upload_for_person(case_id: int, code: str, file: list[UploadFile] = File(...), user: User = Depends(get_current_user),
                             db: Session = Depends(get_db)):
     """HR adds the copy the person brought along (the person has no phone at hand, or no login)."""
     case, employee = _case(db, user, case_id, write=True)
-    blob = await store_upload(db, file, user.display_name or user.username)
-    flow.add_file(db, case, code, blob, user.display_name or user.username)
+    await _attach(db, case, code, file, user.display_name or user.username)
     db.commit()
     return flow.detail_view(db, case, employee)
 
@@ -279,6 +329,7 @@ async def upload_for_person(case_id: int, code: str, file: UploadFile = File(...
 def remove_for_person(case_id: int, code: str, file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     case, employee = _case(db, user, case_id, write=True)
     flow.remove_file(db, case, code, file_id)
+    flow._event(db, case, user.display_name or user.username, "file_removed", flow.ITEMS[code]["label"])
     db.commit()
     return flow.detail_view(db, case, employee)
 
