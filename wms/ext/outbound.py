@@ -270,17 +270,57 @@ def create_orders_batch(body: OrderBatchIn, user: User = Depends(require_roles("
             "failed": sum(not r["ok"] for r in results), "results": results}
 
 
+def _order_dimensions():
+    fields = {
+        "order_type": OMSOrder.order_type,
+        "sales_channel": OMSOrder.channel,
+        "platform_service": func.coalesce(OrderServiceProfile.platform_service, "standard"),
+        "carrier_channel": OMSOrder.carrier_channel,
+        "fulfillment_mode": func.coalesce(OrderServiceProfile.fulfillment_mode, "warehouse"),
+        "operation_type": func.coalesce(OrderServiceProfile.operation_type, "parcel_outbound"),
+        "label_mode": func.coalesce(CarrierChannel.label_mode, ""),
+    }
+    return fields
+
+
+def _order_scope(user, client_code, dimensions=False):
+    code = client_scope(user, client_code)
+    stmt = select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id)
+    if code or user.role == "client":
+        stmt = stmt.where(OMSOrder.client_code == code)
+    if dimensions:
+        stmt = stmt.outerjoin(OrderServiceProfile, OrderServiceProfile.order_id == OMSOrder.id)
+        stmt = stmt.outerjoin(CarrierChannel, (CarrierChannel.tenant_id == OMSOrder.tenant_id)
+                              & (CarrierChannel.code == OMSOrder.carrier_channel) & (OMSOrder.carrier_channel != ""))
+    return stmt
+
+
+@router.get("/order-facets")
+def order_facets(client_code: str = "", user: User = Depends(current_user), db: Session = Depends(db_session)):
+    """Only combinations in the caller's own orders, independent of the order list's row limit."""
+    fields = _order_dimensions()
+    stmt = _order_scope(user, client_code, True).with_only_columns(
+        *(column.label(key) for key, column in fields.items())).distinct()
+    return {"rows": [dict(row) for row in db.execute(stmt).mappings()]}
+
+
 @router.get("/orders")
 def list_orders(status: str = "", order_type: str = "", q: str = "", client_code: str = "",
-                user: User = Depends(current_user), db: Session = Depends(db_session)):
-    stmt = select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id)
-    code = client_scope(user, client_code)
-    if code:
-        stmt = stmt.where(OMSOrder.client_code == code)
+                user: User = Depends(current_user), db: Session = Depends(db_session),
+                sales_channel: str = "", platform_service: str = "", carrier_channel: str = "",
+                fulfillment_mode: str = "", operation_type: str = "", label_mode: str = "",
+                unassigned_carrier: bool = False):
+    filters = dict(order_type=order_type, sales_channel=sales_channel, platform_service=platform_service,
+                   carrier_channel=carrier_channel, fulfillment_mode=fulfillment_mode,
+                   operation_type=operation_type, label_mode=label_mode)
+    stmt = _order_scope(user, client_code, bool(platform_service or fulfillment_mode or operation_type or label_mode))
     if status:
         stmt = stmt.where(OMSOrder.status == status)
-    if order_type:
-        stmt = stmt.where(OMSOrder.order_type == order_type)
+    if unassigned_carrier:
+        stmt = stmt.where(OMSOrder.carrier_channel == "")
+    for key, field in _order_dimensions().items():
+        if filters[key]:
+            stmt = stmt.where(field == filters[key])
     if q:
         stmt = stmt.where(OMSOrder.external_ref.ilike(f"%{q}%") | OMSOrder.tracking_no.ilike(f"%{q}%")
                           | OMSOrder.ship_to_name.ilike(f"%{q}%"))
