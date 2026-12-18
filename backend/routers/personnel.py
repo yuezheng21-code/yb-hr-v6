@@ -2012,6 +2012,11 @@ def _sop_body(s: SopDocument) -> dict:
         return {}
 
 
+def _freight_visible(db, user, rev):
+    from backend.routers.freight_training import visible
+    return visible(db, user, rev)
+
+
 def _sop_visible_to(s: SopDocument, user: User) -> bool:
     body = _sop_body(s)
     # Legacy SOPs had no audience field and remain visible to all internal users.
@@ -2067,7 +2072,7 @@ def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_d
         if rev is None and editor:
             unpublished.append(s)   # a seeded template (never published): only editors see it, to review and publish
             continue
-        if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+        if rev is None or not _freight_visible(db, user, rev) or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
             continue
         rows.append((s, rev))
     counts = sr.ack_counts(db, [s.id for s, _ in rows]) if editor else {}
@@ -2306,7 +2311,7 @@ def ack_sop(sop_id: int, user: User = Depends(get_current_user), db: Session = D
         raise HTTPException(404, "SOP 不存在")
     sr.backfill_legacy(db, [s.id])
     rev = sr.current_revision(db, s.id)
-    if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+    if rev is None or not _freight_visible(db, user, rev) or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
         raise HTTPException(404, "SOP 不存在")
     # only the account's own employee record (never a name match: that could acknowledge for someone else)
     emp = db.scalar(select(Employee).where(Employee.user_id == user.id))
