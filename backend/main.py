@@ -379,6 +379,9 @@ from backend.routers import skills as skills_v1  # noqa: E402  (P0-4 技能与�
 from backend.routers import sop_revisions as sop_revisions_v1  # noqa: E402  (P0-5 SOP 修订、绑定、纸面确认)
 app.include_router(skills_v1.router)
 app.include_router(sop_revisions_v1.router)
+
+from backend.routers import freight_training  # noqa: E402
+app.include_router(freight_training.router)
 app.include_router(ausbildung_v1.router)
 app.include_router(mail_v1.router)
 app.include_router(ai_admin_v1.router)
