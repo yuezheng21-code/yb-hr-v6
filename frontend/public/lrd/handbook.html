@@ -71,7 +71,7 @@ h4{margin:22px 0 4px;font-size:14px;letter-spacing:.08em;color:var(--amb2)}
 .foot{margin-top:26px;font-size:12.5px;color:var(--mu);line-height:1.6}
 @media print{html,body{background:#fff;color:#000}#top,.nav,#q{display:none}.wrap{max-width:none}article{break-after:page}.tw,figure{break-inside:avoid;border-color:#bbb}th{background:#eee;color:#000}td:first-child,article .sum,h4,.part{color:#000}.photo,.src,figcaption,.lead,.foot{color:#333}figcaption{background:#eee}}
 @media(prefers-reduced-motion:no-preference){.ch{transition:transform .12s}.ch:active{transform:scale(.99)}}
-</style><link rel="stylesheet" href="handbook-exercises.css"></head><body>
+</style><link rel="stylesheet" href="handbook-label-atlas.css"><link rel="stylesheet" href="handbook-exercises.css"></head><body>
 <div id="top"><button id="back" aria-label="返回">‹ 返回</button><h1 id="ttl">现场基础教材</h1><button id="all">全部</button></div>
 <div class="wrap" id="app"></div>
 <script src="symbols.js"></script>
@@ -79,6 +79,7 @@ h4{margin:22px 0 4px;font-size:14px;letter-spacing:.08em;color:var(--amb2)}
 <script src="handbook-2.js"></script>
 <script src="handbook-3.js"></script>
 <script src="handbook-exercises.js"></script>
+<script src="handbook-label-atlas.js"></script>
 <script>
 (function(){
 var HB=(window.HB||[]).slice().sort(function(a,b){return a.n-b.n});
@@ -332,17 +333,18 @@ function block(b){var k=b[0];
  if(k==='src')return '<h4>来源</h4><ul class="src">'+b[1].map(function(x){return '<li><a href="'+e(x[1])+'" target="_blank" rel="noopener noreferrer">'+e(x[0])+'</a></li>'}).join('')+'</ul>';
  return ''}
 var HX=window.HandbookExtras;
-function chapter(c){return '<article id="c-'+c.id+'"><h2>'+c.n+'　'+e(c.t)+'</h2><p class="sum">'+e(c.sum)+'</p>'+HX.feature(c.id)+c.b.filter(function(x){return x[0]!=='photo'&&x[0]!=='src'}).map(block).join('')+HX.sources(c)+HX.exercise(c.id)+'</article>'}
+function chapter(c){return '<article id="c-'+c.id+'"><h2>'+c.n+'　'+e(c.t)+'</h2><p class="sum">'+e(c.sum)+'</p>'+HX.feature(c.id)+c.b.filter(function(x){return x[0]!=='photo'&&x[0]!=='src'}).map(block).join('')+window.LabelAtlas.render(c.id)+HX.sources(c)+HX.exercise(c.id)+'</article>'}
 function idx(c){return HB.indexOf(c)}
-function text(c){return (c.t+' '+c.sum+' '+JSON.stringify(c.b)+' '+HX.terms(c.id)).toLowerCase()}
+function text(c){return (c.t+' '+c.sum+' '+JSON.stringify(c.b)+' '+HX.terms(c.id)+' '+window.LabelAtlas.search(c.id)).toLowerCase()}
 function toc(q){var h='',n=0;q=(q||'').trim().toLowerCase();
  PARTS.forEach(function(p){var cs=HB.filter(function(c){return c.n>=p[1]&&c.n<=p[2]&&(!q||text(c).indexOf(q)>=0)});if(!cs.length)return;h+='<div class="part">'+p[0]+'</div>';
   cs.forEach(function(c){n++;h+='<button class="ch'+(read[c.id]?' done':'')+'" data-id="'+c.id+'"><span class="n">'+(read[c.id]?'✓':c.n)+'</span><span><h3>'+e(c.t)+'</h3><p>'+e(c.sum)+'</p></span></button>'})});
  return n?h:'<p class="lead">没有找到「'+e(q)+'」。换一个词试试，比如 T1、封条、围长、碳带。</p>'}
 var view='';
 HX.bind($('#app'));
+window.LabelAtlas.bind($('#app'));
 function home(){view='';$('#ttl').textContent='现场基础教材';$('#all').style.display='';var done=HB.filter(function(c){return read[c.id]}).length;
- $('#app').innerHTML='<input id="q" type="search" placeholder="搜索：柜号、T1、围长、叉车证、碳带…" aria-label="搜索教材"><p class="prog">共 '+HB.length+' 章，已学 '+done+' 章</p><p class="lead">拆柜、理货、代发都要用到的基本功。每章在同一页看现场要点、图示或实拍、关键用语和练习。限时柜、CMR、亚马逊和货架章还有现场实操。</p><div id="list">'+toc('')+'</div><p class="foot">示意不作业务单据；实拍署名，官方样张按国家和版本阅读。德国 Temu 履约面单及 TikTok FBT 入库公开真样尚未核实。章内小题进度仅存本机；实操草稿和自查不保存、不上传。</p>';
+ $('#app').innerHTML='<input id="q" type="search" placeholder="搜索：柜号、T1、围长、叉车证、碳带…" aria-label="搜索教材"><p class="prog">共 '+HB.length+' 章，已学 '+done+' 章</p><p class="lead">拆柜、理货、代发都要用到的基本功。每章在同一页看现场要点、图示或实拍、关键用语和练习。限时柜、CMR、亚马逊和货架章还有现场实操。</p><div id="list">'+toc('')+'</div><p class="foot">示意不作业务单据；实拍署名，官方样张按国家和版本阅读。70项 DE/EU 标签证据记录（40项审阅图源；30项缺样），原图不打包，历史样张不得视作现用任务。德国 Temu 本地、普通 FBA 与实际德国 FBT 仓点标签仍待核。章内小题进度仅存本机；实操草稿和自查不保存、不上传。</p>';
  $('#q').oninput=function(){$('#list').innerHTML=toc(this.value)};window.scrollTo(0,0)}
 function show(id){var c=HB.filter(function(x){return x.id===id})[0];if(!c)return home();view=id;var i=idx(c),pv=HB[i-1],nx=HB[i+1];$('#ttl').textContent=c.n+' · '+c.t;$('#all').style.display='none';
  $('#app').innerHTML=chapter(c)+'<div class="nav"><button id="pv"'+(pv?'':' disabled')+'>‹ 上一章</button><button class="go" id="ok">'+(read[c.id]?'已学 ✓':'学完了')+'</button><button id="nx"'+(nx?'':' disabled')+'>下一章 ›</button></div>';
@@ -359,3 +361,4 @@ route(location.hash.slice(1));
 window.__hb={F:F,HB:HB};
 })();
 </script></body></html>
+

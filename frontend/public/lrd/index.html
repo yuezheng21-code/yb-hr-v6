@@ -119,6 +119,8 @@ var quality=$('#quality');
 var saved=null;
 function refreshQuality(){
   try{saved=localStorage.getItem('lrd_gfx')}catch(e){}
+  // 没手动选过时，显示现场自动降到的档位（fx.js 的 watch）
+  if(!saved)try{saved=localStorage.getItem('lrd_gfx_auto')}catch(e){}
   quality.value=['hi','mid','low'].indexOf(saved)>=0?saved:(/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?'mid':'hi')
 }
 quality.onchange=function(){try{localStorage.setItem('lrd_gfx',quality.value)}catch(e){refreshQuality()}};
