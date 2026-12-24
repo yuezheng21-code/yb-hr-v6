@@ -59,8 +59,9 @@ def _seeded_operation_codes() -> list[str]:
 
 
 def _template_codes() -> list[str]:
+    from backend.seed.handbook_sops import template_codes
     from backend.seed.reverse_sops import TEMPLATES
-    return sorted({t["code"].strip().upper() for t in TEMPLATES})
+    return sorted({t["code"].strip().upper() for t in TEMPLATES} | set(template_codes()))
 
 
 def _in(name: str, values, none=-1) -> tuple[str, dict]:

@@ -139,7 +139,8 @@ class ReverseDefaultsTests(unittest.TestCase):
             run_seed(db)
             db.commit()
             n = db.scalar(select(func.count(SopDocument.id)).where(SopDocument.created_by == sr.TEMPLATE_AUTHOR))
-            self.assertEqual(n, len(rs.TEMPLATES))
+            from backend.seed.handbook_sops import template_codes   # 教材模板 are seeded by the same startup
+            self.assertEqual(n, len(rs.TEMPLATES) + len(template_codes()))
             self.assertEqual(db.scalar(select(func.count(SopRevision.id))), 0)
             self.assertFalse(db.scalar(select(Skill.is_active).where(Skill.code == "REPAIR_BOARD")))
         finally:
