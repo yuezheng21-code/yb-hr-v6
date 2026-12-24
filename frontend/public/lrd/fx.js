@@ -2155,7 +2155,8 @@ function density(q,dpr,w,h){
   return Math.min(q==='hi'?2.5:2,Math.max(1,dpr||1),Math.sqrt(pixels/Math.max(1,w*h)))
 }
 function get(){var q=null;try{q=localStorage.getItem('lrd_gfx')}catch(e){}
-  if(q!=='hi'&&q!=='mid'&&q!=='low'){var mob=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);q=mob?'mid':'hi'}return q}
+  if(q!=='hi'&&q!=='mid'&&q!=='low'){try{if(localStorage.getItem('lrd_gfx_auto')==='low')return 'low'}catch(e){}
+    var mob=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);q=mob?'mid':'hi'}return q}
 function make(ren,scene,cam,opt){var keep=Math.random;Math.random=RND0;try{return make0(ren,scene,cam,opt)}finally{Math.random=keep}}
 function make0(ren,scene,cam,opt){
   opt=opt||{};var T=THREE,q=get(),o={q:q,composer:null};
@@ -2165,6 +2166,9 @@ function make0(ren,scene,cam,opt){
   try{var pm=new T.PMREMGenerator(ren);scene.environment=pm.fromScene(new T.RoomEnvironment(),.04).texture;pm.dispose()}catch(e){}
   var envI=opt.env==null?.55:opt.env;
   o.tune=function(root){(root||scene).traverse(function(m){var a=m.material;if(!a)return;(Array.isArray(a)?a:[a]).forEach(function(x){if(x.isMeshStandardMaterial&&x.userData.envSet!==1){x.envMapIntensity=envI*(x.metalness>.4?1.6:1);x.userData.envSet=1;x.needsUpdate=true}})})};
+  function flat(){scene.traverse(function(l){if(l.isDirectionalLight||l.isSpotLight)l.castShadow=false})}
+  // 省电档不画实时阴影（人物脚下另有贴片阴影），绘制量少近一半
+  if(q==='low')flat();
   if(q!=='low'){try{
     var c=new T.EffectComposer(ren);
     // SSAO already renders the beauty buffer. Only use RenderPass in balanced mode.
@@ -2173,6 +2177,18 @@ function make0(ren,scene,cam,opt){
     var bl=new T.UnrealBloomPass(new T.Vector2(w/2,h/2),opt.bloom==null?.22:opt.bloom,.6,opt.thr||.86);c.addPass(bl);o.bloom=bl;
     o.finish=new T.ShaderPass(FIN);c.addPass(o.finish);o.composer=c;
   }catch(e){o.composer=null}}
+  // 连续约 5 秒低于 20 帧就降到省电；玩家自己选过画质的不动
+  var chosen=null;try{chosen=localStorage.getItem('lrd_gfx')}catch(e){}
+  var wt=0,wn=0,lt=0;
+  function watch(){
+    if(q==='low'||chosen)return;
+    var t=performance.now(),d=t-lt;lt=t;
+    if(d>1000||document.hidden){wt=wn=0;return}
+    wt+=d;wn++;
+    if(wt<5000)return;
+    if(wt/wn>50){q=o.q='low';o.composer=null;flat();try{localStorage.setItem('lrd_gfx_auto','low')}catch(e){}var cw=lastW||w,ch=lastH||h;lastW=lastH=0;ren.setPixelRatio(1);ren.setSize(cw,ch,false);lastW=cw;lastH=ch}
+    wt=wn=0
+  }
   o.size=function(w,h){
     if(!w||!h||(w===lastW&&h===lastH))return;
     lastW=w;lastH=h;
@@ -2184,6 +2200,7 @@ function make0(ren,scene,cam,opt){
     o.finish.uniforms.texel.value.set(1/Math.max(1,Math.floor(w*pr)),1/Math.max(1,Math.floor(h*pr)))
   };
   o.render=function(){
+    watch();
     if(o.composer){
       var oe=ren.outputEncoding;ren.outputEncoding=T.LinearEncoding;
       try{

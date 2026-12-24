@@ -6,6 +6,8 @@ function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
 function boot(){if(ctx||!AC)return;try{ctx=new AC();master=ctx.createGain();master.gain.value=on?.9:0;var cp=ctx.createDynamicsCompressor();master.connect(cp);cp.connect(ctx.destination);
   var n=ctx.sampleRate,b=ctx.createBuffer(1,n,n),d=b.getChannelData(0);for(var i=0;i<n;i++)d[i]=rnd()*2-1;noise=b;ambient();if(rainWant){rainWant=false;rain(true)}}catch(e){ctx=null}}
 function wake(){boot();if(ctx&&ctx.state==='suspended')ctx.resume()}
+/* 切到后台就静音，回来再继续 */
+document.addEventListener('visibilitychange',function(){if(!ctx)return;if(document.hidden)ctx.suspend();else ctx.resume()});
 ['pointerdown','keydown','touchstart'].forEach(function(e){window.addEventListener(e,wake,{passive:true,capture:true})});
 function env(g,t,a,d,v){g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(v,t+a);g.gain.exponentialRampToValueAtTime(0.0001,t+a+d)}
 function tone(f,dur,type,v,t0,f2){if(!ctx)return;var t=ctx.currentTime+(t0||0),o=ctx.createOscillator(),g=ctx.createGain();o.type=type||'sine';o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+dur);env(g,t,.008,dur,v||.2);o.connect(g);g.connect(master);o.start(t);o.stop(t+dur+.05)}
