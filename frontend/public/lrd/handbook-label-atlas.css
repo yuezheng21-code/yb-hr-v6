@@ -1,22 +1,16 @@
-.label-atlas{margin:18px 0 24px;min-width:0}
-.label-atlas h3{font-size:19px;color:var(--amb2);margin:16px 0 8px;line-height:1.35}
-.label-atlas h5{font-size:13px;color:var(--amb2);margin:12px 0 4px;line-height:1.35}
-.la-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:7px;margin:12px 0}
-.la-tools label{font-size:12px;color:var(--mu);display:grid;gap:4px}
-.la-tools input,.la-tools select{min-width:0;width:100%;padding:8px;color:var(--tx);background:var(--g1);border:1px solid #596069;border-radius:8px;font:inherit;min-height:44px;font-size:14px}
-.la-count{font-size:12px;color:var(--mu);margin:4px!important}
-.la-card,.la-practice,.la-rule{background:var(--g1);border:1px solid var(--line);border-radius:11px;margin:8px 0;overflow:hidden}
-.la-card[hidden]{display:none}
-.la-card summary,.la-practice summary{cursor:pointer;min-height:44px;padding:12px;color:var(--tx);font-weight:700;overflow-wrap:anywhere;line-height:1.35}
-.la-card summary small{display:block;color:var(--mu);font-size:12px;font-weight:400;margin-left:17px}
-.la-card[open] summary{border-bottom:1px solid var(--line);color:var(--amb2)}
-.la-inner,.la-practice,.la-rule{padding:10px 12px}
-.la-lang{display:flex;align-items:flex-start;gap:9px;line-height:1.5;margin:5px 0;overflow-wrap:anywhere;font-size:14px}
-.la-code{min-width:25px;flex-shrink:0;color:var(--mu);font:600 10px/1.6 system-ui;border:1px solid #58616a;border-radius:4px;text-align:center;padding:1px 2px;margin-top:3px}
-.la-picture{margin:6px 0 12px;background:#f9f8f6;overflow:hidden}
-.la-picture img{display:block;width:100%;max-height:680px;object-fit:contain;object-position:center;background:white}
-.la-picture figcaption .la-lang{font-size:12px}
-.la-source{font-size:12px;line-height:1.45;overflow-wrap:anywhere}
-.la-step{border-left:2px solid #607b91;padding:5px 8px;margin:5px 0}
-.label-atlas[data-language="zh"] .la-lang:not([lang="zh"]),.label-atlas[data-language="de"] .la-lang:not([lang="de"]),.label-atlas[data-language="en"] .la-lang:not([lang="en"]){display:none}
-@media print{.la-tools{display:none}.la-card,.la-rule,.la-practice{background:white;color:black;border-color:#aaa}.la-picture img{max-height:330px}.la-card summary,.la-card summary small,.la-code,.label-atlas h3,.label-atlas h5{color:black}.la-picture figcaption{color:black;background:#eee}.la-card{break-inside:avoid}.la-source a{color:black}}
+/* 教材 · 去哪看真标签 */
+.label-atlas{margin:26px 0 10px;min-width:0}
+.la-note{font-size:13.5px;color:var(--mu);line-height:1.6;margin:6px 0 10px!important}
+.la-card,.la-more{background:var(--g1);border:1px solid var(--line);border-radius:12px;margin:7px 0;overflow:hidden}
+.la-card summary,.la-more>summary{cursor:pointer;min-height:48px;padding:10px 13px;font-weight:600;overflow-wrap:anywhere;line-height:1.4;color:var(--tx)}
+.la-card summary small{display:block;color:var(--mu);font-size:12.5px;font-weight:400}
+.la-card summary i{font-style:normal}.la-ok{color:var(--ok)}.la-old,.la-no{color:var(--mu)}
+.la-more>.la-card{margin:7px 9px}
+.la-inner{padding:2px 13px 12px;border-top:1px solid var(--line)}
+.la-inner h5{font-size:13px;color:var(--amb2);margin:12px 0 4px}
+.la-open{display:flex;flex-wrap:wrap;gap:8px 18px;margin:10px 0 0!important}
+.la-open a{display:inline-flex;align-items:center;min-height:40px;font-weight:600}
+.la-lang{display:flex;gap:9px;line-height:1.5;margin:4px 0;overflow-wrap:anywhere;font-size:14px}
+.la-code{min-width:24px;flex:none;color:var(--mu);font:600 11px/1.9 system-ui}
+.la-practice{border:1px solid var(--line);border-radius:12px;background:var(--g1);padding:12px 13px;margin:14px 0}.la-practice h4{margin:0 0 6px}.la-practice summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--amb2)}
+@media print{.label-atlas{display:none}}

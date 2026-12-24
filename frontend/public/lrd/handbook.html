@@ -71,13 +71,35 @@ h4{margin:22px 0 4px;font-size:14px;letter-spacing:.08em;color:var(--amb2)}
 .foot{margin-top:26px;font-size:12.5px;color:var(--mu);line-height:1.6}
 @media print{html,body{background:#fff;color:#000}#top,.nav,#q{display:none}.wrap{max-width:none}article{break-after:page}.tw,figure{break-inside:avoid;border-color:#bbb}th{background:#eee;color:#000}td:first-child,article .sum,h4,.part{color:#000}.photo,.src,figcaption,.lead,.foot{color:#333}figcaption{background:#eee}}
 @media(prefers-reduced-motion:no-preference){.ch{transition:transform .12s}.ch:active{transform:scale(.99)}}
-</style><link rel="stylesheet" href="handbook-label-atlas.css"><link rel="stylesheet" href="handbook-exercises.css"></head><body>
-<div id="top"><button id="back" aria-label="返回">‹ 返回</button><h1 id="ttl">现场基础教材</h1><button id="all">全部</button></div>
+
+:root[data-theme="light"]{--amb:#c98a00;--amb2:#8a5a00;--g0:#f4f3ef;--g1:#ffffff;--g2:#f0eee8;--g3:#e6e3da;--tx:#1b1f24;--mu:#5c6570;--line:rgba(20,25,30,.14);--red:#c62f22;--ok:#1b7f45}
+[data-theme="light"] body{background:var(--g0)}
+[data-theme="light"] #top{background:rgba(255,255,255,.94)}
+[data-theme="light"] .ch{background:var(--g1)}
+[data-theme="light"] td:first-child{color:var(--tx)}
+[data-theme="light"] .ch.done .n{background:#d3efdf;color:#1b6b3d}
+[data-theme="light"] .hb-result{background:#e8f5ec}
+[data-theme="light"] .hb-meta,[data-theme="light"] .hb-status{color:var(--mu)}
+[data-theme="light"] .photo{border-color:rgba(20,25,30,.3)}
+#theme{padding:0;width:44px}
+.jump{display:flex;gap:8px;overflow-x:auto;margin:0 0 14px;padding-bottom:2px}
+.jump button{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--g2);color:var(--tx);font:inherit;font-size:14px;cursor:pointer}
+article h3{scroll-margin-top:76px;font-size:18px;margin:26px 0 8px}
+article h4,.tw,.hb-quizzes,.label-atlas{scroll-margin-top:76px}
+.pbar{height:8px;border-radius:4px;background:var(--g3);overflow:hidden;margin:8px 0 4px}.pbar i{display:block;height:100%;background:var(--amb)}
+.exam{display:block;width:100%;text-align:left;margin:14px 0 4px;padding:14px;border-radius:14px;border:1px solid var(--amb);background:var(--g1);color:var(--tx);font:inherit;cursor:pointer}
+.exam b{display:block;font-size:16px;color:var(--amb2)}.exam span{font-size:13.5px;color:var(--mu)}
+.hb-quizzes{margin:26px 0 0}
+article td:first-child,article th:first-child{min-width:4.6em}
+.res{padding:16px;border-radius:14px;border:1px solid var(--line);background:var(--g1);margin:12px 0}.res b.big{display:block;font-size:34px;line-height:1.2}
+</style><link rel="stylesheet" href="handbook-label-atlas.css"><link rel="stylesheet" href="handbook-exercises.css"><script>(function(){var t=null;try{t=localStorage.getItem("lrd_hb_theme")}catch(e){}if(!t&&document.documentElement.hasAttribute("data-offline")&&window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches)t="light";if(t==="light")document.documentElement.setAttribute("data-theme","light")})()</script></head><body>
+<div id="top"><button id="back" aria-label="返回">‹ 返回</button><h1 id="ttl">现场基础教材</h1><button id="theme" aria-label="切换亮色或暗色">◐</button><button id="all">全部</button></div>
 <div class="wrap" id="app"></div>
 <script src="symbols.js"></script>
 <script src="handbook-1.js"></script>
 <script src="handbook-2.js"></script>
 <script src="handbook-3.js"></script>
+<script src="handbook-quiz.js"></script>
 <script src="handbook-exercises.js"></script>
 <script src="handbook-label-atlas.js"></script>
 <script>
@@ -333,29 +355,47 @@ function block(b){var k=b[0];
  if(k==='src')return '<h4>来源</h4><ul class="src">'+b[1].map(function(x){return '<li><a href="'+e(x[1])+'" target="_blank" rel="noopener noreferrer">'+e(x[0])+'</a></li>'}).join('')+'</ul>';
  return ''}
 var HX=window.HandbookExtras;
-function chapter(c){return '<article id="c-'+c.id+'"><h2>'+c.n+'　'+e(c.t)+'</h2><p class="sum">'+e(c.sum)+'</p>'+HX.feature(c.id)+c.b.filter(function(x){return x[0]!=='photo'&&x[0]!=='src'}).map(block).join('')+window.LabelAtlas.render(c.id)+HX.sources(c)+HX.exercise(c.id)+'</article>'}
+function chapter(c){var body=c.b.filter(function(x){return x[0]!=='photo'&&x[0]!=='src'&&x[0]!=='terms'}),tm=c.b.filter(function(x){return x[0]==='terms'}),lab=window.LabelAtlas.render(c.id);
+ return '<article id="c-'+c.id+'"><h2>'+c.n+'　'+e(c.t)+'</h2><p class="sum">'+e(c.sum)+'</p><div class="jump"><button data-to="terms">关键用语</button>'+(lab.indexOf('la-card')>=0?'<button data-to="label-atlas">真标签</button>':'')+'<button data-to="hb-quizzes">练一练</button></div>'+HX.feature(c.id)+body.map(block).join('')+tm.map(block).join('')+lab+HX.exercise(c.id)+HX.sources(c)+'</article>'}
 function idx(c){return HB.indexOf(c)}
 function text(c){return (c.t+' '+c.sum+' '+JSON.stringify(c.b)+' '+HX.terms(c.id)+' '+window.LabelAtlas.search(c.id)).toLowerCase()}
 function toc(q){var h='',n=0;q=(q||'').trim().toLowerCase();
  PARTS.forEach(function(p){var cs=HB.filter(function(c){return c.n>=p[1]&&c.n<=p[2]&&(!q||text(c).indexOf(q)>=0)});if(!cs.length)return;h+='<div class="part">'+p[0]+'</div>';
-  cs.forEach(function(c){n++;h+='<button class="ch'+(read[c.id]?' done':'')+'" data-id="'+c.id+'"><span class="n">'+(read[c.id]?'✓':c.n)+'</span><span><h3>'+e(c.t)+'</h3><p>'+e(c.sum)+'</p></span></button>'})});
+  cs.forEach(function(c){n++;h+='<button class="ch'+(HX.passed(c.id)?' done':'')+'" data-id="'+c.id+'"><span class="n">'+(HX.passed(c.id)?'✓':c.n)+'</span><span><h3>'+e(c.t)+'</h3><p>'+e(c.sum)+'</p></span></button>'})});
  return n?h:'<p class="lead">没有找到「'+e(q)+'」。换一个词试试，比如 T1、封条、围长、碳带。</p>'}
 var view='';
 HX.bind($('#app'));
-window.LabelAtlas.bind($('#app'));
-function home(){view='';$('#ttl').textContent='现场基础教材';$('#all').style.display='';var done=HB.filter(function(c){return read[c.id]}).length;
- $('#app').innerHTML='<input id="q" type="search" placeholder="搜索：柜号、T1、围长、叉车证、碳带…" aria-label="搜索教材"><p class="prog">共 '+HB.length+' 章，已学 '+done+' 章</p><p class="lead">拆柜、理货、代发都要用到的基本功。每章在同一页看现场要点、图示或实拍、关键用语和练习。限时柜、CMR、亚马逊和货架章还有现场实操。</p><div id="list">'+toc('')+'</div><p class="foot">示意不作业务单据；实拍署名，官方样张按国家和版本阅读。70项 DE/EU 标签证据记录（40项审阅图源；30项缺样），原图不打包，历史样张不得视作现用任务。德国 Temu 本地、普通 FBA 与实际德国 FBT 仓点标签仍待核。章内小题进度仅存本机；实操草稿和自查不保存、不上传。</p>';
- $('#q').oninput=function(){$('#list').innerHTML=toc(this.value)};window.scrollTo(0,0)}
-function show(id){var c=HB.filter(function(x){return x.id===id})[0];if(!c)return home();view=id;var i=idx(c),pv=HB[i-1],nx=HB[i+1];$('#ttl').textContent=c.n+' · '+c.t;$('#all').style.display='none';
- $('#app').innerHTML=chapter(c)+'<div class="nav"><button id="pv"'+(pv?'':' disabled')+'>‹ 上一章</button><button class="go" id="ok">'+(read[c.id]?'已学 ✓':'学完了')+'</button><button id="nx"'+(nx?'':' disabled')+'>下一章 ›</button></div>';
+function best(){try{return JSON.parse(localStorage.getItem('lrd_hb_exam')||'null')}catch(x){return null}}
+function home(){view='';$('#back').style.display=document.documentElement.hasAttribute('data-offline')?'none':'';$('#ttl').textContent='现场基础教材';$('#all').style.display='';var ok=HB.filter(function(c){return HX.passed(c.id)}).length,done=HB.filter(function(c){return read[c.id]}).length,bs=best();
+ $('#app').innerHTML='<input id="q" type="search" placeholder="搜索：柜号、T1、围长、叉车证、碳带…" aria-label="搜索教材"><div class="pbar"><i style="width:'+Math.round(ok/HB.length*100)+'%"></i></div><p class="prog">共 '+HB.length+' 章 · 看完 '+done+' 章 · 练习通过 '+ok+' 章</p><p class="lead">拆柜、理货、代发都要用到的基本功。每章先讲怎么认，再讲现场怎么做，最后有三语用语和 3 道练习题。</p><button class="exam" id="ex"><b>总测验</b><span>随机 20 题，答对 16 题通过。'+(bs?'最好成绩 '+bs.s+' / 20（'+e(bs.d)+'）':'每次题目不一样。')+'</span></button><div id="list">'+toc('')+'</div><p class="foot">图是自己画的结构示意，不是真实标签。平台和快递公司的规定会变，表里的数字以客户当期要求为准；安全规定以公司的安全须知和现场负责人的话为准。学习进度只存在这台设备上。</p>';
+ $('#q').oninput=function(){$('#list').innerHTML=toc(this.value)};$('#ex').onclick=function(){go('exam')};window.scrollTo(0,0)}
+function exam(){view='exam';$('#back').style.display='';$('#ttl').textContent='总测验';$('#all').style.display='none';
+ var pool=[];HB.forEach(function(c){HX.questions(c.id).forEach(function(q){pool.push([c,q])})});
+ for(var i=pool.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=pool[i];pool[i]=pool[j];pool[j]=t}
+ pool=pool.slice(0,20);var n=0,score=0,wrong=[];
+ function next(){if(n>=pool.length)return end();var c=pool[n][0],q=pool[n][1];
+  $('#app').innerHTML='<p class="prog">第 '+(n+1)+' / '+pool.length+' 题 · 对 '+score+' 题</p><div class="pbar"><i style="width:'+n/pool.length*100+'%"></i></div><div class="hb-quiz"><p>'+e(q[0])+'</p>'+HX.options(q[1])+'<p class="hb-status" role="status"></p></div><div class="nav"><button class="go" id="nq" disabled>下一题</button></div>';
+  [].forEach.call(document.querySelectorAll('.hb-options button'),function(b){b.onclick=function(ev){ev.stopPropagation();var ok=+b.dataset.choice===q[2];
+   [].forEach.call(document.querySelectorAll('.hb-options button'),function(o){o.disabled=true;if(+o.dataset.choice===q[2])o.classList.add('right')});
+   if(ok)score++;else{b.classList.add('wrong');if(wrong.indexOf(c)<0)wrong.push(c)}
+   $('.hb-status').textContent=(ok?'对。':'错了。')+q[3];$('#nq').disabled=false;$('#nq').focus()}});
+  $('#nq').onclick=function(){n++;next()};window.scrollTo(0,0)}
+ function end(){var ok=score>=16,d=new Date().toLocaleDateString('zh-CN'),bs=best();if(!bs||score>bs.s)try{localStorage.setItem('lrd_hb_exam',JSON.stringify({s:score,d:d}))}catch(x){}
+  $('#app').innerHTML='<div class="res"><b class="big">'+score+' / 20</b>'+(ok?'通过了。':'还没通过，要答对 16 题。')+'<br><span class="prog">'+d+'</span></div>'+(wrong.length?'<div class="part">这几章再看一遍</div>'+HB.filter(function(c){return wrong.indexOf(c)>=0}).map(function(c){return '<button class="ch" data-id="'+c.id+'"><span class="n">'+c.n+'</span><span><h3>'+e(c.t)+'</h3></span></button>'}).join(''):'')+'<div class="nav"><button id="hm">回目录</button><button class="go" id="ag">再测一次</button></div>';
+  $('#hm').onclick=function(){go('')};$('#ag').onclick=exam;window.scrollTo(0,0)}
+ next()}
+function show(id){$('#back').style.display='';var c=HB.filter(function(x){return x.id===id})[0];if(!c)return home();view=id;var i=idx(c),pv=HB[i-1],nx=HB[i+1];$('#ttl').textContent=c.n+' · '+c.t;$('#all').style.display='none';
+ $('#app').innerHTML=chapter(c)+'<div class="nav"><button id="pv"'+(pv?'':' disabled')+'>‹ 上一章</button><button class="go" id="ok">'+(read[c.id]?'看完了 ✓':'看完了')+'</button><button id="nx"'+(nx?'':' disabled')+'>下一章 ›</button></div>';
  $('#pv').onclick=function(){if(pv)go(pv.id)};$('#nx').onclick=function(){if(nx)go(nx.id)};
  $('#ok').onclick=function(){read[c.id]=1;save();try{window.parent.postMessage({hb:{read:Object.keys(read).length,total:HB.length}},'*')}catch(x){}if(nx)go(nx.id);else go('')};window.scrollTo(0,0)}
 function all(){view='*';$('#ttl').textContent='现场基础教材 · 全部';$('#all').style.display='none';$('#app').innerHTML=HB.map(chapter).join('<hr style="border:0;border-top:1px solid var(--line);margin:34px 0">');window.scrollTo(0,0)}
 function go(id){try{history.replaceState(null,'',id?'#'+id:location.pathname+location.search)}catch(x){}route(id)}
-function route(id){if(id==='*'||id==='all')all();else if(id)show(id);else home()}
-document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('.ch');if(b)go(b.dataset.id)});
+function route(id){if(id==='exam')exam();else if(id==='*'||id==='all')all();else if(id)show(id);else home()}
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('.ch');if(b)return go(b.dataset.id);
+ var j=ev.target.closest&&ev.target.closest('.jump button');if(j){var h=j.closest('article').querySelector('.'+j.dataset.to);if(h)(j.dataset.to==='terms'?h.closest('.tw'):h).scrollIntoView({behavior:'smooth',block:'start'})}});
+$('#theme').onclick=function(){var r=document.documentElement,l=r.getAttribute('data-theme')!=='light';if(l)r.setAttribute('data-theme','light');else r.removeAttribute('data-theme');try{localStorage.setItem('lrd_hb_theme',l?'light':'dark')}catch(x){}};
 $('#back').onclick=function(){if(view)go('');else if(window.parent!==window)window.parent.postMessage({go:'hub'},'*');else if(!document.documentElement.hasAttribute('data-offline'))location.href='index.html';else {go('');$('#q').focus()}};
-$('#all').onclick=function(){go('all')};
+$('#all').onclick=function(){$('#back').style.display='';go('all')};
 window.addEventListener('hashchange',function(){route(location.hash.slice(1))});
 route(location.hash.slice(1));
 window.__hb={F:F,HB:HB};
