@@ -78,6 +78,8 @@ async function visit(page, address, seen) {
     });
     page.on('requestfailed', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/') && !/ERR_ABORTED/.test(r.failure()?.errorText || '')) seen.push({ kind: 'request_lost', text: `${r.method()} ${u.pathname} ${r.failure()?.errorText || ''}` }); });
     await page.goto(BASE + '/login');
+    // without the built pages the server answers every address with a line of JSON, and each one would count as 「fine」
+    if (!await page.waitForSelector('#root > *', { timeout: 15000 }).catch(() => null)) throw new Error(`${BASE} does not serve the pages: build them first (cd frontend && npm ci && npm run build)`);
     const signedIn = await page.evaluate(async ([u, p]) => (await fetch('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) })).status, [username, ACCOUNTS.password]);
     const entry = { username, signed_in: signedIn, pages: [] };
     result.roles[role] = entry;
