@@ -5,6 +5,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { openFile } from './PersonnelFile.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
+import Handbook from '../components/Handbook.jsx';
 
 const P = '/api/v1/personnel';
 const SK = '/api/v1/skills';
@@ -79,7 +80,9 @@ export default function Sop({ token, user }) {
       steps: (body.steps?.length ? body.steps : []).map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })).length
         ? body.steps.map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })) : [EMPTY_STEP()],
       flowchart: (body.flowchart || []).map((item, i) => ({ ...item, key: item.key || `legacy-flow-${i}` })),
-      media: s.media || [] });
+      media: s.media || [],
+      // 教材格式 (components/Handbook.jsx): the blocks are edited as text and travel with every save
+      handbook: body.handbook || null, handbookText: body.handbook ? JSON.stringify(body.handbook.blocks || [], null, 1) : '' });
   };
 
   return (
@@ -170,6 +173,22 @@ export default function Sop({ token, user }) {
   );
 }
 
+/** 教材格式的草稿：左边改内容块（JSON），随时看员工会看到的样子。 */
+function HandbookDraft({ chapter, text, onText }) {
+  const [preview, setPreview] = useState(true);
+  let blocks = null;
+  try { const parsed = JSON.parse(text); if (Array.isArray(parsed)) blocks = parsed; } catch { /* shown below */ }
+  return <div className="mz-card" style={{ display: 'grid', gap: 9 }}>
+    <div className="mz-actions" style={{ justifyContent: 'space-between' }}><b>教材内容</b>
+      <div className="mz-seg"><button className={preview ? 'on' : ''} onClick={() => setPreview(true)}>预览</button><button className={!preview ? 'on' : ''} onClick={() => setPreview(false)}>修改内容</button></div></div>
+    <div className="mz-hint">这是「教材」格式的 SOP：图文、表格和三语用语按内容块显示。审核时对照客户当期的入仓要求和现场实际，改完再发布。</div>
+    {preview ? (blocks ? <Handbook chapter={{ ...chapter, blocks }} /> : <div className="mz-muted" style={{ color: 'var(--rd)' }}>内容不是有效的 JSON，回到「修改内容」改好。</div>)
+      : <><div className="mz-muted">一行一个内容块：["p", 文字]、["ul", [条目…]]、["tb", 表头, 行…]、["fig", 图名, 参数, 图注]、["warn", 文字]、["tip", 文字]、["terms", [[中文, 德语, 英语]…]]、["photo", [照片说明…]]、["src", [[标题, 网址]…]]。图名只能用已有的示意图。</div>
+        <textarea className="mz-input" spellCheck={false} style={{ height: 360, padding: 10, fontFamily: 'ui-monospace, Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.5 }} value={text} onChange={e => onText(e.target.value)} />
+        {!blocks && <div className="mz-muted" style={{ color: 'var(--rd)' }}>现在的内容不是有效的 JSON 列表，保存不了。</div>}</>}
+  </div>;
+}
+
 function SopReader({ sop, token, onClose, onAck }) {
   const showToast = useToast();
   const body = decode(sop.content);
@@ -178,12 +197,15 @@ function SopReader({ sop, token, onClose, onAck }) {
       <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{sop.title}</div><div className="mz-muted" style={{ marginTop: 2 }}>{`${CAT[sop.category]} · ${sop.code || sop.revision?.sop_code} · 第 ${sop.revision?.revision_no ?? sop.version} 版${sop.revision?.change_note ? ` · 本版：${sop.revision.change_note}` : ''}`}</div></div>
         <button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
       <div className="mz-drawer-b">
-        {sop.description && <div className="mz-muted">{sop.description}</div>}
+        {sop.description && !body.handbook && <div className="mz-muted">{sop.description}</div>}
         {sop.file && <button className="mz-btn" style={{ alignSelf: 'flex-start' }} onClick={() => openFile(`${P}/sop/${sop.id}/file`, token).catch(e => showToast(e.message, 'err'))}>打开附件：{sop.file.filename}</button>}
-        {body.intro && <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 13 }}>{body.intro}</div>}
-        <MediaGallery items={(sop.media || []).filter(x => !x.step_key)} sopId={sop.id} token={token} />
+        {body.handbook ? <>
+          <Handbook chapter={body.handbook} />
+          <MediaGallery items={sop.media || []} sopId={sop.id} token={token} />
+        </> : body.intro && <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 13 }}>{body.intro}</div>}
+        {!body.handbook && <MediaGallery items={(sop.media || []).filter(x => !x.step_key)} sopId={sop.id} token={token} />}
         {body.flowchart?.length > 0 && <FlowDiagram nodes={body.flowchart} />}
-        {body.steps?.map((step, i) => <section key={step.key || i} className="mz-card" style={{ padding: 14 }}>
+        {!body.handbook && body.steps?.map((step, i) => <section key={step.key || i} className="mz-card" style={{ padding: 14 }}>
           <div style={{ fontWeight: 700, marginBottom: 6 }}>步骤 {i + 1}：{step.title}</div><div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>{step.instruction}</div>
           <MediaGallery items={(sop.media || []).filter(x => x.step_key === step.key)} sopId={sop.id} token={token} />
           {step.check && <div className="mz-hint"><b>检查点：</b>{step.check}</div>}{step.evidence && <div className="mz-muted"><b>完成凭证：</b>{step.evidence}</div>}
@@ -272,11 +294,17 @@ function SopEditor({ init, token, onClose, onSaved }) {
       showToast('请完成基本信息、操作步骤和岗位范围', 'err'); setStep(0); return;
     }
     if (publish && f.id && !f.unpublished && pub.change_class !== 'minor' && !pub.note.trim()) { showToast('大改 / 安全相关请写明改了什么', 'err'); setStep(3); return; }
+    let handbook = null;
+    if (f.handbook) {
+      // 教材: the blocks come back from the text box; the server checks their shape and refuses what it cannot render
+      try { handbook = { ...f.handbook, blocks: JSON.parse(f.handbookText) }; }
+      catch { showToast('教材内容不是有效的 JSON，改好再保存', 'err'); setStep(1); return; }
+    }
     setBusy(true);
     try {
       const fd = new FormData();
       ['title', 'category', 'language', 'warehouse_code', 'description', 'code'].forEach(k => fd.append(k, f[k] ?? ''));
-      fd.append('content', JSON.stringify({ format: 'shenyisop-v1', intro: f.intro || '', steps: f.steps, flowchart: f.flowchart || [], audience_roles: f.audience_roles }));
+      fd.append('content', JSON.stringify({ format: 'shenyisop-v1', intro: f.intro || '', steps: f.steps, flowchart: f.flowchart || [], audience_roles: f.audience_roles, ...(handbook ? { handbook } : {}) }));
       fd.append('required', f.required ? 'true' : 'false');
       if (f.id) fd.append('is_active', f.is_active ? 'true' : 'false');
       if (file) fd.append('file', file);
@@ -338,8 +366,9 @@ function SopEditor({ init, token, onClose, onSaved }) {
           <div className="mz-field"><label>用途与适用场景</label><input className="mz-input" value={f.description} onChange={e => set('description', e.target.value)} placeholder="谁在什么情况下使用这份 SOP" /></div>
           <div className="mz-field"><label>目的、前置条件或补充说明</label><textarea className="mz-input" style={{ height: 100, padding: 10 }} value={f.intro} onChange={e => set('intro', e.target.value)} /></div>
         </>}
+        {step === 1 && f.handbook && <HandbookDraft chapter={f.handbook} text={f.handbookText} onText={v => set('handbookText', v)} />}
         {step === 1 && <>
-          <div className="mz-hint">按现场实际执行顺序填写。每步需有明确动作；检查点和完成凭证可选。</div>
+          <div className="mz-hint">{f.handbook ? '下面的步骤是教材里的现场要点，派工和仓库系统读的是这些步骤；员工看到的是上面的教材。' : ''}按现场实际执行顺序填写。每步需有明确动作；检查点和完成凭证可选。</div>
           {f.steps.map((s, i) => <div key={s.key || i} className="mz-card" style={{ display: 'grid', gap: 9 }}>
             <div className="mz-actions" style={{ justifyContent: 'space-between' }}><b>步骤 {i + 1}</b><div className="mz-actions">
               <button className="mz-btn mz-btn-s" disabled={i === 0} onClick={() => { const a = [...f.steps]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; set('steps', a); }}>上移</button>

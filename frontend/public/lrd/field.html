@@ -1104,9 +1104,11 @@ function crewTick(c,dt){
   if(s.type==='unload'&&c.role==='door'){if(!s.sopDone)return;
     /* 门口没活时不干等：进柜帮着卸；手上有货先送完 */
     if(!c.box&&!c.goal){if(crewDoor(c,dt,true))return;if(!unloadHasBox(s)){moveTo(c,{x:-1.2,z:.9},dt);return}coopSay(c,s,'门口暂时没活，进柜帮着卸',false)}
-  }else if(s.type==='unload'&&!c.box&&!c.goal&&s.sopDone&&(c.wrapT>0||unloadCover(c,s))){
+  }else if(s.type==='unload'&&!c.box&&(!c.goal||c.blk)&&s.sopDone&&(c.wrapT>0||unloadCover(c,s))){
+    c.goal=null;var wrapping=c.wrapT>0;
     /* 你在门口但 5 秒没动、满板和待运托盘堆住了：柜里的人先出来顶一下 */
-    if(!(c.wrapT>0))coopSay(c,s,'门口堆住了，我先出来打膜送位',true);crewDoor(c,dt,true);return}
+    if(!(c.wrapT>0))coopSay(c,s,'门口堆住了，我先出来打膜送位',true);crewDoor(c,dt,true);
+    if(wrapping&&!(c.wrapT>0))s.crew.forEach(function(o){o.blk=0});return}
   if(s.type==='unload'){
     if(!s.sopDone)return;
     if(!c.box){
@@ -1182,7 +1184,9 @@ function meIdle(s){var now=s.time0-s.time,k=s.mine+'|'+(s.hand?1:0)+'|'+(s.haule
 function behind(s){var now=s.time0-s.time;return s.total&&now>20&&(s.total-s.left)/s.total<now/s.time0*.9}
 function coopSay(c,s,msg,forMe){var now=s.time0-s.time;if(c.sayAt!=null&&now-c.sayAt<15&&c.sayM===msg)return;c.sayAt=now;c.sayM=msg;s.coop=(s.coop||0)+1;if(forMe){s.covered=(s.covered||0)+1;if(s.covered===1)toast(c.name+'：你那边堆住了，我先顶上','n',2600)}feed(c.name+'：'+msg,'n')}
 function unloadHasBox(s){for(var cc=0;cc<4;cc++)for(var r=0;r<5;r++)if(s.stacks[cc][r].length&&accessible(cc,r))return true;return false}
-function unloadDoorWork(s){return s.waits.some(function(x){return !x.haulBy})||s.pals.some(function(p){return p.slot&&!p.wrapped&&(p.n>=8||(p.n>0&&s.left===0))})}
+/* 柜里的人没地方放货（旁边堆满、没有满板）也算门口有活：要有人把零托打膜运走 */
+function unloadJam(s){return s.side.n>=4&&s.crew.some(function(x){return x.blk})&&s.pals.some(function(p){return p.slot&&p.n>0&&!p.wrapped})}
+function unloadDoorWork(s){return unloadJam(s)||s.waits.some(function(x){return !x.haulBy})||s.pals.some(function(p){return p.slot&&!p.wrapped&&(p.n>=8||(p.n>0&&s.left===0))})}
 function unloadCover(c,s){if(s.myRole!=='door'||!unloadDoorWork(s))return false;if(s.crew.some(function(o){return o!==c&&(o.wrapT>0||o.haul)}))return false;return meIdle(s)>=(behind(s)?2:5)}
 function crewDoor(c,dt,probe){
   var s=S,pl;

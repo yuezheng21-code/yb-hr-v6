@@ -1,3 +1,6 @@
+/* 字体随包自带（SIL OFL 1.1，见 fonts/），不再向 Google 请求 */
+@font-face{font-family:"Saira Condensed";font-weight:600;font-style:normal;font-display:swap;src:url(fonts/saira-condensed-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Saira Condensed";font-weight:800;font-style:normal;font-display:swap;src:url(fonts/saira-condensed-latin-800-normal.woff2) format("woff2")}
 /* 石墨 · 琥珀：高级工业风。所有模块共用，叠在各自样式后面 */
 :root{
   --amb:#f5b400;--amb2:#ffd666;--g0:#0e1013;--g1:#15181c;--g2:#1d2126;--g3:#272c32;
