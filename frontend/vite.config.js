@@ -41,7 +41,8 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,webmanifest}'],
         // 培训游戏 (public/lrd, about 3.6 MB with its 3D model): opened online from /training-game, never part of the
         // offline app shell
-        globIgnores: ['lrd/**'],
+        // the Chinese and Arabic fonts are about 5 MB in 100 pieces: a page loads the few it needs (kept below, see 'fonts-v1')
+        globIgnores: ['lrd/**', 'assets/noto-sans-*.woff2'],
         // The offline app shell includes the reviewed four-language catalog. Keep the cap explicit so a
         // translated workflow is still precached; 3 MiB remains a hard build-time ceiling for the main chunk.
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
@@ -96,12 +97,12 @@ export default defineConfig({
             },
           },
           {
-            // Google Fonts — cache-first (static assets, very long TTL)
-            urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\//,
+            // the pieces of our own fonts a page has used — cache-first (hashed names, they never change)
+            urlPattern: /\/assets\/noto-sans-[^/]+\.woff2$/,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'google-fonts-v1',
-              expiration: { maxEntries: 20, maxAgeSeconds: 365 * 24 * 60 * 60 },
+              cacheName: 'fonts-v1',
+              expiration: { maxEntries: 150, maxAgeSeconds: 365 * 24 * 60 * 60 },
               cacheableResponse: { statuses: [0, 200] },
             },
           },

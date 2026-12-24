@@ -1,6 +1,6 @@
 /* Text follows the reader; identifiers, QR codes, dates in form controls and amounts keep their semantics. */
 html[lang="ar"] body, html[lang="ar"] .lp, html[lang="ar"] .lg {
-  font-family: 'Noto Sans Arabic', Tahoma, Arial, sans-serif;
+  font-family: 'Noto Sans Arabic Variable', Tahoma, Arial, sans-serif;
   letter-spacing: normal;
 }
 html[lang="ar"] :is(button, input, select, textarea) { font-family: inherit; letter-spacing: normal; }

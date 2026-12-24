@@ -2,6 +2,10 @@ import React from 'react';
 import './services/install.js';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
+// the fonts come from our own server (a font service would get every visitor's address)
+import '@fontsource-variable/outfit';
+import '@fontsource-variable/noto-sans-sc';
+import '@fontsource-variable/noto-sans-arabic';
 import './styles/theme.css';
 import './styles/minimal.css';
 import './styles/shenyi.css';
