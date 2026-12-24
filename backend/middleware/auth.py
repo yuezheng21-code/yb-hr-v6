@@ -126,7 +126,8 @@ def get_current_user(
             request.state.acting_id = user._acting["id"]
     # attributed in the working-time journal ("hr@acting#12" while switched)
     db.info["actor"] = (user.username, f"{user.role}@acting#{request.state.acting_id}" if request.state.acting_id else user.role)
-    if user.role == "client" and not request.url.path.startswith(CLIENT_ALLOWED_PREFIXES):
+    # the path the router matched, never request.url.path: that one is rebuilt from the Host header, which the caller writes
+    if user.role == "client" and not request.scope["path"].startswith(CLIENT_ALLOWED_PREFIXES):
         raise HTTPException(status_code=403, detail="Client accounts can only access the warehouse dashboard")
     return user
 
