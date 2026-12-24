@@ -30,12 +30,12 @@ OPEN_END = "\x01"
 
 def server_routes() -> list[list[str]]:
     """Every interface as its list of path segments; a parameter is '*', a parameter that takes the rest is '**'."""
-    from fastapi.routing import APIRoute
+    from fastapi.routing import APIRoute, iter_route_contexts
     from backend.main import app
 
     routes = []
-    for route in app.routes:
-        if isinstance(route, APIRoute) and route.path.startswith("/api/"):
+    for route in iter_route_contexts(app.routes):
+        if isinstance(route.original_route, APIRoute) and route.path.startswith("/api/"):
             routes.append(["**" if seg.endswith(":path}") else "*" if "{" in seg else seg for seg in route.path.strip("/").split("/")])
     return routes
 

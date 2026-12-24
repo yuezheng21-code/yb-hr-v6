@@ -318,8 +318,9 @@ class RosterDownlinkTests(unittest.TestCase):
         self.assertEqual({r["warehouse_code"] for r in mine("w_placed")}, {"W1"})
 
     def test_mine_is_served_under_wms_links(self):
+        from fastapi.routing import iter_route_contexts
         from backend.main import app
-        paths = {getattr(r, "path", None): r for r in app.routes}
+        paths = {r.path: r for r in iter_route_contexts(app.routes)}
         self.assertIn("/api/v1/wms-links/mine", paths)
         self.assertEqual(paths["/api/v1/wms-links/mine"].endpoint, wl.my_wms_links)
 

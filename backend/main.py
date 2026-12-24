@@ -188,6 +188,9 @@ app = FastAPI(
     version="7.0.0",
     lifespan=lifespan,
     default_response_class=SafeJSONResponse,
+    # JSON sent without a Content-Type is read as before: the framework's newer default refuses it (422), and the systems
+    # of customers that push to us are not ours to change
+    strict_content_type=False,
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,

@@ -223,8 +223,9 @@ class RosterSwitchTests(Fixture):
             self.assertNotIn("roster", self.snap(), raw)
 
     def test_routes(self):
+        from fastapi.routing import iter_route_contexts
         from backend.main import app
-        have = {(m, getattr(r, "path", "")) for r in app.routes for m in getattr(r, "methods", ())}
+        have = {(m, r.path) for r in iter_route_contexts(app.routes) for m in r.methods or ()}
         self.assertIn(("GET", "/api/v1/wms/roster-sync"), have)
         self.assertIn(("PUT", "/api/v1/wms/roster-sync"), have)
 

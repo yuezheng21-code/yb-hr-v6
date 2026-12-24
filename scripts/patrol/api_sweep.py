@@ -27,12 +27,12 @@ OUTSIDE = ("worker", "client", "sup")
 
 
 def read_interfaces() -> list[str]:
-    from fastapi.routing import APIRoute
+    from fastapi.routing import APIRoute, iter_route_contexts
     from backend.main import app
 
     paths = set()
-    for route in app.routes:
-        if isinstance(route, APIRoute) and "GET" in route.methods and "{" not in route.path and route.path.startswith("/api/"):
+    for route in iter_route_contexts(app.routes):
+        if isinstance(route.original_route, APIRoute) and "GET" in route.methods and "{" not in route.path and route.path.startswith("/api/"):
             paths.add(route.path)
     return sorted(paths)
 
