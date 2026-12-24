@@ -135,13 +135,18 @@ def _apply_lines(db: Session, user: User, row: InboundOrder, lines: list[Inbound
 
 
 @router.get("/inbound")
-def list_inbound(status: str = "", client_code: str = "", user: User = Depends(current_user), db: Session = Depends(db_session)):
+def list_inbound(status: str = "", client_code: str = "", user: User = Depends(current_user), db: Session = Depends(db_session),
+                 inbound_type: str = "", carrier: str = ""):
     stmt = select(InboundOrder).where(InboundOrder.tenant_id == user.tenant_id)
     code = client_scope(user, client_code)
     if code:
         stmt = stmt.where(InboundOrder.client_code == code)
     if status:
         stmt = stmt.where(InboundOrder.status == status)
+    if inbound_type:
+        stmt = stmt.where(InboundOrder.inbound_type == inbound_type)
+    if carrier:
+        stmt = stmt.where(InboundOrder.carrier == carrier)
     return [inbound_dict(db, x) for x in db.scalars(stmt.order_by(InboundOrder.created_at.desc()).limit(500)).all()]
 
 

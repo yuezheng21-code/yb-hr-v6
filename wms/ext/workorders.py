@@ -636,6 +636,7 @@ def template(system_id: str = "", aueg: bool = False, user: User = Depends(requi
 
 @router.get("/work-orders")
 def list_work_orders(status: str = "", system_id: str = "", owner_code: str = "", q: str = "", limit: int = 500,
+                     task_type: str = "", delivery_model: str = "", priority: str = "",
                      user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     stmt = select(WorkOrder).where(WorkOrder.tenant_id == user.tenant_id)
     if status:
@@ -644,6 +645,12 @@ def list_work_orders(status: str = "", system_id: str = "", owner_code: str = ""
         stmt = stmt.where(WorkOrder.external_system_id == system_id)
     if owner_code:
         stmt = stmt.where(WorkOrder.owner_code == owner_code)
+    if task_type:
+        stmt = stmt.where(WorkOrder.task_type == task_type)
+    if delivery_model:
+        stmt = stmt.where(WorkOrder.delivery_model == delivery_model)
+    if priority:
+        stmt = stmt.where(WorkOrder.priority == priority)
     if q.strip():
         stmt = stmt.where(WorkOrder.external_doc_no.contains(q.strip()))
     rows = list(db.scalars(stmt.order_by(WorkOrder.received_at.desc()).limit(max(1, min(limit, 2000)))).all())

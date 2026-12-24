@@ -1,8 +1,8 @@
 /* Segen WMS service worker: the pages and their scripts open instantly and still open with a weak
    signal; API calls always go to the server (never answered from a cache: stock and orders must be
    live). Bump VERSION when the static files change shape. */
-const VERSION = 'wms-shell-v1';
-const SHELL = ['/', '/pda', '/console', '/oms', '/static/v2.css', '/static/viz.css', '/static/v2.js', '/static/scan.js', '/static/icons.js',
+const VERSION = 'wms-shell-v2';
+const SHELL = ['/', '/pda', '/console', '/oms', '/static/v2.css', '/static/viz.css', '/static/v2.js', '/static/flow-desk.js', '/static/launch.js', '/static/scan.js', '/static/icons.js',
   '/static/viz.js', '/static/icons/icon-192.png'];
 
 self.addEventListener('install', e => {

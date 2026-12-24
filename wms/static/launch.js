@@ -4,16 +4,18 @@
   const {$, $$, esc, get, put, run} = W;
   // [view, label, icon, adminOnly]
   const MODULES = [
-    ['总览', [['home', '应用中心', 'layout-grid'], ['live', '实时作业看板', 'chart-line'], ['dash', '数据看板', 'chart-column'], ['exc', '异常中心', 'triangle-alert']]],
-    ['作业中枢', [['workorders', '工单中枢', 'clipboard-list'], ['womap', '工单映射 / 外部系统', 'plug', 1], ['hrsync', 'HR 下发 / 资质门禁', 'users']]],
-    ['入库', [['bookings', '入仓预约', 'calendar-clock'], ['yard', '月台实时监控', 'truck'], ['inbound', '入库单 / 收货', 'package-plus'], ['unplanned', '无预报来货', 'circle-help'], ['putaway', '上架任务', 'arrow-up-to-line']]],
-    ['快拆 / 转运', [['tl', '快拆柜', 'container'], ['tlplans', '出库计划', 'route'], ['tlloads', '装车记录', 'forklift'], ['tlstats', '统计对比', 'chart-line']]],
-    ['出库', [['orders', '订单 / 审单', 'clipboard-list'], ['waves', '波次拣货', 'shopping-cart'], ['pack', '打包复核', 'package-check'], ['manifest', '出库交接', 'handshake']]],
-    ['逆向 & 增值', [['returns', '退货 / 无主件', 'undo-2'], ['runits', '退货逐件', 'scan-barcode', 1], ['ruapprove', '销毁 / 拆件审批', 'clipboard-check', 1],
-      ['gradestd', '等级标准', 'scale', 1], ['vas', '增值服务', 'tag']]],
-    ['库存', [['locmap', '库位架构图', 'warehouse'], ['stock', '库存查询', 'search'], ['invops', '移库 / 冻结 / 销毁', 'arrow-left-right'], ['counts', '盘点', 'clipboard-check'], ['flow', '盘点差异审核', 'scale'], ['replenish', '拣货位补货', 'refresh-cw'], ['locations', '库位管理', 'layers'], ['reports', '库龄 / 效期 / 流水', 'hourglass']]],
-    ['计费 & 主数据', [['clients', '客户 / 余额', 'users', 1], ['billing', '费用 / 账单', 'receipt', 1], ['feevoid', '待作废的卖家费用', 'receipt', 1], ['prices', '报价 / 物流渠道', 'badge-euro', 1], ['skus', '商品资料', 'box'], ['labels', '标签 / 打印机', 'printer']]],
-    ['系统 / 集成', [['integrations', '物流商 / 平台 / 开放 API', 'plug', 1], ['tasks', 'ERP 作业指令', 'send'], ['bulk', '批量导入导出', 'file-spreadsheet', 1], ['history', '作业记录', 'history'], ['settings', '账号 / ERP / 演示数据', 'settings', 1]]],
+    ['作业总览', [['home', '应用中心', 'layout-grid'], ['live', '实时作业看板', 'chart-line'], ['dash', '数据看板', 'chart-column'], ['exc', '异常中心', 'triangle-alert'], ['history', '作业记录', 'history']]],
+    ['接单与工单', [['workorders', '工单中枢', 'clipboard-list'], ['tasks', 'ERP 作业指令', 'send'], ['womap', '工单映射 / 外部系统', 'plug', 1], ['hrsync', 'HR 下发 / 资质门禁', 'users']]],
+    ['预约与收货', [['bookings', '入仓预约', 'calendar-clock'], ['yard', '月台实时监控', 'truck'], ['inbound', '入库单 / 收货', 'package-plus'], ['unplanned', '无预报来货', 'circle-help'], ['putaway', '上架任务', 'arrow-up-to-line']]],
+    ['在库与补货', [['stock', '库存查询', 'search'], ['locmap', '库位架构图', 'warehouse'], ['invops', '移库 / 冻结 / 销毁', 'arrow-left-right'], ['replenish', '拣货位补货', 'refresh-cw'], ['counts', '盘点', 'clipboard-check'], ['flow', '盘点差异审核', 'scale'], ['reports', '库龄 / 效期 / 流水', 'hourglass']]],
+    ['快拆与中转', [['tl', '快拆柜', 'container'], ['tlplans', '出库计划', 'route'], ['tlloads', '装车记录', 'forklift'], ['tlstats', '统计对比', 'chart-line']]],
+    ['订单与出库', [['orders', '订单 / 审单', 'clipboard-list'], ['waves', '波次拣货', 'shopping-cart'], ['pack', '打包复核', 'package-check']]],
+    ['发运交接', [['manifest', '出库交接', 'handshake']]],
+    ['退货与质检', [['returns', '退货 / 无主件', 'undo-2'], ['runits', '退货逐件', 'scan-barcode', 1], ['gradestd', '等级标准', 'scale', 1], ['ruapprove', '销毁 / 拆件审批', 'clipboard-check', 1]]],
+    ['增值作业', [['vas', '增值服务', 'tag']]],
+    ['渠道与结算', [['prices', '报价 / 物流渠道', 'badge-euro', 1], ['clients', '客户 / 余额', 'users', 1], ['billing', '费用 / 账单', 'receipt', 1], ['feevoid', '待作废的卖家费用', 'receipt', 1]]],
+    ['仓库与基础资料', [['locations', '库位管理', 'layers'], ['skus', '商品资料', 'box'], ['labels', '标签 / 打印机', 'printer']]],
+    ['系统与对接', [['integrations', '物流商 / 平台 / 开放 API', 'plug', 1], ['bulk', '批量导入导出', 'file-spreadsheet', 1], ['settings', '账号 / ERP / 演示数据', 'settings', 1]]],
   ];
   const BY_VIEW = Object.fromEntries(MODULES.flatMap(([, items]) => items.map(([v, label, icon, adminOnly]) => [v, {v, label, icon, adminOnly: !!adminOnly}])));
   let admin = false, show = null, saved = null, draft = null, dragging = null;
@@ -86,6 +88,10 @@
         <div class="tg-head">${editing ? `<input class="tg-name" data-g="${gi}" value="${esc(g.group)}" maxlength="20"><button class="sm" data-up="${gi}">↑</button><button class="sm" data-down="${gi}">↓</button>${g.items.length ? '' : `<button class="sm" data-del="${gi}">删除空分组</button>`}`
           : `<b>${esc(g.group)}</b>`}<span class="muted">${g.items.length} 项</span></div>
         <div class="tgrid">${g.items.map(v => tile(v)).join('')}${editing && !g.items.length ? '<div class="empty">把图标拖到这里</div>' : ''}</div></section>`).join('')}`;
+    if (!editing) {
+      const allowed = new Set(groups.flatMap(g => g.items));
+      W.flowDesk.mount($('#main .bar'), v => allowed.has(v) && BY_VIEW[v].label, show);
+    }
     $$('#main .tile25').forEach(b => {
       b.onclick = () => { if (draft === null) show(b.dataset.v); };
       b.ondragstart = () => { dragging = b.dataset.v; b.classList.add('dragging'); };

@@ -55,6 +55,7 @@ const Performance = lazyPage(() => import('./pages/Performance.jsx'));
 const PersonnelFile = lazyPage(() => import('./pages/PersonnelFile.jsx'));
 const Templates = lazyPage(() => import('./pages/Templates.jsx'));
 const Sop = lazyPage(() => import('./pages/Sop.jsx'));
+const TrainingGame = lazyPage(() => import('./pages/TrainingGame.jsx'));
 const Landing = lazyPage(() => import('./pages/Landing.jsx'));
 const Leads = lazyPage(() => import('./pages/Leads.jsx'));
 const CustomerProjects = lazyPage(() => import('./pages/CustomerProjects.jsx'));
@@ -119,7 +120,7 @@ const PATH_TO_KEY = {
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
   '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace', '/admin-flows': 'admin_flows',
   '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/cost-model': 'cost_model', '/staffing': 'staffing',
-  '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/sla-reports': 'sla_reports', '/ausbildung': 'ausbildung', '/skills': 'skills','/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
+  '/templates': 'templates', '/sop': 'sop', '/training-game': 'training_game', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/sla-reports': 'sla_reports', '/ausbildung': 'ausbildung', '/skills': 'skills','/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/permission-delegation': 'permission_delegation',
   '/role-confirm': 'role_confirm',
@@ -194,6 +195,7 @@ const AppRoutes = memo(function AppRoutes({ loc, token, user }) {
     <Route path="/customer-projects" element={<ProtectedRoute><CustomerProjects {...props} /></ProtectedRoute>} />
     <Route path="/templates" element={<ProtectedRoute><Templates {...props} /></ProtectedRoute>} />
     <Route path="/sop" element={<ProtectedRoute><Sop {...props} /></ProtectedRoute>} />
+    <Route path="/training-game" element={<ProtectedRoute><TrainingGame {...props} /></ProtectedRoute>} />
     <Route path="/timesheets" element={<ProtectedRoute><Timesheets {...props} /></ProtectedRoute>} />
     <Route path="/clock-cases" element={<ProtectedRoute><ClockCorrectionCases {...props} /></ProtectedRoute>} />
     <Route path="/clock-corrections" element={<ProtectedRoute><ClockCorrectionDesk {...props} /></ProtectedRoute>} />

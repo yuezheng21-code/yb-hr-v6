@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, CheckCircle2, ChevronRight, Clock3, FileText, Trash2, Undo2 } from 'lucide-react';
+import MaterialUpload from '../components/MaterialUpload.jsx';
+import { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, ChevronRight, Clock3, FileText, Trash2, Undo2 } from 'lucide-react';
 import { api, fetchBlob } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -93,7 +94,6 @@ function Item({ item, token, base, onChange, forPerson }) {
   const [values, setValues] = useState(item.values || {});
   const [remark, setRemark] = useState(item.remark || '');
   const [busy, setBusy] = useState(false);
-  const picker = useRef(null);
   useEffect(() => { setValues(item.values || {}); setRemark(item.remark || ''); setAgain(false); }, [item.status, item.submitted_at]); // eslint-disable-line react-hooks/exhaustive-deps
   const done = item.status === 'accepted' || item.status === 'not_applicable';
   // handed in for somebody: what is with HR is not shown again, so it is not re-entered by accident either
@@ -102,12 +102,6 @@ function Item({ item, token, base, onChange, forPerson }) {
   const noPermit = item.code === 'permit' && values.permit_type === 'not_required';
   const fields = item.fields.filter(field => !(noPermit && field.name !== 'permit_type'));
   const run = async work => { setBusy(true); try { onChange(await work()); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); } };
-  const upload = file => run(async () => {
-    const form = new FormData(); form.append('file', file);
-    const r = await fetch(`${base}/items/${item.code}/files`, { method: 'POST', body: form, credentials: 'same-origin', headers: token ? { Authorization: 'Bearer ' + token } : {} });
-    if (!r.ok) throw new Error(ui((await r.json().catch(() => ({}))).detail || '上传失败，请再试一次'));
-    return r.json();
-  });
   // said in the person's language before the request goes out (the server checks again)
   const submit = () => {
     const lacking = fields.filter(field => field.required && !String(values[field.name] ?? '').trim());
@@ -155,12 +149,8 @@ function Item({ item, token, base, onChange, forPerson }) {
                   onClick={() => run(() => api(`${base}/items/${item.code}/files/${file.id}`, { method: 'DELETE', token }))}><Trash2 size={13} /></button>
               </div>
             ))}
-            {(item.files || []).length < item.max_files && <>
-              <input ref={picker} type="file" accept="image/*,application/pdf" hidden
-                onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) upload(file); }} />
-              <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => picker.current?.click()}
-                style={{ justifySelf: 'start', display: 'inline-flex', alignItems: 'center', gap: 6 }}><Camera size={14} />{ui('拍照 / 选文件')}</button>
-            </>}
+            <MaterialUpload item={item} token={token} busy={busy} run={run}
+              endpoint={`${base}/items/${item.code}/files`} label={ui('拍照 / 选文件')} />
           </div>
         )}
         <label style={{ display: 'grid', gap: 4 }}>

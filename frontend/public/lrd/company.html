@@ -1,0 +1,1625 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>莱茵渡人力经营</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* 夜班调度室：钢灰底、警示黄、P1–P9 职级色带。人员一律画成工牌，这是唯一的强调；其余保持安静。
+     布局：顶部 HUD → 中间分页 → 底部分页栏 + 「结束本周」 */
+  color-scheme: dark;
+  --bg:#17191d;
+  --panel:#22262c;
+  --panel2:#2c3138;
+  --line:#3a4048;
+  --ink:#eef1f4;
+  --muted:#98a1ab;
+  --hazard:#ffc21a;
+  --ok:#43d17c;
+  --warn:#ff9f2e;
+  --bad:#ff5b4d;
+  --paper:#f4f3ee;
+  --display:"Saira Condensed","DIN Condensed","Arial Narrow",sans-serif;
+  --body:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --p1:#8b95a1;--p2:#5fa8d3;--p3:#3fbf8f;--p4:#ffc21a;--p5:#ff8a3d;--p6:#ff6b6b;--p7:#c77dff;--p8:#9b8cff;--p9:#f1f3f5;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:14px;line-height:1.45;-webkit-tap-highlight-color:transparent;overflow:hidden}
+button,select{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer;touch-action:manipulation}
+button:focus-visible,select:focus-visible{outline:2px solid var(--hazard);outline-offset:2px}
+.num{font-family:var(--display);font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.muted{color:var(--muted)}
+.good{color:var(--ok)}.warnc{color:var(--warn)}.badc{color:var(--bad)}
+
+#app{height:100%;max-width:520px;margin:0 auto;display:flex;flex-direction:column}
+
+/* HUD */
+#hud{flex:0 0 auto;display:grid;grid-template-columns:auto minmax(0,1.55fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:6px;align-items:end;padding:10px 14px 8px;border-bottom:1px solid var(--line)}
+#hud .c{display:flex;flex-direction:column;min-width:0}
+#hud .k{font-size:10.5px;color:var(--muted);white-space:nowrap}
+#hud .v{font-family:var(--display);font-weight:800;font-size:20px;overflow:hidden;text-overflow:ellipsis;line-height:1.05;font-variant-numeric:tabular-nums;white-space:nowrap}
+#hud .wk{padding-right:6px;border-right:1px solid var(--line)}
+#hud .wk .v{font-size:25px;color:var(--hazard)}
+#hud .wk .v small{font-size:13px;color:var(--muted)}
+
+/* 主区域 */
+#main{flex:1 1 auto;overflow-y:auto;padding:12px 14px 18px;display:flex;flex-direction:column;gap:12px;-webkit-overflow-scrolling:touch}
+h2{font-size:15px;font-weight:700;display:flex;align-items:baseline;gap:8px;text-wrap:balance}
+h2 .muted{font-size:12px;font-weight:400}
+.sec{display:flex;flex-direction:column;gap:8px}
+.card{background:var(--panel);border-radius:10px;padding:11px 12px;display:flex;flex-direction:column;gap:8px;border:1px solid transparent}
+.card.alert{border-color:var(--bad)}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.row.sp{justify-content:space-between}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:var(--panel2);color:var(--muted);white-space:nowrap}
+.tag.wv{background:#24405e;color:#bcd8f5}
+.tag.aug{background:#4a2f5e;color:#e2c6f7}
+.tag.y{background:var(--hazard);color:#111;font-weight:700}
+.tag.r{background:var(--bad);color:#fff;font-weight:700}
+.tag.g{background:#1f5b3a;color:#bff2d3}
+.warns{display:flex;flex-direction:column;gap:4px}
+.w{font-size:12.5px;padding:5px 8px;border-radius:6px;background:rgba(255,159,46,.12);color:#ffc98c;border-left:3px solid var(--warn)}
+.w.b{background:rgba(255,91,77,.13);color:#ffb3ab;border-left-color:var(--bad)}
+.w.g{background:rgba(67,209,124,.1);color:#a8ecc4;border-left-color:var(--ok)}
+.meter{height:6px;border-radius:3px;background:var(--panel2);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:3px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:3px 10px;font-size:13px}
+.kv dd{text-align:right;font-family:var(--display);font-weight:800;font-size:15px;font-variant-numeric:tabular-nums}
+
+/* 控件 */
+select{background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:13.5px;max-width:100%}
+.seg{display:inline-flex;background:var(--panel2);border-radius:7px;padding:2px;gap:2px}
+.seg button{padding:5px 10px;border-radius:5px;font-size:12.5px;color:var(--muted)}
+.seg button.on{background:var(--ink);color:#111;font-weight:700}
+.seg button.on.r{background:var(--bad);color:#fff}
+.step{display:inline-flex;align-items:center;background:var(--panel2);border-radius:7px}
+.step button{width:30px;height:30px;font-size:17px;color:var(--muted)}
+.step span{min-width:46px;text-align:center}
+.btn{display:block;width:100%;padding:11px;border-radius:8px;background:var(--hazard);color:#111;font-weight:800;font-size:15px;box-shadow:0 3px 0 #9a7400;text-align:center}
+.btn:active{transform:translateY(2px);box-shadow:0 1px 0 #9a7400}
+.btn.alt{background:var(--panel2);color:var(--ink);box-shadow:0 3px 0 #15171a}
+.btn.sm{display:inline-block;width:auto;padding:6px 11px;font-size:13px;box-shadow:0 2px 0 #9a7400}
+.btn.sm.alt{box-shadow:0 2px 0 #15171a}
+.btn:disabled{opacity:.4;box-shadow:none;cursor:default}
+.lbl{font-size:12px;color:var(--muted)}
+
+/* 工牌 */
+.badges{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.badge{position:relative;display:flex;flex-direction:column;align-items:stretch;background:var(--paper);color:#17191d;border-radius:6px;overflow:hidden;min-height:92px;text-align:left;box-shadow:0 2px 0 rgba(0,0,0,.35)}
+.badge .band{height:15px;display:flex;align-items:center;justify-content:space-between;padding:0 5px;font-family:var(--display);font-weight:800;font-size:11.5px;color:#111}
+.badge .hole{position:absolute;left:50%;top:3px;width:18px;height:5px;margin-left:-9px;border-radius:3px;background:rgba(0,0,0,.35)}
+.badge .bd{display:flex;gap:6px;padding:5px 5px 2px;align-items:center}
+.badge .av{flex:0 0 26px;height:30px;border-radius:3px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#fff;background:#59616b}
+.badge .nm{font-weight:700;font-size:12.5px;line-height:1.15;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.badge .ft{margin-top:auto;padding:0 5px 5px;display:flex;flex-direction:column;gap:2px}
+.badge .bar{height:4px;background:#d9d7cf;border-radius:2px;overflow:hidden}
+.badge .bar i{display:block;height:100%;background:#3f6fa6}
+.badge .bar.c i{background:#2f9b6c}
+.badge .bar.m i{background:#d08a15}
+.badge .st{position:absolute;right:4px;bottom:4px;font-size:10px;font-weight:700;padding:0 4px;border-radius:3px}
+.badge .st.sick{background:var(--bad);color:#fff}
+.badge .st.new{background:#3f6fa6;color:#fff}
+.badge .st.doc{background:var(--warn);color:#111}
+.badge.empty{background:transparent;border:1.5px dashed var(--line);color:var(--muted);align-items:center;justify-content:center;font-size:12px;box-shadow:none}
+.badge.off{opacity:.55}
+.lead{position:absolute;right:5px;top:17px;font-size:10px;font-weight:800;color:#9a7400}
+.list{display:flex;flex-direction:column;gap:6px}
+.prow{display:flex;align-items:center;gap:9px;background:var(--panel2);border-radius:8px;padding:7px 9px;text-align:left;width:100%}
+.prow .gc{flex:0 0 auto;font-family:var(--display);font-weight:800;font-size:13px;padding:1px 6px;border-radius:4px;color:#111}
+.prow .nm{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prow .sub{font-size:11.5px;color:var(--muted);font-weight:400}
+
+/* 分页栏 */
+#foot,#foot *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#foot{flex:0 0 auto;border-top:1px solid var(--line);padding:8px 12px calc(8px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center;background:var(--bg)}
+#tabs{display:flex;gap:2px;flex:1}
+#tabs button{flex:1;min-height:48px;padding:8px 1px;border-radius:7px;font-size:12.5px;color:var(--muted);position:relative}
+#tabs button.on{background:var(--panel2);color:var(--ink);font-weight:700}
+#tabs button .dot{position:absolute;top:4px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--bad)}
+#endWeek{flex:0 0 auto;min-height:48px;width:auto;padding:6px 12px;font-size:14px;line-height:1.2}
+#endWeek small{display:block;font-size:10.5px;font-weight:600;color:#111}
+.ap{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--hazard);color:#111;font-weight:800;font-size:11px;text-align:center}
+
+/* 弹层 */
+#scr{position:fixed;inset:0;z-index:30;background:rgba(10,11,13,.8);display:none;align-items:center;justify-content:center;padding:12px}
+#scr.on{display:flex}
+#sheet{width:100%;max-width:496px;max-height:100%;overflow-y:auto;background:var(--panel);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;border-top:5px solid var(--hazard)}
+#sheet h1{font-size:24px;font-weight:800;letter-spacing:.03em;text-wrap:balance}
+#sheet h3{font-size:18px;font-weight:700;text-wrap:balance}
+#sheet p{color:#d7dce1;line-height:1.6}
+.slip{background:var(--paper);color:#17191d;border-radius:3px;padding:12px;display:flex;flex-direction:column;gap:8px;font-size:13px;box-shadow:0 2px 0 rgba(0,0,0,.4)}
+.slip .hd{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #17191d;padding-bottom:5px;font-weight:700}
+.slip table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.slip td,.slip th{padding:4px 3px;border-bottom:1px solid #cfccc2;text-align:left;font-weight:400}
+.slip th{font-size:11.5px;color:#5c5a52}
+.slip td.n,.slip th.n{text-align:right}
+.slip tr.tot td{font-weight:800;border-bottom:0;font-size:14.5px}
+.slip .neg{color:#b3261e}.slip .pos{color:#1d7a46}
+.slip .ln{font-size:12.5px;padding-left:9px;border-left:3px solid #b3261e;color:#3a2a28}
+.slip .ln.g{border-left-color:#1d7a46;color:#22382a}
+.slip .ln.y{border-left-color:#c98a00}
+.evt{border-left:4px solid var(--hazard);padding-left:10px}
+.opts{display:flex;flex-direction:column;gap:8px}
+.kpitab{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+.kpitab th{font-size:11px;color:var(--muted);font-weight:400;text-align:right;padding:3px 2px}
+.kpitab th:first-child,.kpitab td:first-child{text-align:left}
+.kpitab td{padding:6px 2px;border-top:1px solid var(--line);text-align:right;vertical-align:middle}
+.lt{display:inline-block;width:22px;height:22px;line-height:22px;text-align:center;border-radius:4px;font-family:var(--display);font-weight:800;color:#111}
+.lt.A{background:var(--ok)}.lt.B{background:#9ad1ff}.lt.C{background:var(--warn)}.lt.D{background:var(--bad);color:#fff}
+.stars{font-size:36px;letter-spacing:6px;color:var(--hazard);text-align:center;line-height:1}
+.stars s{text-decoration:none;color:var(--line)}
+#toast{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:40;background:var(--ink);color:#111;font-weight:700;font-size:13px;padding:8px 14px;border-radius:18px;max-width:90%;display:none;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+#toast.on{display:block;animation:tin .2s ease-out}
+@keyframes tin{from{opacity:0;transform:translate(-50%,-8px)}to{opacity:1;transform:translate(-50%,0)}}
+.chart{width:100%;height:130px;display:block}
+.gt{width:100%;border-collapse:collapse;font-size:12.5px}
+.gt td,.gt th{padding:5px 4px;border-top:1px solid var(--line);text-align:left}
+.gt th{color:var(--muted);font-weight:400;font-size:11.5px}
+.gt td.n,.gt th.n{text-align:right;font-variant-numeric:tabular-nums}
+.org{display:flex;flex-direction:column;gap:6px}
+.lnk{color:var(--hazard);font-size:12px;text-decoration:none;white-space:nowrap}
+.card.tips{background:linear-gradient(180deg,rgba(255,194,26,.08),transparent)}
+.card.tips ol{padding-left:18px;margin:6px 0 0;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.5}
+/* 你自己 */
+.badge.mine{outline:2px solid var(--hazard);outline-offset:-2px}
+.card.minecard{border-color:var(--hazard)}
+.card.dim{opacity:.6}
+.rolebtn{text-align:left;font-size:15px}
+.rolebtn small{display:block;font-size:12px;font-weight:400;color:inherit;opacity:.85;margin-top:3px;line-height:1.45}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:360px){#hud .v{font-size:18px}.badge .nm{font-size:11.5px}}
+
+.cch{display:flex;align-items:flex-end;gap:4px;height:120px;padding-top:6px}
+.cb{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;min-width:0}
+.cb i{display:block;width:100%;background:linear-gradient(180deg,#64b8ff,#1c4f93);border-radius:3px 3px 0 0}.cb i.n{background:linear-gradient(180deg,#ff8a7a,#9b2a20)}
+.cb u{display:block;width:60%;background:#45e06a;border-radius:2px}.cb u.n{background:#ff5b4d}
+.cb span{font-size:9.5px;color:#9fb3c8}
+</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="dock.css">
+<script src="yard.js"></script>
+</head>
+<body class="dispatchDesk">
+<div id="app">
+  <header id="hud" aria-label="公司状态"></header>
+  <main id="main"></main>
+  <footer id="foot">
+    <button id="toHub" aria-label="回生涯大厅" hidden>大厅</button>
+    <nav id="tabs" aria-label="分页">
+      <button data-t="plan" class="on">排班</button>
+      <button data-t="people">人事</button>
+      <button data-t="cli">客户</button>
+      <button data-t="comp">公司</button>
+      <button data-t="money">账本</button>
+    </nav>
+    <button class="btn" id="endWeek">结束本周</button>
+  </footer>
+</div>
+<div id="scr" role="dialog" aria-modal="true"><div id="sheet"></div></div>
+<div id="toast" role="status"></div>
+
+<script src="leg.js"></script>
+<script>
+(function(){
+var EMB=window.parent!==window;function goHub(w){try{window.parent.postMessage({go:w||'hub'},'*')}catch(e){}}
+var SAVEK=/trial=1/.test(location.search)?'lrd_hr_trial':'lrd_hr_save5';
+var ROLEQ=(function(){try{var m=/role=(\d)/.exec(location.search);return m?+m[1]:null}catch(e){return null}})();
+
+"use strict";
+var $=function(s,r){return (r||document).querySelector(s)};
+var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
+function R(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+function pick(a){return a[R(0,a.length-1)]}
+function clamp(x,a,b){return Math.max(a,Math.min(b,x))}
+function eur(n){n=Math.round(n);return (n<0?'−':'')+'€'+Math.abs(n).toLocaleString('de-DE')}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function avg(a,k){if(!a.length)return 0;var t=0;a.forEach(function(x){t+=x[k]});return t/a.length}
+
+/* ================= 规则参数（可按公司真实数据替换） ================= */
+var MINWAGE=13.90;      // 法定最低工资 2026（€/h）
+var SOCIAL=0.21;        // 雇主社保约 21%
+var OVERHEAD=150;
+var VAN_M=550;          // 一辆 9 座车每月租金+保险，一条线最多坐 3 个组
+var FUEL=0.15;          // 每公里油费
+var KM={'Köln':10,'Troisdorf':25,'Duisburg':65,'Dortmund':95,'Unna':100,'Bergkamen':110,'Hamm':115};
+var EU={DE:1,RO:1,PL:1,BG:1};
+var RIVALS=['快手人力','Westlog Personal'];       // 每周办公、车辆、保险
+var WEEKS=52;
+var OVERDRAFT=-20000;   // 透支额度，低于即破产
+var GR={   // P1–P4：DGB/GVP 劳务派遣工资表 2026-09 起的小时工资；P5 起：月薪带宽中值。co = 月收入 ÷ P1 月收入（151.67 h/月）
+  P1:{t:'见习工',eg:'EG1 无需经验',h:15.33,co:1.00},
+  P2:{t:'装卸工',eg:'EG2b 上岗培训后',h:16.08,co:1.05},
+  P3:{t:'熟练工',eg:'EG3 叉车证/熟练',h:17.11,co:1.12},
+  P4:{t:'组长',eg:'EG4 + 组长津贴 €1',h:19.09,co:1.25},
+  P5:{t:'驻仓经理',eg:'带宽 €3.150–3.690',m:3420,co:1.47,sites:1},
+  P6:{t:'区域主管',eg:'带宽 €3.910–4.590',m:4250,co:1.83,sites:2},
+  P7:{t:'区域经理',eg:'带宽 €4.600–5.400',m:5000,co:2.15},
+  P8:{t:'部门经理',eg:'带宽 €5.150–6.050',m:5600,co:2.41},
+  P9:{t:'运营总监',eg:'带宽 €6.440–7.560',m:7000,co:3.01}
+};
+var PROMO={   // ten = 司龄（周），gten = 本级年限（周），kpi = 近几次考核的最低要求
+  P1:{to:'P2',ten:13,gten:13,kpi:['B']},
+  P2:{to:'P3',ten:52,gten:26,kpi:['B','B'],q:'fork'},
+  P3:{to:'P4',ten:78,gten:39,kpi:['A','B'],q:'lead'},
+  P4:{to:'P5',ten:104,gten:52,kpi:['A','A'],q:'sop'},
+  P5:{to:'P6',ten:156,gten:104,kpi:['A','A']},
+  P6:{to:'P7',ten:208,gten:104,kpi:['A','A'],boss:true},
+  P7:{to:'P8',ten:260,gten:104,kpi:['A','A'],boss:true},
+  P8:{to:'P9',ten:312,gten:156,kpi:['A','A'],boss:true}
+};
+var QUAL={fork:{t:'叉车证',fee:300},lead:{t:'组长培训',fee:450},sop:{t:'驻仓 SOP 认证',fee:600}};
+var ROLE={
+  fin:{t:'财务专员',g:'P5',fee:900,wait:2,d:'发票当周开出；月底核对客户对账单，差异能申诉'},
+  adm:{t:'行政专员',g:'P5',fee:600,wait:2,d:'当天办好社保即时申报；管劳保台账和驻仓记录表'},
+  biz:{t:'商务经理',g:'P6',fee:1500,wait:3,d:'每周找新线索并替你拜访；带来的客户按 €5/柜提成'}
+};
+var STEUER=700;   // 外包税务所，每月
+var TRUCK={trailer:{t:'13.6 米挂车',h:2.0},box:{t:'7.5 吨多点',h:1.2},ctn:{t:'40 尺回装柜',h:2.6}};
+var SITE3D='field.html';
+var POOLC=[
+  {id:'rp',name:'鲁尔港物流中心',city:'Duisburg',type:'WV',mid:220,terms:4,dmin:14,dmax:22,cred:'A'},
+  {id:'rh',name:'莱茵电商履约',city:'Troisdorf',type:'WV',mid:215,terms:6,dmin:10,dmax:18,cred:'B'},
+  {id:'wb',name:'西法伦品牌仓',city:'Dortmund',type:'AUG',mid:29,terms:2,need:1,cred:'A'},
+  {id:'bk',name:'Bergkamen 中转仓',city:'Bergkamen',type:'WV',mid:210,terms:4,dmin:12,dmax:20,cred:'B'},
+  {id:'kf',name:'科隆家具海外仓',city:'Köln',type:'WV',mid:230,terms:8,dmin:16,dmax:26,cred:'C'},
+  {id:'un',name:'Unna 拆货架项目',city:'Unna',type:'PROJ',mid:23,terms:0,need:1,weeks:4,cred:'B'},
+  {id:'wf',name:'威斯特法伦电商仓',city:'Hamm',type:'WV',mid:230,terms:4,dmin:12,dmax:20,cred:'B'},
+  {id:'cw',name:'科隆海外仓 · 全托管',city:'Köln',type:'WV',mid:225,terms:6,dmin:8,dmax:14,cred:'B',put:true,out:'box',omin:6,omax:10,orate:110},
+  {id:'dx',name:'杜伊斯堡出口回装仓',city:'Duisburg',type:'WV',mid:220,terms:4,dmin:8,dmax:12,cred:'A',put:true,out:'ctn',omin:3,omax:6,orate:260}
+];
+var NAT={CN:'中国',DE:'德国',SY:'叙利亚',TR:'土耳其',RO:'罗马尼亚',PL:'波兰',MN:'蒙古',AF:'阿富汗',UA:'乌克兰',GH:'加纳',BG:'保加利亚'};
+var POOL=[['王磊','CN'],['刘洋','CN'],['赵强','CN'],['孙浩','CN'],['何东','CN'],['Ahmad Saleh','SY'],['Omar Khalil','SY'],['Yousef Ali','SY'],
+  ['Andrei Ionescu','RO'],['Mihai Dumitru','RO'],['Piotr Kowalski','PL'],['Łukasz Wiśniewski','PL'],['Emre Demir','TR'],['Burak Şahin','TR'],
+  ['Bold Ganzorig','MN'],['Tsogt Batbayar','MN'],['Oleksii Bondar','UA'],['Taras Melnyk','UA'],['Kwame Mensah','GH'],['Kofi Asante','GH'],
+  ['Jonas Weber','DE'],['Lukas Schmitz','DE'],['Dimitar Petrov','BG'],['Hamid Karimi','AF'],['周凯','CN'],['Nikola Stoyanov','BG'],['Daniel Wróbel','PL'],['Serhii Koval','UA']];
+
+var G=null,uid=0,tab='plan',queue=[],toastT=null;
+
+function rank(g){return +g.slice(1)}
+function byId(id){if(!id)return null;for(var i=0;i<G.staff.length;i++)if(G.staff[i].id===id)return G.staff[i];return null}
+function client(id){for(var i=0;i<G.clients.length;i++)if(G.clients[i].id===id)return G.clients[i];return null}
+function team(id){for(var i=0;i<G.teams.length;i++)if(G.teams[i].id===id)return G.teams[i];return null}
+function members(t){return t.slots.map(byId).filter(Boolean)}
+function present(t){return members(t).filter(function(s){return !s.sick&&!s.start&&s.trainW!==G.week&&!s.stopped})}
+function isHourly(s){return !!GR[s.g].h}
+function expF(s){return s.ten>52?1.03:s.ten>39?1.015:1}
+var TIER=['入级','胜任','骨干'],TIER_H=[0,0.2,0.5],TIER_M=[0.92,1,1.06],PTS={P1:0.8,P2:1,P3:1.1,P4:1.3};
+function stepF(s){return TIER_M[s.tier||0]}
+function isLead(s){return G.clients.some(function(c){return c.on&&c.site===s.id})}
+function allowH(s){var q=s.q||{},r=rank(s.g);return (q.fork&&r<=2?0.4:0)+(q.lead&&r===3?0.3:0)}
+function allowM(s){return (rank(s.g)>=5&&isLead(s)?100:0)}
+function allowSop(s){return s.q&&s.q.sop&&rank(s.g)===4?0.5:0}
+function tierNext(s){var t=s.tier||0,k=s.kpi||[],g=s.gten||0;
+  if(t===0){var l2=k.slice(-2);var ok=l2.length===2&&l2.every(function(x){return lr(x)>=3});return {ok:g>=26&&ok,miss:(g<26?'本级再干 '+(26-g)+' 周；':'')+(ok?'':'近两次 KPI 都要 B 以上')}}
+  if(t===1){var a=k.slice(-4).filter(function(x){return x==='A'}).length;return {ok:g>=78&&a>=2,miss:(g<78?'本级再干 '+(78-g)+' 周；':'')+(a>=2?'':'近四次 KPI 要有两个 A')}}
+  return null}
+function tierCheck(s){var n=tierNext(s);if(n&&n.ok){s.tier=(s.tier||0)+1;mor(s,6);return true}return false}
+function wageH(s){return (GR[s.g].h*expF(s)+TIER_H[s.tier||0]+allowH(s)+allowSop(s)+(s.plus||0))*(s.eq?1.12:1)}
+function wkSalary(s){return (GR[s.g].m*stepF(s)+allowM(s))*12/52}
+function short(n){return n.split(' ')[0]}
+function lr(l){return {A:4,B:3,C:2,D:1}[l]||0}
+function lastKpi(s){return s.kpi.length?s.kpi[s.kpi.length-1]:''}
+function licValid(){return G.lic.state==='valid'}
+function leaderOf(t){var m=members(t).slice();m.sort(function(a,b){return rank(b.g)-rank(a.g)||b.ten-a.ten});return m[0]||null}
+function teamName(t){var l=leaderOf(t);return t.id+' 组'+(l?' · '+short(l.name):'')}
+function hasRole(r){return G.staff.some(function(s){return s.role===r&&!s.start})}
+function mgmtN(){return G.staff.filter(function(s){return rank(s.g)>=5}).length}
+function capOK(){if(G.freeze>=G.week){toast('林董冻结招聘到第 '+G.freeze+' 周');return false}if(mgmtN()>=G.boss.cap){toast('管理编制已满（'+mgmtN()+'/'+G.boss.cap+'）：季度考核达标后林董会加编制');return false}return true}
+function useAP(n){if(G.ap<n){toast('本周行动点不够（剩 '+G.ap+'）');return false}G.ap-=n;return true}
+function avgSat(){var cs=G.clients.filter(function(c){return c.on});return cs.length?avg(cs,'sat'):0}
+function siteLv(c){var s=byId(c.site);if(!s||s.start||s.sick)return 0;
+  if(rank(s.g)>=5&&s.team){var tt=team(s.team);if(!tt||tt.client!==c.id)return 0}
+  if(rank(s.g)===4){var t=s.team?team(s.team):null;return (t&&t.client===c.id)?1:0}
+  return rank(s.g)>=5?2:0}
+function siteOK(c){return siteLv(c)>0}
+function actingAt(s){for(var i=0;i<G.clients.length;i++){var c=G.clients[i];if(c.on&&c.site===s.id&&rank(s.g)===4)return c}return null}
+function mor(s,d){s.morale=clamp(s.morale+d,0,100)}
+function teamsAt(c){return G.teams.filter(function(t){return t.client===c.id})}
+
+function teamTime(t,pr){
+  pr=pr||present(t);if(pr.length<2)return Infinity;
+  var tm=2.0*(1.3-avg(pr,'skill')/150)*(1+avg(pr,'fat')/300);
+  if(pr.length===2)tm*=1.5;
+  if(!pr.some(function(s){return rank(s.g)>=4}))tm*=1.08;
+  var c=t.client&&client(t.client);if(c&&c.type==='WV'){var lv=siteLv(c);if(lv===2)tm*=0.95;else if(lv===1)tm*=1.03}
+  if(c&&c.type==='WV'&&c.put)tm*=pr.some(function(s){return s.q&&s.q.fork})?1.2:1.35;
+  if(c&&!vanOK(t))tm*=1.1;
+  if(c&&c.type==='WV'&&t.pay!=='piece'&&G.pol&&G.pol.cb)tm*=1-0.06*Math.min(G.pol.cb,12)/8;
+  return tm;
+}
+function needsPermit(s){return !EU[s.nat]&&s.permit>0}
+function permitBad(s){return needsPermit(s)&&s.permit<=G.week&&!(s.permitApp&&s.permitApp<s.permit)}
+function permitSoon(s){return needsPermit(s)&&!s.permitApp&&s.permit>G.week&&s.permit-G.week<=8}
+function vanPlan(){
+  var by={},order=[];
+  G.teams.forEach(function(t){if(!t.client||!members(t).length)return;var c=client(t.client);if(!c||c.type!=='WV')return;if(!by[c.id]){by[c.id]=[];order.push(c)}by[c.id].push(t)});
+  var left=G.vans||0,ok={},fuel=0,need=0;
+  order.forEach(function(c){var ts=by[c.id];for(var i=0;i<ts.length;i+=3){need++;if(left>0){left--;fuel+=2*(KM[c.city]||60)*5*FUEL;ts.slice(i,i+3).forEach(function(t){ok[t.id]=1})}}});
+  return {ok:ok,fuel:fuel,need:need};
+}
+function vanOK(t){var c=t.client&&client(t.client);if(!c||c.type!=='WV')return true;return !!vanPlan().ok[t.id]}
+function truckH(c,tm){return TRUCK[c.out].h*tm/2.0}
+function capOf(t){var tm=teamTime(t),c=t.client&&client(t.client);
+  if(c&&c.out&&isFinite(tm)){var n=teamsAt(c).length||1,tr=(c.olo+c.ohi)/2/n;return Math.max(0,Math.floor((t.shift*5*0.92-tr*truckH(c,tm))/tm))}return isFinite(tm)?Math.floor(t.shift*5*0.92/tm):0}
+
+function mkPerson(name,nat,g,skill,care,ten){
+  return {id:++uid,name:name,nat:nat,g:g,skill:skill,care:care,morale:R(56,70),fat:R(8,22),ten:ten,team:null,docs:0,start:0,sick:0,
+    gten:0,tier:0,q:{},kpi:[],acc:{cont:0,hrs:0,err:0,days:0,poss:0,eff:0,effN:0},augW:0,eq:false,plus:0,lastGross:0,bonus:0};
+}
+function mkClients(){return [
+  {id:'nh',name:'北港快转仓',city:'Duisburg',type:'WV',rate:220,terms:4,dmin:30,dmax:40,sat:70,risk:10,site:null,on:true,cred:'A'},
+  {id:'gb',name:'金桥海外仓',city:'Dortmund',type:'WV',rate:200,terms:8,dmin:16,dmax:26,sat:64,risk:15,site:null,on:true,cred:'C'},
+  {id:'es',name:'欧速达仓储',city:'Köln',type:'AUG',rate:30,terms:2,need:1,sat:70,risk:0,on:true,cred:'A'}
+]}
+function tplOf(id){for(var i=0;i<POOLC.length;i++)if(POOLC[i].id===id)return POOLC[i];return null}
+function mkLead(id,stage,by){var t=tplOf(id);return {id:id,stage:stage||'new',price:t.mid,by:by||'you',w:G.week}}
+
+
+function newGame(role){
+  role=role||{g:'P9',ap:6};
+  uid=0;queue=[];
+  var BOSS={P4:['Anna Becker（驻仓经理）','Anna'],P5:['高峰（区域经理）','高峰'],P7:['赵总监（运营总监）','赵总监'],P9:['林董（投资人）','林董']}[role.g];
+  G={week:1,cash:38000,comp:78,staff:[],teams:[],clients:mkClients(),recv:[],hist:[],audit:[],cands:[],reg:true,
+     lic:{exp:30,deadline:17,filed:0,state:'valid',approveAt:0},boss:{trust:60,tProfit:30000,tSat:65,cap:4,name:BOSS[0],nm:BOSS[1]},
+     ap:role.ap,apMax:role.ap,startG:role.g,meId:null,leads:[],q:{fines:0,mis:0},freeze:0,fast:0,excQ:0,
+     month:{quits:0,hires:0},tot:{profit:0,quits:0,hires:0,fines:0,rev:0},seen:{},last:null,over:false,done:false};
+  function P(n,nat,g,sk,ca,ten,k,gten,q){var s=mkPerson(n,nat,g,sk,ca,ten);s.kpi=k?k.split(''):[];s.gten=gten;s.q=q||{};G.staff.push(s);return s.id}
+  var FL={fork:1,lead:1},ALL={fork:1,lead:1,sop:1};
+  var su=P('苏敏','CN','P8',60,75,90,'AB',60);byId(su).comp=65;byId(su).title='HR 经理';G.hr=su;
+  var anna=role.g==='P5'?P('你','CN','P5',70,74,150,'AB',56,ALL):P('Anna Becker','DE','P5',70,76,150,'AB',56,ALL);
+  var lead=role.g==='P4'?P('你','CN','P4',68,66,110,'AB',45,FL):P('周建国','CN','P4',72,68,130,'AA',60,FL);
+  if(role.g==='P5')G.meId=anna;
+  if(role.g==='P4')G.meId=lead;
+  G.teams=[
+    {id:'A',slots:[lead,P('Mehmet Yılmaz','TR','P3',60,55,70,'BA',30,{fork:1}),P('李小川','CN','P2',48,58,30,'CB',18)],pay:'piece',price:160,shift:8,client:'nh'},
+    {id:'B',slots:[P('Karim Haddad','SY','P4',66,62,120,'BB',50,FL),P('Aziz Rahimi','AF','P2',50,52,40,'BC',30),P('Samir Nouri','SY','P1',38,45,8,'',8)],pay:'hour',price:160,shift:8,client:'nh'},
+    {id:'C',slots:[P('Bat-Erdene','MN','P4',70,58,115,'BA',52,FL),P('Ganbold','MN','P3',62,50,80,'AA',40,{fork:1}),P('Tömör','MN','P2',52,48,26,'BB',20)],pay:'piece',price:150,shift:8,client:'gb'},
+    {id:'D',slots:[P('陈杰','CN','P4',64,70,100,'BB',40,FL),P('Ionuț Popa','RO','P3',58,64,60,'BA',30,{fork:1}),P('Tomasz Nowak','PL','P2',50,60,20,'BB',14)],pay:'hour',price:160,shift:8,client:'es'}
+  ];
+  if(role.g==='P7'){G.meId=P('你','CN','P7',60,70,220,'AB',60,ALL);G.boss.cap=5}
+  if(role.g==='P5')G.boss.cap=5;
+  if(G.meId)byId(G.meId).me=true;
+  var PERM={'Karim Haddad':16,'Tömör':24,'Aziz Rahimi':33,'Ganbold':45,'Samir Nouri':70,'Mehmet Yılmaz':88,'Bat-Erdene':96};
+  G.staff.forEach(function(s){s.permit=EU[s.nat]?0:(PERM[s.name]||0)});
+  G.vans=2;G.pol={cb:5,att:true};G.pend=0;G.bonusLog=[];G.myBonus=0;G.qStart=0;
+  G.staff.forEach(function(s){tierCheck(s);tierCheck(s);s.morale=clamp(s.morale,0,100)});
+  G.teams.forEach(function(t){t.slots.forEach(function(id){byId(id).team=t.id})});
+  client('nh').site=anna;
+  for(var w=1;w<=3;w++)G.recv.push({c:'nh',amt:34*220,due:w});
+  for(w=1;w<=7;w++)G.recv.push({c:'gb',amt:19*200,due:w});
+  G.recv.push({c:'es',amt:3600,due:1});
+  G.leads=[mkLead('rp','new')];
+  G.cands=genCands();
+  forecast();
+}
+function forecast(){
+  G.clients.forEach(function(c){
+    if(c.out){var ko=(0.8+c.sat/350)*(c.boost||1);c.olo=Math.round(c.omin*ko);c.ohi=Math.round(c.omax*ko)}
+    if(c.boostW){c.boostW--;if(!c.boostW)c.boost=1}
+    if(c.needW){c.needW--;if(!c.needW)c.need=1}
+    if(c.type!=='WV')return;
+    var k=(0.8+c.sat/350)*(c.boost||1);
+    c.lo=Math.round(c.dmin*k);c.hi=Math.round(c.dmax*k);
+  });
+}
+
+function genCands(){
+  var hr=byId(G.hr),b=hr?(hr.comp-60)/4:0,out=[],used={};
+  G.staff.forEach(function(s){used[s.name]=1});
+  for(var i=0;i<3;i++){
+    var r=Math.random(),g=r<.55?'P1':r<.8?'P2':r<.92?'P3':'P5';
+    if(i===2&&G.week%3===0)g='P5';
+    var nm=null;for(var k=0;k<40;k++){var c=pick(POOL);if(!used[c[0]]){nm=c;break}}
+    if(!nm)nm=[pick(POOL)[0]+' '+R(2,9),'DE'];
+    used[nm[0]]=1;
+    var base={P1:[30,46],P2:[44,56],P3:[55,66],P5:[60,74]}[g];
+    out.push({permit:EU[nm[1]]?0:R(20,130),name:nm[0],nat:nm[1],g:g,skill:Math.round(clamp(R(base[0],base[1])+b,20,90)),care:Math.round(clamp(R(base[0],base[1]+8)+b,20,92)),fee:g==='P5'?900:250});
+  }
+  var refs=G.staff.filter(function(s){return !s.start&&!s.me&&s.morale>=65&&rank(s.g)<=4});
+  if(refs.length&&Math.random()<0.4){var rf=pick(refs),nm2=null;for(var k2=0;k2<40;k2++){var c2=pick(POOL);if(!used[c2[0]]){nm2=c2;break}}
+    if(nm2){var g2=Math.random()<.6?'P1':'P2',bs={P1:[38,52],P2:[48,60]}[g2];out.push({ref:rf.id,permit:EU[nm2[1]]?0:R(20,130),name:nm2[0],nat:nm2[1],g:g2,skill:R(bs[0],bs[1]),care:R(bs[0]+5,bs[1]+10),fee:0})}}
+  return out;
+}
+
+/* ================= 一周结算 ================= */
+function work(s,hrs,cont,err,eff){
+  var a=s.acc;a.hrs+=hrs;a.cont+=cont;a.err+=err;a.days+=5;a.poss+=5;a.eff+=eff;a.effN++;
+  var lead=rank(s.g)<=2?1.3:1;
+  s.skill=Math.min(95,s.skill+(95-s.skill)*0.018*lead);
+  s.care=Math.min(95,s.care+(95-s.care)*0.009*lead);
+}
+function quit(s,why){
+  var t=s.team?team(s.team):null;
+  if(t)t.slots=t.slots.map(function(id){return id===s.id?null:id});
+  G.clients.forEach(function(c){if(c.site===s.id)c.site=null});
+  G.staff=G.staff.filter(function(x){return x!==s});
+  G.month.quits++;G.tot.quits++;
+  return short(s.name)+(why||' 辞职了');
+}
+function sim(){
+  var W=G.week,rp={w:W,rev:0,labor:0,sickPay:0,idle:0,mgmt:0,other:OVERHEAD,fines:0,inc:0,cl:[],ln:[]};
+  var flags={milog:[],h12:[],aug:false};
+  var by={};
+  G.clients.forEach(function(c){c.dem=0;c.done=0;c.late=0;c.err=0;c.billed=0;c.rev=0;c.odem=0;c.odone=0;c.oerr=0;if(c.on&&c.type==='WV'){c.dem=R(c.lo,c.hi);if(c.out)c.odem=R(c.olo,c.ohi)}});
+  G.teams.forEach(function(t){
+    var c=t.client?client(t.client):null;if(c&&!c.on){t.client=null;c=null}
+    var pr=present(t);t.res={pr:pr,c:c,tm:teamTime(t,pr),cap:0,done:0,late:0,err:0};
+    if(c)(by[c.id]=by[c.id]||[]).push(t);
+  });
+  G.clients.forEach(function(c){
+    if(!c.on||c.type!=='WV')return;
+    var ts=by[c.id]||[],tot=0,left=c.dem;
+    var otodo=c.odem;
+    ts.forEach(function(t){t.res.trk=0;var H=isFinite(t.res.tm)?t.shift*5*.92:0;
+      if(c.out&&H){var th=truckH(c,t.res.tm),share=Math.ceil(otodo/Math.max(1,ts.length-ts.indexOf(t)));var k=Math.min(share,Math.floor(H/th));t.res.trk=k;otodo-=k;H-=k*th}
+      t.res.cap=H?Math.floor(H/t.res.tm):0;tot+=t.res.cap});
+    c.odone=c.odem-otodo;
+    ts.forEach(function(t){var d=tot?Math.min(t.res.cap,Math.floor(c.dem*t.res.cap/tot)):0;t.res.done=d;left-=d});
+    ts.forEach(function(t){var add=Math.min(left,t.res.cap-t.res.done);t.res.done+=add;left-=add});
+    c.done=c.dem-left;
+  });
+  var vp=vanPlan(),vanless=[];rp.fuel=vp.fuel;rp.other+=vp.fuel;
+  G.teams.forEach(function(t){if(t.res.c&&t.res.c.type==='WV'&&t.res.pr.length&&!vp.ok[t.id]){vanless.push(t.id);t.res.pr.forEach(function(s){mor(s,-3)})}});
+  rp.other+=G.vans*VAN_M*12/52;rp.vans=G.vans*VAN_M*12/52;
+  if(vanless.length)rp.ln.push(['b','车不够：'+vanless.join('、')+' 组自己坐公交去现场，单柜慢 10%，士气 −3']);
+  var illegal=[];
+  G.teams.forEach(function(t){t.res.pr.forEach(function(s){if(permitBad(s))illegal.push(s)})});
+  G.teams.forEach(function(t){
+    var r=t.res,c=r.c,pr=r.pr,n=pr.length,nh=pr.filter(isHourly).length;
+    function pay(s,h){if(!isHourly(s)){s.lastGross=wkSalary(s);return}var g=wageH(s)*h;s.lastGross=g;rp.labor+=g*(1+SOCIAL)}
+    function tire(){pr.forEach(function(s){s.fat=clamp(s.fat+(t.shift===8?-12:t.shift===10?12:25),0,100)})}
+    if(c&&c.type==='WV'&&n>=2){
+      var late=Math.round(r.done*clamp((r.tm-2)/0.6,0,1)),err=0;
+      var p=clamp(((100-avg(pr,'care'))/900+avg(pr,'fat')/2500)*[1,0.8,0.6][siteLv(c)]*(t.brief===W?0.6:1)*(t.pay!=='piece'&&G.pol.cb?1-0.25*Math.min(G.pol.cb,12)/8:1),.01,.2);
+      for(var i=0;i<r.done;i++)if(Math.random()<p)err++;
+      r.late=late;r.err=err;c.late+=late;c.err+=err;
+      var oerr=0;for(var q2=0;q2<(r.trk||0);q2++)if(Math.random()<Math.min(.35,p*2.5))oerr++;
+      r.oerr=oerr;c.oerr+=oerr;
+      if(c.put){var ie=0;for(var q3=0;q3<r.done;q3++)if(Math.random()<p*.5)ie++;c.inv=(c.inv||0)+ie}
+      var v=r.done*c.rate-late*25-err*40+(r.trk||0)*(c.orate||0)-oerr*80;c.rev+=v;rp.rev+=v;
+      var es=clamp(100-(r.tm-1.4)*110,0,100);
+      if(t.shift===12){flags.h12.push(t.id);t.viol=1}
+      if(t.pay==='piece'){
+        var pool=nh?(r.done+1.3*(r.trk||0))*t.price*nh/n:0,gross=nh?pool/(1+SOCIAL)/nh:0,hrs=Math.max(1,Math.min(5*t.shift,(r.done*r.tm+(r.trk||0)*(c.out?truckH(c,r.tm):0))*1.15)),eff=gross/hrs;
+        rp.labor+=pool;r.eff=eff;
+        if(nh&&r.done>0&&eff<MINWAGE){flags.milog.push(t.id);t.viol=1}
+        pr.forEach(function(s){work(s,hrs,r.done/n,err/n,es);
+          if(isHourly(s)){s.lastGross=gross;mor(s,clamp((gross/(wageH(s)*40)-1)*20,-12,8))}else{s.lastGross=wkSalary(s);mor(s,1)}});
+      }else{
+        pr.forEach(function(s){var h=5*t.shift;pay(s,h);work(s,h,(r.done+1.5*(r.trk||0))/n,(err+(r.oerr||0))/n,es);mor(s,t.shift===12?-3:(t.shift===10?1:2))});
+        var cb=G.pol.cb,hp=pr.filter(isHourly);
+        if(cb&&hp.length){var pool=Math.max(0,(r.done-late+2*((r.trk||0)-(r.oerr||0)))*cb-(err+(r.oerr||0))*10),pts=0;hp.forEach(function(s){pts+=PTS[s.g]||1});
+          t.pool=pool;rp.labor+=pool*(1+SOCIAL);rp.bonus=(rp.bonus||0)+pool;rp.cbT=(rp.cbT||[]);rp.cbT.push(t.id+' 组 '+eur(pool));
+          hp.forEach(function(s){var sh=pts?pool*(PTS[s.g]||1)/pts:0;s.lastGross+=sh;s.lastBonus=sh;mor(s,1+Math.min(cb,12)/8)})}else t.pool=0;
+      }
+      tire();
+      if(c.by==='biz'){rp.other+=r.done*5;rp.comm=(rp.comm||0)+r.done*5}
+    }else if(c&&(c.type==='AUG'||c.type==='PROJ')&&n>=1){
+      var billed=(by[c.id]||[]).indexOf(t)<c.need;
+      if(c.type==='AUG'&&!licValid()&&!c.fake)flags.aug=true;
+      if(t.shift===12)flags.h12.push(t.id);
+      pr.forEach(function(s){
+        var h=5*t.shift;pay(s,h);work(s,h,0,0,s.skill);mor(s,2);
+        if(billed){var v=h*c.rate;c.rev+=v;rp.rev+=v;c.billed+=h;
+          if(c.by==='biz'){rp.other+=v*0.03;rp.comm=(rp.comm||0)+v*0.03}
+          if(c.type==='AUG'){s.augW++;if(s.augW===39&&!s.eq){s.eq=true;queue.push(evEqual(s))}}}
+      });
+      tire();
+    }else{
+      pr.forEach(function(s){
+        s.fat=clamp(s.fat-15,0,100);
+        if(!isHourly(s)){s.lastGross=wkSalary(s);return}
+        if(t.pay==='piece'){mor(s,-12);s.lastGross=0}
+        else{var g=wageH(s)*40*(1+SOCIAL);rp.labor+=g;rp.idle+=g;mor(s,-2);s.lastGross=g}
+      });
+      if(c&&c.type==='WV'&&n<2&&n>0)rp.ln.push(['b',t.id+' 组只到 '+n+' 人，开不了柜']);
+    }
+    members(t).forEach(function(s){
+      if(s.sick&&!s.start){if(isHourly(s)){var g=wageH(s)*40*(1+SOCIAL);rp.labor+=g;rp.sickPay+=g}s.fat=clamp(s.fat-20,0,100);s.acc.poss+=5}
+    });
+  });
+  G.staff.forEach(function(s){
+    if(s.start)return;
+    var r=rank(s.g);
+    if(isHourly(s)&&!s.team){var g=wageH(s)*40*(1+SOCIAL);rp.labor+=g;rp.idle+=g;mor(s,-2)}
+    if(r>=5&&!s.me){rp.mgmt+=wkSalary(s)*(1+SOCIAL);
+      if(r<=6&&!s.role){var has=!!s.team||G.clients.some(function(c){return c.on&&c.site===s.id});mor(s,has?1:-2)}}
+  });
+  rp.other+=STEUER*12/52;
+  if(G.pend){rp.labor+=G.pend*(1+SOCIAL);rp.bonus=(rp.bonus||0)+G.pend;rp.lump=G.pend;G.pend=0}
+  if(rp.cbT)rp.ln.push(['g','柜效奖：'+rp.cbT.join('、')]);
+
+  G.clients.forEach(function(c){if(c.on&&siteLv(c)===1){var s=byId(c.site),a=5*(team(s.team)||{shift:8}).shift*(1+SOCIAL);rp.labor+=a;mor(s,3)}});
+  /* 客户满意度 */
+  G.clients.forEach(function(c){
+    if(!c.on)return;
+    var ts=by[c.id]||[];
+    if(c.type==='WV'){
+      if(!ts.length){c.sat=clamp(c.sat-15,0,100);rp.ln.push(['b',c.name+' 本周没派组，'+c.dem+' 柜全部没人拆'])}
+      else if(c.dem){
+        var met=c.done/c.dem,d=met>=0.98?2:-(1-met)*15;
+        d-=c.late*0.1+c.err*0.3;d+=[-0.3,0.4,0.8][siteLv(c)];d+=(65-c.sat)*0.03;
+        if(c.out&&c.odem){var om=c.odem-c.odone;d-=om*3+c.oerr*2;if(om)rp.ln.push(['b',c.name+'：'+om+' 辆'+TRUCK[c.out].t+'没人装，司机白等，客户改约别家'])}
+        if(c.out&&c.oerr)rp.ln.push(['b',c.name+'：'+c.oerr+' 车装错货或少装，每车索赔 €80']);
+        c.sat=clamp(c.sat+d,0,100);
+      }
+      if(c.put&&c.inv&&W%4===0){var ip=c.inv*60;rp.other+=ip;c.sat=clamp(c.sat-c.inv*2,0,100);rp.ln.push(['b',c.name+' 月度盘点：'+c.inv+' 托实物和系统库位对不上，客户扣 '+eur(ip)]);c.inv=0}
+      rp.cl.push({c:c,dem:c.dem,done:c.done,late:c.late,err:c.err,rev:c.rev,odem:c.odem,odone:c.odone,oerr:c.oerr});
+    }else{
+      var got=Math.min(ts.length,c.need),sk=0,cnt=0;
+      ts.slice(0,c.need).forEach(function(t){t.res.pr.forEach(function(s){sk+=s.skill;cnt++})});
+      var d2=(got>=c.need?1.5:-4*(c.need-got))+(cnt?(sk/cnt-55)/20:0)+(65-c.sat)*0.03;
+      c.sat=clamp(c.sat+d2,0,100);
+      rp.cl.push({c:c,need:c.need,got:got,hrs:c.billed,rev:c.rev});
+    }
+    if(c.rev>0)G.recv.push({c:c.id,amt:c.rev,due:W+c.terms+(c.terms&&!hasRole('fin')?1:0)});
+  });
+
+  /* 合规 */
+  var docs=G.staff.filter(function(s){return s.docs>0}).length;
+  G.comp=clamp(G.comp+1-docs-flags.h12.length*3-flags.milog.length*4-(flags.aug?6:0),0,100);
+  flags.milog.forEach(function(id){rp.ln.push(['b',id+' 组计件折算时薪低于最低工资 €'+MINWAGE.toFixed(2)+'/h（MiLoG）'])});
+  flags.h12.forEach(function(id){rp.ln.push(['b',id+' 组每天 12 小时，超过 ArbZG 每日 10 小时上限'])});
+  G.clients.forEach(function(c){
+    if(!c.on)return;
+    var has=(by[c.id]||[]).length;
+    if(c.fake&&has){c.risk=clamp(c.risk+15,0,100)}
+    else if(c.type!=='AUG'&&has){c.risk=clamp(c.risk+[10,-4,-8][siteLv(c)],0,100)}
+    if(c.risk>=60&&has)G.comp=clamp(G.comp-2,0,100);
+  });
+  function fine(n,txt,cmp){G.q.fines+=n;rp.fines+=n;rp.other+=n;G.tot.fines+=n;G.comp=clamp(G.comp-cmp,0,100);rp.ln.push(['b',txt]);G.audit.unshift({w:W,t:txt,f:n})}
+  if(illegal.length){G.comp=clamp(G.comp-8*illegal.length,0,100);rp.ln.push(['b',illegal.map(function(x){return short(x.name)}).join('、')+' 的工作许可已过期还在上岗，属于非法用工'])}
+  var pF=0.04+(illegal.length?0.12:0)+(100-G.comp)/1000+(docs?0.05:0)+(flags.milog.length?0.05:0)+(flags.h12.length?0.04:0);
+  if(Math.random()<pF){
+    var f=docs*3000+flags.milog.length*5000+flags.h12.length*2000+illegal.length*10000;if(illegal.length)G.boss.trust-=5;
+    if(f)fine(f,'海关 FKS 现场抽查：'+[illegal.length?illegal.length+' 人工作许可过期':'',docs?docs+' 人 Sofortmeldung 迟报':'',flags.milog.length?'计件低于最低工资':'',flags.h12.length?'超时工作':''].filter(Boolean).join('、')+'，罚款 '+eur(f),8+docs*3);
+    else{G.comp=clamp(G.comp+4,0,100);rp.ln.push(['g','海关 FKS 现场抽查：证件、工资、工时都合规']);G.audit.unshift({w:W,t:'海关 FKS 抽查通过',f:0})}
+  }
+  G.clients.forEach(function(c){
+    if(!c.on||c.risk<60||!(by[c.id]||[]).length)return;
+    if(Math.random()<(c.fake?0.25:0.10)){
+      c.fineQ=1;fine(12000,'养老保险局 / 劳动局检查 '+c.name+'：工人由客户直接指挥，认定为虚假承揽（Scheinwerkvertrag），罚款 €12.000',15);
+      c.risk=20;
+      if(!licValid())ban(rp,'虚假承揽且无派遣许可，按违法派遣处理');
+    }
+  });
+  if(flags.aug&&G.lic.state!=='banned'&&Math.random()<0.3)ban(rp,'劳动局检查：派遣许可失效后仍在派遣');
+
+  /* 人员变动 */
+  G.staff.slice().forEach(function(s){
+    if(s.start)return;
+    var r=rank(s.g);
+    if(r<=6&&!s.me&&s.morale<45&&Math.random()<(45-s.morale)/150)rp.ln.push(['b',quit(s,' 士气太低，辞职了')]);
+  });
+  G.staff.forEach(function(s){if(!s.start){s.ten++;s.gten=(s.gten||0)+1;if(s.docs>0)s.docs--;
+    if(!s.me&&s.ten%52===0){var a=s.ten===52?200:300;G.pend+=a;mor(s,5);rp.ln.push(['g',short(s.name)+' 司龄满 '+s.ten/52+' 年，下周发司龄奖 '+eur(a)])}
+    if(s.ref&&(s.ten===13||s.ten===26)){var rf=byId(s.ref);if(rf){var a2=s.ten===13?100:150;G.pend+=a2;mor(rf,4);rp.ln.push(['g',short(rf.name)+' 推荐的 '+short(s.name)+(s.ten===13?' 干满 13 周':' 过了试用期')+'，发推荐奖 '+eur(a2)])}}}});
+
+  /* 资金 */
+  var out=rp.labor+rp.mgmt+rp.other;
+  G.cash-=out;
+  G.recv=G.recv.filter(function(x){if(x.due<=W){rp.inc+=x.amt;G.cash+=x.amt;return false}return true});
+  if(G.cash<0){
+    var it=-G.cash*0.002;G.cash-=it;rp.other+=it;
+    G.staff.forEach(function(s){mor(s,-6)});
+    rp.ln.push(['b','账上是负数，工资晚发，全员士气 −6，透支利息 '+eur(it)]);
+  }
+  rp.profit=rp.rev-out;rp.cost=out;rp.cash=G.cash;
+  G.tot.profit+=rp.profit;G.tot.rev+=rp.rev;
+
+  /* 许可 */
+  var L=G.lic;
+  if(L.state==='valid'&&W>=L.exp){
+    if(L.filed&&(L.filed<=L.deadline||(L.approveAt&&L.approveAt<=W))){L.exp+=52;L.filed=0;L.approveAt=0;L.deadline=L.exp-13;rp.ln.push(['g','AÜG 派遣许可已延期，新到期：第 '+L.exp+' 周'])}
+    else{L.state='expired';rp.ln.push(['b','AÜG 派遣许可今天到期失效'+(L.filed?'。延期申请交晚了，延期拟制不适用，审批出来前不能派遣':'，没有提交延期申请')]);G.audit.unshift({w:W,t:'AÜG 许可失效',f:0})}
+  }else if(L.state==='expired'&&L.approveAt&&W>=L.approveAt){
+    if(G.comp>=55){L.state='valid';L.exp=W+52;L.deadline=L.exp-13;L.filed=0;L.approveAt=0;rp.ln.push(['g','新的 AÜG 许可批下来了'])}
+    else{L.filed=0;L.approveAt=0;rp.ln.push(['b','AÜG 许可申请被驳回：合规分低于 55'])}
+  }
+
+  /* 工作许可：到期处理、HR 自动续签 */
+  var hrp=byId(G.hr);
+  G.staff.forEach(function(s){
+    if(!needsPermit(s))return;
+    if(s.permitApp&&s.permitApp<s.permit&&W+1>=s.permit){s.permit+=104;s.permitApp=0;rp.ln.push(['g',short(s.name)+' 的工作许可续签下来了'])}
+    else if(s.permitApp&&s.permitApp>=s.permit&&W>=s.permitApp+4){s.permit=W+104;s.permitApp=0;s.stopped=false;rp.ln.push(['g',short(s.name)+' 的新工作许可批下来了，可以复岗'])}
+    else if(!s.permitApp&&s.permit>W&&s.permit-W<=6&&hrp&&Math.random()<hrp.comp/150){s.permitApp=W;rp.ln.push(['g',short(hrp.name)+' 替 '+short(s.name)+' 递交了工作许可续签'])}
+    if(s.permit===W+1&&!s.permitApp)rp.ln.push(['b',short(s.name)+' 的工作许可下周到期，还没递交续签'])
+  });
+  /* 下周病假 */
+  var sick=[];
+  G.staff.forEach(function(s){s.sick=0;if((rank(s.g)<=4||s.team)&&!s.me&&!s.start&&Math.random()<(0.012+s.fat/900)*(G.pol&&G.pol.att&&isHourly(s)?0.85:1)){s.sick=1;sick.push(short(s.name))}});
+  if(sick.length)rp.ln.push(['y','下周请病假：'+sick.join('、')]);
+
+  /* 客户流失 */
+  G.clients.forEach(function(c){
+    if(c.on&&c.sat<15){c.on=false;c.site=null;G.teams.forEach(function(t){if(t.client===c.id)t.client=null});
+      queue.push({t:c.name+' 终止合作',b:'满意度跌到 '+Math.round(c.sat)+'，客户发来书面通知，下周起不再给我们派活。派在那里的组已经撤回待岗。',o:[['知道了',null]]})}
+  });
+
+  /* 试做期、项目结束、坏账 */
+  G.clients.forEach(function(c){
+    if(!c.on)return;
+    if(c.trial){c.trial--;if(!c.trial){if(c.sat>=55)rp.ln.push(['g',c.name+' 试做通过，签了年度合同']);else{endClient(c);rp.ln.push(['b',c.name+' 试做期满意度只有 '+Math.round(c.sat)+'，客户没续签'])}}}
+    if(c.type==='PROJ'&&c.left){c.left--;if(!c.left){endClient(c);rp.ln.push(['g',c.name+' 完工结束'])}}
+    if(c.cred==='C'&&Math.random()<0.004){var lost=0;G.recv=G.recv.filter(function(x){if(x.c===c.id){lost+=x.amt;return false}return true});
+      endClient(c);G.tot.bad=(G.tot.bad||0)+lost;rp.ln.push(['b',c.name+' 申请破产，未收的 '+eur(lost)+' 全部变坏账']);G.boss.trust-=8}
+  });
+  /* 月底：对账、劳保台账 */
+  if(W%4===0){
+    G.clients.forEach(function(c){
+      if(!c.on||c.type!=='WV'||c.trial||Math.random()>0.35)return;
+      var n=R(1,2),amt=n*c.rate,why=pick(['漏记了 '+n+' 条柜','把 '+n+' 条满柜按半柜折算']);
+      if(hasRole('fin'))queue.push(evRecon(c,amt,why));
+      else{cut(c.id,amt);rp.ln.push(['b','没人核对对账单：'+c.name+' '+why+'，少收 '+eur(amt)+'。发现时已过申诉期'])}
+    });
+    if(!hasRole('adm')&&Math.random()<0.25)fine(1500,'职业保险协会（BG）抽查：劳保用品发放和安全培训没有台账，罚款 €1.500',5);
+  }
+  /* 线索：报价出结果、商务经理拜访、新线索 */
+  var biz=hasRole('biz'),sat=avgSat();
+  G.leads.forEach(function(l){
+    var t=tplOf(l.id);
+    if(l.stage==='quoted'){
+      var pr=clamp(0.55+(t.mid-l.price)/(t.type==='WV'?40:4)+(sat-60)/120+(biz?0.1:0)+(G.comp<50?-0.15:0),0.05,0.92);
+      if(Math.random()<pr){l.stage='won';addClient(t,l);rp.ln.push(['g',t.name+' 接受报价，先试做 2 周'+(t.type==='PROJ'?'':'，满意度到 55 才签年度合同')])}
+      else{l.stage='lost';rp.ln.push(['b',t.name+' 选了别家（你的报价 '+(t.type==='WV'?'€'+l.price+'/柜':'€'+l.price+'/h')+'）'])}
+    }else if(l.stage==='new'&&biz){l.stage='met';l.by='biz';rp.ln.push(['g','商务经理拜访了 '+t.name])}
+  });
+  G.leads=G.leads.filter(function(l){return l.stage!=='won'&&l.stage!=='lost'});
+  if(Math.random()<0.18+(biz?0.45:0)){
+    var used={};G.clients.forEach(function(c){used[c.id]=1});G.leads.forEach(function(l){used[l.id]=1});
+    var free=POOLC.filter(function(t){return !used[t.id]});
+    if(free.length){var nt=pick(free);G.leads.push(mkLead(nt.id,'new',biz?'biz':'you'));rp.ln.push(['g','新线索：'+nt.name+'（'+nt.city+'）'])}
+  }
+  G.ap=G.apMax;
+  if(G.boss.trust<0)G.boss.trust=0;
+
+  G.hist.push({w:W,rev:rp.rev,cost:out,profit:rp.profit,cash:G.cash});
+  G.last=rp;
+  G.week++;
+  G.staff.forEach(function(s){if(s.start&&s.start<=G.week)s.start=0});
+  G.cands=genCands();
+  forecast();
+  return rp;
+}
+function ban(rp,why){
+  if(G.lic.state==='banned')return;
+  G.q.fines+=20000;G.boss.trust-=20;
+  G.lic.state='banned';
+  rp.fines+=20000;rp.other+=20000;G.tot.fines+=20000;G.comp=clamp(G.comp-30,0,100);
+  G.clients.forEach(function(c){if(c.type==='AUG'||c.fake){c.on=false;G.teams.forEach(function(t){if(t.client===c.id)t.client=null})}});
+  rp.ln.push(['b','劳动局下发派遣禁令（Untersagungsverfügung）：'+why+'。罚款 €20.000，派遣客户全部中止']);
+  G.audit.unshift({w:rp.w,t:'派遣禁令：'+why,f:20000});
+}
+
+function endClient(c){c.on=false;c.site=null;G.teams.forEach(function(t){if(t.client===c.id)t.client=null})}
+function cut(cid,amt){var xs=G.recv.filter(function(x){return x.c===cid}).sort(function(a,b){return b.due-a.due});
+  for(var i=0;i<xs.length&&amt>0;i++){var d=Math.min(xs[i].amt,amt);xs[i].amt-=d;amt-=d}
+  if(amt>0)G.cash-=amt;G.recv=G.recv.filter(function(x){return x.amt>0.5})}
+function addClient(t,l){
+  var old=client(t.id);if(old){G.clients=G.clients.filter(function(c){return c!==old})}
+  var c={id:t.id,name:t.name,city:t.city,type:t.type,rate:l.price,terms:t.terms,dmin:t.dmin,dmax:t.dmax,need:t.need||1,sat:60,risk:15,site:null,on:true,cred:t.cred,trial:t.type==='PROJ'?0:2,by:l.by};
+  if(t.out){c.out=t.out;c.put=!!t.put;c.omin=t.omin;c.omax=t.omax;c.orate=t.orate}else if(t.put)c.put=true;
+  if(t.type==='PROJ')c.left=t.weeks;
+  G.clients.push(c);forecast();
+}
+function evRecon(c,amt,why){
+  return {t:'对账差异：'+c.name,b:'财务核对月底对账单，发现客户'+why+'，差额 '+eur(amt)+'。'+(siteLv(c)||hasRole('adm')?'我们有驻仓记录表和仓库签字，申诉把握较大。':'现场没有我们自己的签字记录，申诉把握一般。'),
+    o:[['申诉（1 行动点）',function(){if(G.ap<1){cut(c.id,amt);return '行动点不够，没顾上，按客户对账单结了'}G.ap--;var p=(siteLv(c)||hasRole('adm'))?0.85:0.5;if(Math.random()<p)return '申诉成功，客户补上了 '+eur(amt);cut(c.id,amt);c.sat-=2;return '申诉没成功，少收 '+eur(amt)}],
+       ['接受客户的数',function(){cut(c.id,amt);return '少收 '+eur(amt)}]]};
+}
+/* ================= 月度考核 ================= */
+function kpiOf(s){
+  var a=s.acc;if(!a.poss)return null;
+  var E=a.effN?(a.eff/a.effN+s.skill)/2:s.skill;
+  var Q=a.cont?clamp(0.5*s.care+0.5*(100-a.err/a.cont*500),0,100):s.care;
+  var A=clamp(a.days/a.poss*100,0,100),M=s.morale;
+  var sc=.35*E+.3*Q+.2*A+.15*M;
+  return {E:E,Q:Q,A:A,M:M,sc:sc,l:sc>=76?'A':sc>=66?'B':sc>=56?'C':'D'};
+}
+function hrKpi(){
+  var slots=0,fill=0;G.teams.forEach(function(t){slots+=3;fill+=members(t).length});
+  var head=G.staff.length||1,docs=G.staff.filter(function(s){return s.docs>0}).length;
+  var a=slots?fill/slots:1,q=G.month.quits/head,d=1-docs/head;
+  var sc=40*a+30*(1-Math.min(1,q*5))+30*d;
+  return {a:a,q:G.month.quits,d:d,sc:sc,l:sc>=85?'A':sc>=72?'B':sc>=60?'C':'D'};
+}
+
+/* ================= 事件 ================= */
+function shiftDue(cid,n){G.recv.forEach(function(r){if(r.c===cid&&r.due>=G.week)r.due+=n})}
+function evEqual(s){return {t:'Equal Pay：'+short(s.name)+' 派遣满 9 个月',b:short(s.name)+' 在欧速达连续派遣满 9 个月（AÜG §8），从下周起工资要按客户同岗位标准支付，时薪约 +12%。派遣满 18 个月还要换人或转正。',o:[['知道了',null]]}}
+function evFile(){
+  return {t:'苏敏提醒：派遣许可要续了',b:'AÜG 许可第 '+G.lic.exp+' 周到期。延期申请最晚要在到期前 3 个月提交，也就是第 '+G.lic.deadline+' 周之前；交晚了延期拟制不适用，许可会中断。',
+    o:[['现在就提交（手续费 €1.500）',function(){return fileLic()}],['稍后再说',null]]};
+}
+function fileLic(){
+  var L=G.lic,W=G.week;
+  if(L.state==='banned'||L.filed)return '';
+  L.filed=W;G.cash-=1500;
+  if(L.state==='valid'&&W<=L.deadline)return '已按时提交，到期自动延期';
+  L.approveAt=W+10;
+  return '已提交。超过截止周，审批约 10 周';
+}
+function teamIn(t){return !!t&&members(t).length>0}
+function pickEvent(){
+  var W=G.week,ev=[],gb=client('gb'),nh=client('nh'),es=client('es');
+  /* 讨薪、打架 */
+  var lt=G.teams.filter(function(t){return teamIn(t)&&members(t).filter(function(x){return !x.me}).length>=2});
+  if(lt.length&&W>2)ev.push([2,function(){var t=pick(lt),ms=members(t).filter(function(x){return !x.me}),p0=ms[0],hrs=R(8,16),amt=Math.round(ms.length*hrs*17*1.25);
+    return {t:t.id+' 组讨薪',b:short(p0.name)+'带着 '+t.id+' 组的人来找：上个月每人加班 '+hrs+' 小时左右没进工资条，手机里有签过字的工时单。少了大约 €'+amt.toLocaleString('de-DE')+'。他们说不补就去找工会。',
+      o:[['HR 本周核对打卡记录，少的下次工资补上（€'+amt.toLocaleString('de-DE')+'）',function(){G.cash-=amt;ms.forEach(function(x){mor(x,6)});return '查实是客户打卡导出漏了，补发了，组里士气回升'}],
+         ['先拖着，等他们自己不提',function(){ms.forEach(function(x){mor(x,-10)});if(Math.random()<.5){G.cash-=amt+900;G.comp=clamp(G.comp-6,0,100);G.boss.trust-=3;return '他们找了 DGB 法律咨询，寄来书面催告。最后补钱外加律师费 €900，合规 −6'}return '这次没再提，但组里都记着'}],
+         ['带头的那个辞退，杀一儆百',function(){ms.forEach(function(x){mor(x,-15)});G.cash-=amt+3500;G.comp=clamp(G.comp-15,0,100);G.boss.trust-=6;quit(p0,'');return '因为员工主张工资就解雇，违反《民法典》第 612a 条禁止报复规定。劳动法院和解，补发加赔偿共 €'+(amt+3500).toLocaleString('de-DE')+'，合规 −15'}]]}}]);
+  var ft=G.teams.filter(function(t){return teamIn(t)&&t.client&&members(t).filter(function(x){return !x.me}).length>=1});
+  if(ft.length>=1&&W>3)ev.push([2,function(){var t=pick(ft),a=members(t).filter(function(x){return !x.me})[0];
+    return {t:'月台打架',b:short(a.name)+'（'+t.id+' 组）在客户月台和别家公司的人为空托盘动了手，对方鼻子流血。客户现场经理打电话来：再有一次就请我们走人。',
+      o:[['调监控、分别听双方和证人说法，动手的一方发书面警告（Abmahnung）',function(){var c=client(t.client);if(c)c.sat=clamp(c.sat-3,0,100);mor(a,-4);G.comp=clamp(G.comp+2,0,100);return '处理有记录、有依据。客户满意 −3，但接受了整改：门口空托盘按公司分区码放'}],
+         ['当场开除'+short(a.name)+'（fristlos）',function(){var c=client(t.client);if(c)c.sat=clamp(c.sat-1,0,100);quit(a,'');if(Math.random()<.45){G.cash-=2500;G.comp=clamp(G.comp-5,0,100);return '没先听本人陈述就开除，他告到劳动法院，和解赔了 €2.500'}return short(a.name)+' 走了，组里少一个人'}],
+         ['跟客户说是对方先动手，这事不归我们管',function(){var c=client(t.client);if(c)c.sat=clamp(c.sat-10,0,100);G.boss.trust-=2;return '客户不买账，满意 −10。安全的事，在谁的月台上发生都算谁的'}]]}}]);
+  /* 来自平台《风险事件处理手册》和三种用工模式的规则 */
+  var onC=G.clients.filter(function(c){return c.on}),wv=onC.filter(function(c){return c.type==='WV'}),seen=G.seen||(G.seen={});
+  if(wv.length&&W>2&&!seen.wmsName)ev.push([2,function(){seen.wmsName=1;var c=pick(wv);
+    return {t:c.name+'：在 WMS 里点名派活',b:c.name+'的仓库主管在 WMS 里直接给我们的两个工号派了拣货任务，还要求「明天还是这两个人来」。这家是承揽（Werkvertrag），按单验收，不按人头。',
+      o:[['系统忽略点名，由我们的组长派活；书面告诉客户只看单量和验收',function(){c.risk=clamp(c.risk-10,0,100);c.sat=clamp(c.sat-2,0,100);return '客户有点不习惯，但承揽的边界守住了：派谁干、怎么干是我们定。虚假承揽风险 −10'}],
+         ['照客户说的人来，客户高兴就好',function(){c.risk=clamp(c.risk+25,0,100);c.sat=clamp(c.sat+2,0,100);return '客户按人点名、指挥工人，就是「名为承揽、实为派遣」的证据。虚假承揽风险 +25'}]]}}]);
+  if(onC.length&&W>3&&!seen.dispute)ev.push([2,function(){seen.dispute=1;var c=pick(onC),hrs=R(20,40),amt=Math.round(hrs*19);
+    return {t:c.name+' 对工时有异议',b:c.name+'不认上周 '+hrs+' 小时工时，说当天两个月台空着。工人有打卡和组长日签。工资周五要发。',
+      o:[['工资照工人和我方的记录按时发；和客户的异议另走对账，留证据',function(){G.cash-=amt;G.boss.trust+=1;return '工资不等甲方确认。甲方的确认、异议只影响开票：这 €'+amt.toLocaleString('de-DE')+' 先发，对账时拿打卡和日签去谈'}],
+         ['客户不认，就先扣着这部分工资',function(){c.sat=clamp(c.sat+1,0,100);G.comp=clamp(G.comp-10,0,100);G.teams.forEach(function(t){if(t.client===c.id)members(t).forEach(function(x){if(!x.me)mor(x,-12)})});return '干了活就要付工资，客户付不付是公司的风险。扣工资违法，合规 −10，组里士气大跌'}]]}}]);
+  if(W>4&&!seen.drv)ev.push([1,function(){seen.drv=1;
+    return {t:'社保稽查（DRV）通知',b:'养老保险机构来信：下个月查过去四年的工资和社保。重点是临时工的 70 天计数、夜班和周日补贴的打卡依据、外包和自由职业人员。',
+      o:[['马上转税务师，和人事、财务先自查，发现错误和税务师商量主动更正',function(){G.cash-=1200;G.comp=clamp(G.comp+6,0,100);return '自查找出两笔临时工超了 70 天，主动补缴。检查时没有新问题。税务师费 €1.200，合规 +6'}],
+         ['到时候再说',function(){if(Math.random()<.6){G.cash-=9000;G.comp=clamp(G.comp-12,0,100);G.boss.trust-=4;return '检查查出临时工超期和补贴缺打卡依据，补缴加滞纳金 €9.000，合规 −12'}return '这次运气好，没查出大问题。但下次未必'}]]}}]);
+  if(G.teams.some(teamIn)&&W>3&&!seen.acc)ev.push([2,function(){seen.acc=1;var t=pick(G.teams.filter(teamIn)),a=members(t).filter(function(x){return !x.me})[0]||members(t)[0];
+    return {t:'工伤：手被托盘夹了',b:short(a.name)+'（'+t.id+' 组）搬托盘时手指被夹，肿得厉害。他说不想去医院，怕丢活。',
+      o:[['送医，记急救本，3 天内向工伤保险（BG）报告；告诉他工伤不影响工作',function(){mor(a,6);G.comp=clamp(G.comp+3,0,100);G.cash-=200;return '骨裂，休了两周，BG 赔付医疗和病假工资。他回来后干劲更足'}],
+         ['他自己不想去，就让他歇会儿接着干，不报了',function(){if(Math.random()<.6){G.comp=clamp(G.comp-15,0,100);G.cash-=4000;mor(a,-15);return '三天后手指感染，他自己去了医院说是工伤。没按时报告、还劝员工隐瞒，罚款加赔偿 €4.000，合规 −15'}mor(a,-6);return '他忍着干完了，但组里都看在眼里'}]]}}]);
+  if(onC.length&&W>5&&!seen.strike)ev.push([1,function(){seen.strike=1;var c=pick(onC);
+    return {t:c.name+' 自己的员工罢工',b:c.name+'的正式员工在工会组织下罢工三天，仓库经理问我们能不能多派 10 个人把他们的岗位顶上。',
+      o:[['拒绝：不派人顶罢工的岗位，我们原来的活照常干',function(){c.sat=clamp(c.sat-4,0,100);G.comp=clamp(G.comp+3,0,100);return '派遣工按法律不能被用来顶替罢工（§ 11 Abs. 5 AÜG），承揽也不该卷进去。客户不太高兴，满意 −4'}],
+         ['加派 10 个人，赚这三天的钱',function(){G.cash+=6000;G.comp=clamp(G.comp-18,0,100);G.boss.trust-=3;c.risk=clamp(c.risk+20,0,100);return '多赚 €6.000，但被工会举报到劳动局，派遣许可被重点关注，合规 −18'}]]}}]);
+  if(W>3&&G.cash<15000&&!seen.late)ev.push([2,function(){seen.late=1;
+    return {t:'这个月工资可能晚发',b:'两家客户的款还没到，账上的钱不够周五全额发工资。',
+      o:[['提前书面通知员工晚几天；先保最低工资和社保按时缴',function(){G.teams.forEach(function(t){members(t).forEach(function(x){if(!x.me)mor(x,-3)})});G.comp=clamp(G.comp+2,0,100);return '大家不高兴，但知道什么时候到账。社保没拖，没有后续麻烦'}],
+         ['不说，能拖几天是几天',function(){G.teams.forEach(function(t){members(t).forEach(function(x){if(!x.me)mor(x,-10)})});G.comp=clamp(G.comp-8,0,100);return '工人发现工资没到，谣言四起，两个组要停工讨薪。工资晚发且不通知，员工有权拒绝工作'}]]}}]);
+  if(onC.length&&W>2&&!seen.claim)ev.push([2,function(){seen.claim=1;var c=pick(onC);
+    return {t:c.name+' 说我们撞坏了货架',b:'叉车倒车时蹭到货架立柱，'+c.name+'的经理当场要你签字承认全责，赔 €8.000。',
+      o:[['先拍照取证、记下经过，立即报保险；不当场承认责任',function(){G.cash-=500;return '保险认定部分责任，赔付后我们只承担 €500 免赔额'}],
+         ['为了关系当场签字认了',function(){G.cash-=8000;return '当场承认全责，保险公司不认了，€8.000 全部自己出'}]]}}]);
+  if(gb.on&&!gb.boostW&&W>2)ev.push([3,function(){gb.boost=1.45;gb.boostW=2;forecast();
+    return {t:'金桥海外仓旺季爆柜',b:'客户通知：接下来两周到柜量增加约 45%（已更新到排班页的预测）。产能不够可以开 10 小时班、调组过去，或者招人组新组。',o:[['知道了',null]]}}]);
+  if(myR()>=7&&gb.on&&!G.seen.slow&&G.recv.some(function(r){return r.c==='gb'&&r.due>W}))ev.push([2,function(){G.seen.slow=1;
+    return {t:'金桥海外仓延迟付款',b:'对方财务说系统切换，所有未到期账单统一往后推 4 周。账期本来就是 8 周，现金会更紧。',
+      o:[['打电话催（只推 2 周，满意度 −6）',function(){shiftDue('gb',2);gb.sat-=6;return '推迟 2 周'}],['接受',function(){shiftDue('gb',4);return '推迟 4 周'}]]}}]);
+  var star=G.staff.filter(function(s){var r=rank(s.g);return r>=2&&r<=4&&s.team&&s.skill>=64&&!s.start&&!s.me&&personIn(s)&&myR()>=5});
+  if(star.length)ev.push([3,function(){var s=pick(star);
+    return {t:'有人来挖 '+short(s.name),b:short(s.name)+'（'+s.g+' '+GR[s.g].t+'，熟练度 '+Math.round(s.skill)+'）说隔壁仓库每小时多给 €1.50，问我们能不能加。',
+      o:[['给他加 €1/h',function(){s.plus=(s.plus||0)+1;mor(s,12);return short(s.name)+' 留下了'}],
+         ['不加',function(){if(Math.random()<.6)return quit(s,' 被挖走了');mor(s,-10);return short(s.name)+' 暂时留下，但不太高兴'}]]}}]);
+  if(myR()>=7&&nh.on&&nh.rate>=215&&!G.seen.cutp&&W>5)ev.push([2,function(){G.seen.cutp=1;
+    return {t:'北港要求降价',b:'北港采购说别家报 €205/柜，要求从下周起降到这个价。',
+      o:[['接受 €205（满意度 +10）',function(){nh.rate=205;nh.sat+=10;return '单价改为 €205'}],['拒绝（满意度 −12，量会少）',function(){nh.sat-=12;nh.boost=.8;nh.boostW=3;forecast();return '接下来 3 周量会少'}]]}}]);
+  var B=G.boss;
+  if(myR()>=7&&B.trust<75&&W>6&&!(G.seen.cut>W-12))ev.push([2,function(){G.seen.cut=W;
+    return {t:B.nm+'要求压成本',b:B.nm+'看了账本，要求下个月人工成本降 10%。',
+      o:[['冻结招聘 4 周、停发奖金（信任 +6）',function(){G.freeze=G.week+3;B.trust+=6;G.staff.forEach(function(s){if(rank(s.g)<=4)mor(s,-4)});return '已冻结招聘到第 '+G.freeze+' 周'}],
+         ['拿数据跟他解释（1 行动点）',function(){if(useAP(1)){B.trust-=2;return B.nm+'勉强接受'}B.trust-=6;return '没准备好数据，'+B.nm+'不太高兴'}]]}}]);
+  if(myR()>=7&&!G.seen.friend&&W>4)ev.push([2,function(){G.seen.friend=1;
+    return {t:B.nm+'介绍的单子',b:B.nm+'的朋友在 Unna 有个仓库拆货架，4 周，按工时结、现结。'+B.nm+'希望你接。',
+      o:[['接下来谈（信任 +4）',function(){B.trust+=4;if(!client('un')||!client('un').on){G.leads=G.leads.filter(function(l){return l.id!=='un'});G.leads.push(mkLead('un','met','boss'))}return '线索已放进客户页，记得报价'}],['婉拒（信任 −5）',function(){B.trust-=5;return B.nm+'有点不高兴'}]]}}]);
+  if(myR()>=5&&!G.seen.sc&&W>8)ev.push([2,function(){G.seen.sc=1;
+    return {t:B.nm+'：手续后面补',b:B.nm+'说：「新人先上，社保登记那些手续后面再补，别耽误客户。」',
+      o:[['跟他讲清楚风险，按规矩来（信任 −4）',function(){B.trust-=4;G.comp=clamp(G.comp+2,0,100);return B.nm+'没再坚持'}],['照办（信任 +4）',function(){B.trust+=4;G.fast=G.week+4;return '接下来 4 周招的人都会挂「迟报」'}]]}}]);
+  G.clients.forEach(function(c){
+    if(myR()>=7&&c.on&&c.type==='WV'&&c.sat>=85&&!c.raised)ev.push([2,function(){c.raised=1;
+      return {t:c.name+' 很满意',b:'满意度 '+Math.round(c.sat)+'，客户主动问明年的合作。现在谈涨价是好时机。',
+        o:[['提价 €10/柜（满意度 −8）',function(){c.rate+=10;c.sat-=8;return c.name+' 单价 €'+c.rate}],['先维持',null]]}}]);
+  });
+  if(es.on&&licValid()&&es.need===1&&!es.needW&&W>3)ev.push([2,function(){es.need=2;es.needW=4;
+    return {t:'欧速达要加一个组',b:'客户接下来 4 周要两个组（6 人）派遣。只派一个组的话，满意度每周都会掉。',o:[['知道了',null]]}}]);
+  var low=G.teams.filter(function(t){var m=members(t);return teamIn(t)&&m.length===3&&avg(m,'morale')<55});
+  if(low.length)ev.push([2,function(){var t=pick(low);
+    return {t:t.id+' 组吵起来了',b:'组里因为分钱和谁搬重箱吵了一架，'+(leaderOf(t).me?'两个组员来找你。':short(leaderOf(t).name)+' 来找你。'),
+      o:[['请全组吃饭（€120，士气 +8）',function(){G.cash-=120;members(t).forEach(function(s){mor(s,8)});return '气氛缓和了'}],['让组长自己处理',function(){members(t).forEach(function(s){mor(s,-4)});return '暂时压下去了'}]]}}]);
+  var fk=G.staff.filter(function(s){var r=rank(s.g);return r>=2&&r<=4&&s.team&&!(s.q||{}).fork&&!s.me&&personIn(s)});
+  if(fk.length)ev.push([2,function(){var s=pick(fk);
+    return {t:'叉车证培训名额',b:'职业培训中心有一个叉车证（Staplerschein）名额，€300。'+short(s.name)+' 想去。',
+      o:[['报名',function(){G.cash-=300;s.q=s.q||{};s.q.fork=1;s.skill=Math.min(95,s.skill+8);s.care=Math.min(95,s.care+4);mor(s,10);return short(s.name)+' 拿到叉车证'}],['今年不报',null]]}}]);
+  var sloppy=G.teams.filter(function(t){var c=t.client?client(t.client):null,m=present(t);return c&&c.type==='WV'&&m.length&&avg(m,'care')<56});
+  if(sloppy.length)ev.push([2,function(){var t=pick(sloppy),c=client(t.client);c.sat-=6;G.cash-=600;if(meP()&&meP().team===t.id)G.q.mis=(G.q.mis||0)+1;
+    return {t:'拦截票被发走了',b:t.id+' 组把一票拦截货码进了正常托盘，已经发往亚马逊仓。'+c.name+' 扣款 €600，满意度 −6。组里细心度偏低，考虑给他们配个更稳的组长。',o:[['知道了',null]]}}]);
+  if(!ev.length)return null;
+  var tot=0;ev.forEach(function(e){tot+=e[0]});var r=Math.random()*tot;
+  for(var i=0;i<ev.length;i++){r-=ev[i][0];if(r<=0)return ev[i][1]()}
+  return ev[0][1]();
+}
+function schedEvents(){
+  var L=G.lic,W=G.week,nh2=client('nh');
+  if(W===6&&myR()>=7&&nh2&&nh2.on&&!nh2.out&&!G.seen.nhOut){G.seen.nhOut=1;
+    queue.push({t:'北港要加出库装车',b:'北港快转仓问能不能把出库也包了：拆完的货按亚马逊预约装 13.6 米挂车，散货装，€200/车，每周 6–10 车。装一车大约占一个组拆一条柜的工时，北港现在两个组刚好够拆柜，接了就得加人加组，不然柜会拆不完。',
+      o:[['接，下周开始',function(){nh2.out='trailer';nh2.omin=6;nh2.omax=10;nh2.orate=200;forecast();return '北港出库装车下周开始，记得加组'}],['先不接',function(){return '北港的出库还是他们自己装'}]]});
+  }
+  if(can('lic')&&L.state==='valid'&&!L.filed&&W===L.deadline-5&&!G.seen['rem'+L.exp]){
+    G.seen['rem'+L.exp]=1;var hr=byId(G.hr);
+    if(hr&&Math.random()<hr.comp/100)queue.push(evFile());
+  }
+  var es=client('es');
+  if(myR()>=7&&L.state==='expired'&&es.on&&!es.fake&&teamsAt(es).length&&!G.seen.fake){G.seen.fake=1;
+    queue.push({t:'欧速达的建议',b:'派遣许可断了。欧速达说：「合同改成 Werkvertrag 不就行了，人照常在我们这儿干，我们的班长照样给他们派活。」',
+      o:[['改签 Werkvertrag，人照常干',function(){es.fake=true;es.risk=80;return '已改签。工人仍由客户指挥，名为承揽实为派遣'}],
+         ['把人撤回，等新许可',function(){G.teams.forEach(function(t){if(t.client==='es')t.client=null});return '派往欧速达的组已撤回待岗'}]]});
+  }
+}
+
+/* ================= 权限 ================= */
+function meP(){return G.meId?byId(G.meId):null}
+function myR(){var m=meP();return m?rank(m.g):9}
+function mySites(){
+  var r=myR(),m=meP();
+  if(r>=7)return G.clients.filter(function(c){return c.on}).map(function(c){return c.id});
+  if(r>=5)return G.clients.filter(function(c){return c.on&&c.site===m.id}).map(function(c){return c.id});
+  var t=m&&m.team?team(m.team):null;return t&&t.client?[t.client]:[];
+}
+function teamIn(t){var r=myR();if(r>=7)return true;if(r===4)return !!meP()&&t.id===meP().team;return !!t.client&&mySites().indexOf(t.client)>=0}
+function clientIn(c){return myR()>=7||mySites().indexOf(c.id)>=0}
+function personIn(s){
+  if(myR()>=7||s.me)return true;
+  if(!s.team)return myR()>=5&&rank(s.g)<=4;
+  var t=team(s.team);return t?teamIn(t):false;
+}
+function can(k){var r=myR();return ({pay:r>=7,assign:r>=7,shift:r>=5,site:r>=7,hire:r>=7,req:r>=5&&r<7,dev:r>=7,dun:r>=7,office:r>=9,lic:r>=9,patrol:r>=5,move:r>=5,newTeam:r>=7,fire:r>=7,hrAct:r>=8})[k]}
+function promoteCap(){var r=myR();return r>=9?8:r>=7?4:r>=5?3:2}
+function scopeText(){
+  var r=myR();
+  if(r>=9)return '';
+  if(r===4)return '你是 A 组组长，和两名组员一起拆柜。你能做的：班前交底、带新人、给组员报培训、向上级提建议；派活、班次、工资由上级定。';
+  if(r<=6)return '你是驻仓经理，管你驻的现场和那里的小组：班次、调人、培训、巡查、提招聘需求。派组、计酬、招人、开发客户要找上级。';
+  return '你是区域经理：派组、计酬、招人、开发客户、催款都归你。派遣许可、办公室和老板关系由运营总监负责。';
+}
+
+/* ================= 晋升 ================= */
+function promoInfo(s){
+  var p=PROMO[s.g];if(!p)return null;
+  var q=s.q||{},miss=[],last=s.kpi.slice(-p.kpi.length).sort(function(a,b){return lr(b)-lr(a)});
+  var kpiOK=last.length>=p.kpi.length&&p.kpi.every(function(k,i){return lr(last[i])>=lr(k)});
+  var qOK=!p.q||!!q[p.q];
+  var timeOK=s.ten>=p.ten&&s.gten>=p.gten;
+  if(s.ten<p.ten)miss.push('司龄 '+s.ten+'/'+p.ten+' 周');
+  if(s.gten<p.gten)miss.push('本级 '+s.gten+'/'+p.gten+' 周');
+  if(!kpiOK)miss.push('近 '+p.kpi.length+' 次 KPI 要 '+p.kpi.join('、'));
+  if(!qOK)miss.push('缺'+QUAL[p.q].t);
+  var half=s.ten>=p.ten/2&&s.gten>=p.gten/2;
+  return {to:p.to,ok:!miss.length,exc:!timeOK&&half&&kpiOK&&qOK&&s.kpi.slice(-2).join('')==='AA',miss:miss,seat:rank(p.to)>=5,boss:!!p.boss};
+}
+function canPromote(s){var i=promoInfo(s);return i&&i.ok?i.to:null}
+function placeSite(s,n){
+  var have=G.clients.filter(function(c){return c.on&&c.site===s.id}).length;
+  G.clients.forEach(function(c){
+    if(have>=n||!c.on||c.type==='AUG'||c.site===s.id)return;
+    var cur=byId(c.site);if(cur&&rank(cur.g)>=5)return;
+    c.site=s.id;have++;
+  });
+}
+function doPromote(s,exc){
+  var i=promoInfo(s);if(!i)return false;
+  if(!(i.ok||(exc&&i.exc)))return false;
+  if(!s.me&&rank(i.to)>promoteCap()){toast('晋升到 '+i.to+' 超出你的权限，要上级批');return false}
+  if(i.seat&&!s.me&&!capOK())return false;
+  if(i.boss&&G.boss.trust<70){toast('升 '+i.to+' 要'+G.boss.nm+'批准，信任度要 70 以上');return false}
+  if(exc){
+    if(G.boss.trust<55){toast(G.boss.nm+'不批：破例晋升要信任度 55 以上');return false}
+    if((G.excQ||0)>=1){toast('本季度的破例名额已经用掉');return false}
+    G.excQ=(G.excQ||0)+1;G.boss.trust-=3;
+    G.staff.forEach(function(x){if(x!==s&&x.g===s.g)mor(x,-3)});
+  }
+  s.g=i.to;s.gten=0;s.plus=0;s.tier=0;mor(s,15);
+  if(s.me){var r=rank(i.to);if(r===5)placeSite(s,1);if(r===6)placeSite(s,2);if(r>=7&&s.team)moveTo(s,null);G.apMax=Math.max(G.apMax,{5:5,6:5,7:6,8:6,9:6}[r]||G.apMax)}
+  toast((s.me?'你':short(s.name))+' 升为 '+i.to+' '+GR[i.to].t+(exc?'（破例）':''));
+  return true;
+}
+function train(s,k){
+  var Q=QUAL[k];s.q=s.q||{};if(s.q[k])return;
+  if(s.trainW===G.week){toast('这周已经在培训');return}
+  G.cash-=Q.fee;s.q[k]=1;s.trainW=G.week;
+  if(k==='fork'){s.skill=Math.min(95,s.skill+6);s.care=Math.min(95,s.care+3)}
+  mor(s,6);toast((s.me?'你':short(s.name))+' 本周去参加'+Q.t+'（€'+Q.fee+'），这周不在现场');
+}
+
+/* ================= 渲染 ================= */
+function toast(t){if(!t)return;var el=$('#toast');el.textContent=t;el.classList.add('on');clearTimeout(toastT);toastT=setTimeout(function(){el.classList.remove('on')},2600)}
+function gcol(g){return 'var(--p'+rank(g)+')'}
+function wb(w){return w.length?'<div class="warns">'+w.map(function(x){return '<div class="w '+x[0]+'">'+x[1]+'</div>'}).join('')+'</div>':''}
+function title(s){return s.title||(s.role?ROLE[s.role].t:GR[s.g].t)}
+function hud(){
+  if(!G)return;
+  if(!updateYard)updateYard=RhineYard.mount($('#main'));
+  updateYard(G);
+  function col(v){return v>=70?'':v>=50?'warnc':'badc'}
+  $('#hud').innerHTML=
+    '<div class="c wk"><span class="k">周次</span><span class="v">'+Math.min(G.week,WEEKS)+'<small>/'+WEEKS+'</small></span></div>'+
+    '<div class="c"><span class="k">现金</span><span class="v '+(G.cash<0?'badc':'')+'">'+eur(G.cash)+'</span></div>'+
+    '<div class="c"><span class="k">客户满意</span><span class="v '+col(avgSat())+'">'+Math.round(avgSat())+'</span></div>'+
+    '<div class="c"><span class="k">合规</span><span class="v '+col(G.comp)+'">'+Math.round(G.comp)+'</span></div>'+
+    '<div class="c"><span class="k">上级信任</span><span class="v '+col(G.boss.trust)+'">'+Math.round(G.boss.trust)+'</span></div>';
+}
+function badge(s){
+  if(!s)return '<div class="badge empty">空位</div>';
+  var extra=s.me?'<span class="lead" style="color:#b3261e">你</span>':actingAt(s)?'<span class="lead">兼驻仓</span>':'';
+  var st=permitBad(s)?'<span class="st sick">许可过期</span>':permitSoon(s)?'<span class="st doc">许可将到期</span>':s.start?'<span class="st new">第 '+s.start+' 周上岗</span>':s.trainW===G.week?'<span class="st new">培训中</span>':s.sick?'<span class="st sick">病假</span>':s.docs>0?'<span class="st doc">迟报</span>':'';
+  return '<button class="badge'+(s.sick||s.start||s.trainW===G.week?' off':'')+(s.me?' mine':'')+'" data-p="'+s.id+'"><span class="band" style="background:'+gcol(s.g)+'"><span>'+s.g+'</span><span>'+title(s)+'</span></span><span class="hole"></span>'+
+    extra+'<span class="bd"><span class="av">'+esc(s.name.charAt(0))+'</span><span class="nm">'+esc(s.name)+'</span></span>'+
+    '<span class="ft"><span class="bar"><i style="width:'+s.skill+'%"></i></span><span class="bar c"><i style="width:'+s.care+'%"></i></span><span class="bar m"><i style="width:'+s.morale+'%"></i></span></span>'+st+'</button>';
+}
+function warnsFor(t){
+  var w=[],c=t.client?client(t.client):null,pr=present(t),tm=teamTime(t,pr);
+  if(!c)w.push(['','没有派活'+(t.pay==='piece'?'：计件组没活干就没收入，士气会掉':'：计时工照样要发待岗工资')]);
+  if(pr.length<3&&members(t).length)w.push(['b','本周只能到 '+pr.length+' 人'+(pr.length===2?'，单柜要 '+tm.toFixed(1)+' 小时，超过 2 小时时限':'')]);
+  if(c&&c.type==='WV'&&pr.length===3&&tm>2.05)w.push(['','单柜平均 '+tm.toFixed(1)+' 小时，会有柜超时']);
+  if(t.shift===12)w.push(['b','每天 12 小时违反 ArbZG（每日最多 10 小时）']);
+  if(c&&c.type==='WV'&&t.pay==='piece'&&isFinite(tm)){var eff=t.price/(1+SOCIAL)/3/(tm*1.15);if(eff<MINWAGE)w.push(['b','计件折算时薪约 €'+eff.toFixed(2)+'，低于最低工资 €'+MINWAGE.toFixed(2)])}
+  return w;
+}
+function clientCard(c){
+  var ts=teamsAt(c),cap=0,w=[],h='';ts.forEach(function(t){cap+=capOf(t)});
+  h+='<div class="card'+(c.sat<40?' alert':'')+'"><div class="row sp"><div><b>'+c.name+'</b> <span class="muted" style="font-size:12px">'+c.city+'</span></div>'+
+    '<span class="row" style="gap:4px">'+(c.trial?'<span class="tag y">试做 '+c.trial+' 周</span>':'')+(c.left?'<span class="tag">剩 '+c.left+' 周</span>':'')+'<span class="tag '+(c.fake||c.type==='AUG'?'aug':'wv')+'">'+(c.fake?'名义承揽':{WV:'Werkvertrag 按柜',AUG:'AÜG 派遣',PROJ:'项目 按工时'}[c.type])+'</span></span></div>';
+  h+='<div class="row sp" style="font-size:12.5px"><span class="muted">'+(c.type==='WV'?'€'+c.rate+'/柜':'€'+c.rate.toFixed(2)+'/人·时')+' · '+(c.terms?'账期 '+c.terms+' 周':'现结')+' · 信用 '+c.cred+'</span><span>满意度 <b class="num" style="font-size:15px">'+Math.round(c.sat)+'</b></span></div>';
+  h+='<div class="meter"><i style="width:'+c.sat+'%;background:'+(c.sat>=70?'var(--ok)':c.sat>=40?'var(--warn)':'var(--bad)')+'"></i></div>';
+  if(c.out||c.put)h+='<div class="row sp" style="font-size:12.5px"><span>'+(c.put?'拆柜后上架':'快转直出')+(c.out?' · 出库装 '+TRUCK[c.out].t+' €'+c.orate+'/车':'')+'</span><a class="lnk" href="'+SITE3D+'">现场 3D 练习 ↗</a></div>'+(c.out?'<div class="row sp"><span>出库预计 <b class="num" style="font-size:16px">'+c.olo+'–'+c.ohi+'</b> 车/周</span><span class="muted" style="font-size:12px">先装车，剩下的工时拆柜</span></div>':'');
+  if(c.type==='WV')h+='<div class="row sp"><span>预计 <b class="num" style="font-size:18px">'+c.lo+'–'+c.hi+'</b> 柜</span><span class="muted">派驻产能约 <b class="num" style="font-size:16px;color:'+(cap>=c.hi?'var(--ok)':cap>=c.lo?'var(--warn)':'var(--bad)')+'">'+cap+'</b> 柜</span></div>';
+  else h+='<div class="row sp"><span>需要 <b class="num" style="font-size:18px">'+c.need+'</b> 个组'+(c.needW?' · 还有 '+c.needW+' 周':'')+'</span><span class="muted">已派 '+ts.length+' 组</span></div>';
+  if(c.type!=='AUG'){
+    var cur=byId(c.site);if(cur&&rank(cur.g)<=4&&!(cur.team&&team(cur.team).client===c.id))c.site=null;
+    if(can('site')){
+      var opts='<option value="">没有驻仓经理</option>';
+      ts.forEach(function(t){var l=leaderOf(t);if(l&&rank(l.g)===4&&!l.start)opts+='<option value="'+l.id+'"'+(c.site===l.id?' selected':'')+'>'+esc(l.me?'你':short(l.name))+'（'+t.id+' 组组长兼任）</option>'});
+      G.staff.forEach(function(s){var r=rank(s.g);if(r<5||r>6||s.role)return;var used=G.clients.filter(function(x){return x.on&&x.site===s.id&&x!==c}).length;
+        if(c.site===s.id||used<GR[s.g].sites)opts+='<option value="'+s.id+'"'+(c.site===s.id?' selected':'')+'>'+esc(s.me?'你':s.name)+'（'+s.g+'）'+(s.start?' 第'+s.start+'周到岗':'')+(s.team&&team(s.team).client!==c.id?' 在 '+s.team+' 组干活':'')+'</option>'});
+      h+='<div class="row sp"><span class="lbl">现场负责人</span><select data-site="'+c.id+'" aria-label="'+c.name+' 现场负责人">'+opts+'</select></div>';
+    }else{var sp=byId(c.site);h+='<div class="row sp"><span class="lbl">现场负责人</span><span style="font-size:13px">'+(sp?esc(sp.me?'你':sp.name)+'（'+sp.g+'）':'没有')+'</span></div>'}
+    h+='<div class="row sp"><span class="lbl">虚假承揽风险</span><span class="num" style="font-size:14px;color:'+(c.risk>=60?'var(--bad)':c.risk>=35?'var(--warn)':'var(--muted)')+'">'+Math.round(c.risk)+'</span></div><div class="meter"><i style="width:'+c.risk+'%;background:'+(c.risk>=60?'var(--bad)':'var(--warn)')+'"></i></div>';
+    var lv=siteLv(c);
+    if(ts.length&&!lv)w.push(['b','没有自己人在现场指挥：客户直接给工人派活，虚假承揽风险每周 +10'+(can('site')?'。可以先让组长兼任，或招驻仓经理':'')]);
+    else if(lv===1)w.push(['','组长兼任驻仓：风险每周 −4，津贴 €1/h；组长分心，单柜慢 3%']);
+    else if(ts.length)w.push(['g','驻仓经理在场：单柜快 5%，差错少 40%，风险每周 −8']);
+  }else{
+    if(!licValid()&&ts.length&&!c.fake)w.push(['b','派遣许可无效，现在派遣属于违法']);
+    if(c.fake)w.push(['b','名为承揽实为派遣，检查概率高']);
+  }
+  if(!ts.length)w.push(['','还没派组']);
+  h+=wb(w);
+  if(can('patrol'))h+='<div class="row sp"><span class="lbl">'+(c.patrol===G.week?'本周已巡查':'去现场看一眼：满意度 +3，风险 −6，组员士气 +3')+'</span>'+(c.patrol===G.week?'':'<button class="btn sm alt" data-pat="'+c.id+'">巡查 <span class="ap">1</span></button>')+'</div>';
+  return h+'</div>';
+}
+function teamCard(t){
+  var c=t.client?client(t.client):null,hourly=c&&c.type!=='WV',cap=capOf(t),tm=teamTime(t),h='';
+  h+='<div class="card'+(meP()&&meP().team===t.id?' minecard':'')+'"><div class="row sp"><b>'+esc(teamName(t))+'</b><span class="muted" style="font-size:12px">'+(hourly?'按工时结算':(isFinite(tm)?'单柜 '+tm.toFixed(1)+' h · 约 '+cap+' 柜/周':'人数不够开柜'))+'</span></div>';
+  h+='<div class="badges">'+[0,1,2].map(function(i){return badge(byId(t.slots[i]))}).join('')+'</div>';
+  if(c)h+='<div class="row sp"><span class="lbl">通勤</span><span style="font-size:12.5px" class="'+(vanOK(t)?'':'badc')+'">'+c.city+' · '+(c.type!=='WV'?'工人自己通勤':'往返 '+2*(KM[c.city]||60)+' km · '+(vanOK(t)?'坐公司车':'没车位，自己坐公交'))+'</span></div>';
+  if(can('assign')){
+    var copt='<option value="">待命（不派）</option>';
+    G.clients.forEach(function(x){if(x.on)copt+='<option value="'+x.id+'"'+(t.client===x.id?' selected':'')+'>'+x.name+'</option>'});
+    h+='<div class="row sp"><span class="lbl">派往</span><select data-tc="'+t.id+'" aria-label="'+t.id+' 组派往">'+copt+'</select></div>';
+  }else h+='<div class="row sp"><span class="lbl">派往</span><span style="font-size:13px">'+(c?c.name:'待命')+'</span></div>';
+  if(can('shift'))h+='<div class="row sp"><span class="lbl">每日班次</span><span class="seg" data-ts="'+t.id+'">'+[8,10,12].map(function(x){return '<button class="'+(t.shift===x?'on'+(x===12?' r':''):'')+'" data-v="'+x+'">'+x+' 小时</button>'}).join('')+'</span></div>';
+  else h+='<div class="row sp"><span class="lbl">每日班次</span><span style="font-size:13px">'+t.shift+' 小时</span></div>';
+  if(hourly)h+='<div class="row sp"><span class="lbl">计酬</span><span class="muted" style="font-size:12.5px">按职级时薪</span></div>';
+  else if(can('pay')){
+    h+='<div class="row sp"><span class="lbl">计酬</span><span class="seg" data-tp="'+t.id+'"><button class="'+(t.pay==='hour'?'on':'')+'" data-v="hour">职级时薪</button><button class="'+(t.pay==='piece'?'on':'')+'" data-v="piece">按柜计件</button></span></div>';
+    if(t.pay==='piece')h+='<div class="row sp"><span class="lbl">计件单价（全包人工）</span><span class="step"><button data-pr="'+t.id+'" data-d="-5" aria-label="降低单价">−</button><span class="num" style="font-size:16px">€'+t.price+'</span><button data-pr="'+t.id+'" data-d="5" aria-label="提高单价">+</button></span></div>';
+  }else h+='<div class="row sp"><span class="lbl">计酬</span><span style="font-size:13px">'+(t.pay==='piece'?'按柜计件 €'+t.price:'职级时薪')+'</span></div>';
+  h+=wb(warnsFor(t));
+  if(teamIn(t))h+='<div class="row sp"><span class="lbl">'+(t.brief===G.week?'本周已做班前交底：差错少 40%':'班前交底：讲清分货单、拦截票和安全，本周差错少 40%')+'</span>'+(t.brief===G.week?'':'<button class="btn sm alt" data-brief="'+t.id+'">交底 <span class="ap">1</span></button>')+'</div>';
+  return h+'</div>';
+}
+function renderPlan(){
+  var h='',L=G.lic,top=[],r=myR();
+  if(r<9)top.push(['',scopeText()]);
+  if(can('lic')&&L.state==='valid'&&!L.filed){var left=L.deadline-G.week;if(left<=6)top.push([left<0?'b':'',left>=0?'AÜG 许可延期申请还剩 '+left+' 周截止（第 '+L.deadline+' 周）':'已过 AÜG 延期申请截止，许可第 '+L.exp+' 周会中断'])}
+  if(L.state==='expired')top.push(['b','AÜG 派遣许可已失效，派遣属于违法']);
+  if(L.state==='banned')top.push(['b','已被下发派遣禁令，只能做 Werkvertrag']);
+  if(G.cash<0)top.push(['b','账上透支 '+eur(G.cash)+'，低于 '+eur(OVERDRAFT)+' 就破产']);
+  h+=wb(top);
+  var tp=tips();
+  if(tp.length)h+='<div class="card tips"><b>本周建议</b><ol>'+tp.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ol></div>';
+  var oc=[],ot=[];
+  h+='<section class="sec"><h2>客户 <span class="muted">'+(r>=7?'本周需求预测':'你负责的现场')+'</span></h2>';
+  G.clients.forEach(function(c){if(!c.on)return;if(clientIn(c))h+=clientCard(c);else oc.push(c.name)});
+  if(oc.length)h+='<p class="lbl">其他现场由上级安排：'+oc.join('、')+'</p>';
+  h+='</section><section class="sec"><h2>三人小组</h2>';
+  G.teams.forEach(function(t){if(teamIn(t))h+=teamCard(t);else ot.push(teamName(t))});
+  if(ot.length)h+='<p class="lbl">其他小组由上级安排：'+ot.join('、')+'</p>';
+  return h+'</section>';
+}
+function gradeGroups(){
+  var all=G.staff.slice(),n=all.length+(G.meId?0:1),cnt=[0,0,0,0,0];
+  all.forEach(function(s){var r=rank(s.g);cnt[r<=2?0:r===3?1:r===4?2:r<=6?3:4]++});
+  if(!G.meId)cnt[4]++;
+  return {n:n,cnt:cnt};
+}
+function renderPeople(){
+  var h='',m=meP(),r=myR();
+  if(m){
+    var pi=promoInfo(m),q=m.q||{};
+    h+='<section class="sec"><h2>我的职业</h2><div class="card minecard"><div class="row sp"><b>'+m.g+' '+GR[m.g].t+'</b><span class="muted" style="font-size:12px">上级：'+G.boss.name+'</span></div>'+
+      '<dl class="kv"><dt>司龄 / 本级年限</dt><dd>'+m.ten+' / '+m.gten+' 周</dd><dt>季度 KPI</dt><dd>'+(m.kpi.join(' ')||'还没有')+'</dd><dt>资质</dt><dd style="font-family:var(--body);font-size:12.5px;font-weight:600">'+(Object.keys(QUAL).filter(function(k){return q[k]}).map(function(k){return QUAL[k].t}).join('、')||'无')+'</dd></dl>';
+    if(pi){h+='<p class="lbl">晋升到 '+pi.to+' '+GR[pi.to].t+'：'+(pi.ok?'条件都满足，季度汇报时上级会提。':'还差 '+pi.miss.join('；')+'。')+(pi.exc?' 近两次都是 A，可以在季度汇报时申请破例。':'')+'</p>';
+      var need=PROMO[m.g].q;if(need&&!q[need])h+='<button class="btn sm" data-self="'+need+'">自己报名'+QUAL[need].t+'（€'+QUAL[need].fee+'）</button>'}
+    h+='</div></section>';
+  }
+  h+='<section class="sec"><h2>管理层</h2><div class="org">';
+  if(!m)h+='<div class="prow" style="cursor:default"><span class="gc" style="background:var(--p9)">P9</span><span class="nm">你<div class="sub">运营总监 · 新上任</div></span></div>';
+  else if(r<9)h+='<div class="prow" style="cursor:default"><span class="gc" style="background:var(--line)">上级</span><span class="nm">'+G.boss.name+'<div class="sub">季度考核你、决定破例和编制</div></span></div>';
+  G.staff.filter(function(s){return rank(s.g)>=5}).sort(function(a,b){return rank(b.g)-rank(a.g)}).forEach(function(s){
+    var sites=G.clients.filter(function(c){return c.on&&c.site===s.id}).map(function(c){return c.name});
+    var sub=s.id===G.hr?'管招聘、证件、预警 · 能力 '+Math.round(s.comp):s.role?ROLE[s.role].d:((sites.length?'驻 '+sites.join('、'):'未驻仓')+(s.team?' · 在 '+s.team+' 组一起干活':''));
+    h+='<button class="prow" data-p="'+s.id+'"><span class="gc" style="background:'+gcol(s.g)+'">'+s.g+'</span><span class="nm">'+esc(s.me?'你':s.name)+(s.start?' <span class="tag">第 '+s.start+' 周到岗</span>':'')+'<div class="sub">'+title(s)+' · '+sub+'</div></span><span class="num muted" style="font-size:14px">'+eur(wkSalary(s)*52/12)+'/月</span></button>';
+  });
+  h+='<p class="lbl">管理编制 '+mgmtN()+'/'+G.boss.cap+'（P5 及以上，含驻仓、HR、办公室）。季度达标后上级会加编制。</p></div></section>';
+  var gg=gradeGroups(),ref=[['P1–P2 普工','40–50%',.40,.50],['P3 熟练工','15–25%',.15,.25],['P4 组长','15–20%',.15,.20],['P5–P6 主管/专员','8–12%',.08,.12],['P7–P9 管理层','3–6%',.03,.06]];
+  h+='<section class="sec"><h2>职级结构 <span class="muted">共 '+gg.n+' 人</span></h2><div class="card"><table class="gt"><tr><th>层级</th><th class="n">人数</th><th class="n">占比</th><th class="n">参考</th></tr>';
+  ref.forEach(function(x,i){var p=gg.cnt[i]/gg.n,ok=p>=x[2]-.03&&p<=x[3]+.03;h+='<tr><td>'+x[0]+'</td><td class="n">'+gg.cnt[i]+'</td><td class="n '+(ok?'':'warnc')+'">'+Math.round(p*100)+'%</td><td class="n muted">'+x[1]+'</td></tr>'});
+  h+='</table><span class="lbl">参考比例按德国中小型仓储人力公司常见结构：一个三人组配一名组长，一个现场一名驻仓经理，管理层约 1:15。</span></div></section>';
+  h+='<section class="sec"><h2>一线小组 <span class="muted">点工牌看档案</span></h2>';
+  G.teams.forEach(function(t){
+    var c=t.client?client(t.client):null,inn=teamIn(t);
+    h+='<div class="card'+(inn?'':' dim')+'"><div class="row sp"><b>'+esc(teamName(t))+'</b><span class="muted" style="font-size:12px">'+(c?c.name:'待命')+(inn?'':' · 不归你管')+'</span></div><div class="badges">'+[0,1,2].map(function(i){return badge(byId(t.slots[i]))}).join('')+'</div></div>';
+  });
+  if(can('newTeam')&&G.teams.length<6)h+='<button class="btn alt" id="newTeam">组建新小组（'+'ABCDEF'.charAt(G.teams.length)+' 组）</button>';
+  var bench=G.staff.filter(function(s){return rank(s.g)<=4&&!s.team&&!s.me});
+  h+='<div class="card"><div class="row sp"><b>替补 / 待岗</b><span class="muted" style="font-size:12px">计时工待岗也要发工资</span></div>'+
+    (bench.length?'<div class="badges">'+bench.map(badge).join('')+'</div>':'<span class="muted" style="font-size:13px">没有人</span>')+'</div></section>';
+  h+='<section class="sec"><h2>招聘</h2>';
+  if(can('hire')){
+    h+='<div class="card"><div class="row sp"><span style="font-size:13px">先报 Sofortmeldung，下周上岗</span><span class="seg" id="reg"><button class="'+(G.reg?'on':'')+'" data-v="1">规范</button><button class="'+(!G.reg?'on r':'')+'" data-v="0">今天就上</button></span></div>'+
+      '<span class="lbl">'+(hasRole('adm')?'有行政专员，当天就能办好即时申报，两种方式本周都能上岗、不挂迟报。':'物流业要在上岗前做社保即时申报。没有行政专员时，「今天就上」会挂 8 周「迟报」，海关抽到按人罚款。')+(G.fast>=G.week?' 上级要求先上岗后补手续，到第 '+G.fast+' 周前招的人都会挂迟报。':'')+'</span></div>';
+    h+='<div class="card"><div class="row sp"><div><span class="gc" style="background:var(--p5);color:#111;font-family:var(--display);font-weight:800;padding:1px 6px;border-radius:4px;font-size:13px">P5</span> <b>猎头找驻仓经理</b></div><span class="muted" style="font-size:12px">占编制</span></div>'+
+      '<span class="lbl">中介费 €1.800，2 周后到岗，入门月薪 '+eur(GR.P5.m*0.92)+'。</span>'+(G.hunt&&G.hunt>=G.week?'<span class="tag y">已委托，第 '+G.hunt+' 周到岗</span>':'<button class="btn sm" id="hunt">委托猎头</button>')+'</div>';
+    G.cands.forEach(function(c,i){
+      h+='<div class="card"><div class="row sp"><div><span class="gc" style="background:'+gcol(c.g)+';color:#111;font-family:var(--display);font-weight:800;padding:1px 6px;border-radius:4px;font-size:13px">'+c.g+'</span> <b>'+esc(c.name)+'</b> <span class="muted" style="font-size:12px">'+NAT[c.nat]+'</span></div><span class="muted" style="font-size:12px">'+GR[c.g].t+' · '+GR[c.g].eg+'</span></div>'+
+        '<div class="row" style="font-size:12.5px;gap:14px"><span>熟练 <b class="num">'+c.skill+'</b></span><span>细心 <b class="num">'+c.care+'</b></span><span class="muted">'+(GR[c.g].h?'€'+GR[c.g].h.toFixed(2)+'/h':eur(GR[c.g].m*0.92)+'/月')+'</span><span class="'+(c.permit&&c.permit<30?'warnc':'muted')+'">'+(c.permit?'工作许可剩 '+c.permit+' 周':'欧盟，无需许可')+'</span></div>'+
+        (c.ref&&byId(c.ref)?'<span class="lbl">'+esc(short(byId(c.ref).name))+' 推荐：免中介费，推荐奖 €250 分两次发给介绍人</span>':'')+(c.taken?'<span class="tag g">已录用</span>':'<button class="btn sm" data-hire="'+i+'">录用'+(c.fee?'（中介费 '+eur(c.fee)+'）':'（推荐，无中介费）')+'</button>')+'</div>';
+    });
+  }else if(can('req')){
+    h+='<div class="card"><span style="font-size:13px">招人要通过 HR。提了需求，HR 下周会给你现场缺人的小组补一名见习工（P1）。</span>'+(G.reqW===G.week?'<span class="tag y">本周已提需求</span>':'<button class="btn sm" id="reqHire">向 HR 提招聘需求 <span class="ap">1</span></button>')+'</div>';
+  }else h+='<div class="card"><span class="muted" style="font-size:13px">组长不能直接招人。组里缺人可以在「公司」页向上级反映。</span></div>';
+  h+='</section>';
+  h+='<section class="sec"><h2>职级与薪资 <span class="muted">P1–P9</span></h2><div class="card" style="overflow-x:auto"><table class="gt"><tr><th>职级</th><th>岗位</th><th>对标</th><th class="n">基本薪资</th><th class="n">系数</th></tr>';
+  Object.keys(GR).forEach(function(g){var x=GR[g];
+    h+='<tr><td><span style="background:'+gcol(g)+';color:#111;font-family:var(--display);font-weight:800;padding:0 5px;border-radius:3px">'+g+'</span></td><td>'+x.t+'</td><td class="muted">'+x.eg+'</td><td class="n">'+(x.h?'€'+x.h.toFixed(2)+'/h':eur(x.m)+'/月')+'</td><td class="n">'+x.co.toFixed(2)+'</td></tr>'});
+  h+='</table><span class="lbl">P1–P4 按 DGB/GVP 劳务派遣工资表（2026 年 9 月起）的工资组；司龄满 9 个月 +1.5%、满 12 个月 +3%。P5 起是月薪带宽：本级不满 2 年 92%，2–4 年 100%，4 年以上 108%。系数 = 月收入 ÷ P1 月收入（按每月 151.67 小时）。另付雇主社保约 21%。</span></div>';
+  h+='<div class="card" style="overflow-x:auto"><table class="gt"><tr><th>晋升</th><th class="n">司龄</th><th class="n">本级</th><th class="n">KPI</th><th>资质 / 编制</th></tr>';
+  Object.keys(PROMO).forEach(function(g){var p=PROMO[g];
+    h+='<tr><td>'+g+' → '+p.to+'</td><td class="n">'+(p.ten>=52?(p.ten/52).toFixed(p.ten%52?1:0)+' 年':p.ten+' 周')+'</td><td class="n">'+(p.gten>=52?(p.gten/52).toFixed(p.gten%52?1:0)+' 年':p.gten+' 周')+'</td><td class="n">'+p.kpi.join(' ')+'</td><td class="muted">'+[p.q?QUAL[p.q].t:'',rank(p.to)>=5?'占编制':'',p.boss?'上级批准':''].filter(Boolean).join('、')+'</td></tr>'});
+  h+='</table><span class="lbl">破例晋升：司龄和本级年限至少满一半，近两次 KPI 都是 A、资质齐全，可以申请。P6 以上晋升都要上级批准（信任度 ≥ 70）。要上级信任度 ≥ 55，每季度只有 1 个名额；同级同事会觉得不公平，士气 −3。</span></div></section>';
+  return h;
+}
+function renderClients(){
+  var h='';
+  h+='<section class="sec"><h2>现有客户</h2><div class="card"><table class="gt"><tr><th>客户</th><th class="n">单价</th><th class="n">账期</th><th class="n">信用</th><th class="n">满意</th></tr>';
+  G.clients.filter(function(c){return c.on}).forEach(function(c){
+    h+='<tr><td>'+c.name+(c.trial?' <span class="tag y">试做</span>':'')+(c.by==='biz'?' <span class="tag">商务</span>':'')+'</td><td class="n">'+(c.type==='WV'?'€'+c.rate:'€'+c.rate.toFixed(1)+'/h')+'</td><td class="n">'+(c.terms?c.terms+' 周':'现结')+'</td><td class="n">'+c.cred+'</td><td class="n">'+Math.round(c.sat)+'</td></tr>'});
+  h+='</table><span class="lbl">信用 A 按时付款；C 常拖款，小概率倒闭，未收账款会变坏账。</span></div></section>';
+  if(!can('dev')){h+='<section class="sec"><h2>开发中</h2><div class="card"><span class="muted" style="font-size:13px">客户开发由区域经理以上负责。你的现场干得好，客户满意度高，报价时公司更容易中标。</span></div></section>';return h}
+  var biz=hasRole('biz');
+  h+='<section class="sec"><h2>开发中 <span class="muted">'+(biz?'商务经理每周替你拜访新线索':'没有商务经理，线索少，拜访要你亲自去')+'</span></h2>';
+  if(!G.leads.length)h+='<div class="card"><span class="muted" style="font-size:13px">暂时没有线索。招一名商务经理（公司页）线索会多很多。</span></div>';
+  G.leads.forEach(function(l){
+    var t=tplOf(l.id),wv=t.type==='WV',seen=l.stage!=='new';
+    h+='<div class="card"><div class="row sp"><div><b>'+t.name+'</b> <span class="muted" style="font-size:12px">'+t.city+'</span></div><span class="tag '+(t.type==='AUG'?'aug':'wv')+'">'+{WV:'Werkvertrag 按柜',AUG:'AÜG 派遣',PROJ:'项目 按工时'}[t.type]+'</span></div>';
+    if(!seen)h+='<p class="muted" style="font-size:13px">'+(l.by==='biz'?'商务经理找到的线索':'行业朋友介绍')+'，还没拜访，量和账期都不清楚。</p><div class="row"><button class="btn sm" data-lv="'+l.id+'">上门拜访 <span class="ap">2</span></button><button class="btn sm alt" data-ldrop="'+l.id+'">放弃</button></div>';
+    else{
+      h+='<dl class="kv" style="font-size:12.5px"><dt>量</dt><dd>'+(wv?t.dmin+'–'+t.dmax+' 柜/周':t.need+' 个组'+(t.weeks?' × '+t.weeks+' 周':''))+'</dd><dt>市场价</dt><dd>'+(wv?'约 €'+t.mid+'/柜':'约 €'+t.mid+'/人·时')+'</dd><dt>账期</dt><dd>'+(t.terms?t.terms+' 周':'现结')+'</dd><dt>付款信用</dt><dd>'+t.cred+'</dd></dl>';
+      if(l.stage==='quoted')h+='<span class="tag y">已报 '+(wv?'€'+l.price+'/柜':'€'+l.price.toFixed(1)+'/h')+'，周末出结果</span>';
+      else h+='<div class="row sp"><span class="lbl">你的报价</span><span class="step"><button data-lp="'+l.id+'" data-d="-1" aria-label="降价">−</button><span class="num" style="font-size:16px">'+(wv?'€'+l.price:'€'+l.price.toFixed(1))+'</span><button data-lp="'+l.id+'" data-d="1" aria-label="涨价">+</button></span></div>'+
+        '<span class="lbl">比市场价低更容易中，但每柜都少赚；客户满意度高、有商务经理也会加分。'+(t.type==='AUG'&&!licValid()?' 派遣许可无效，现在不能报。':'')+'</span>'+
+        '<div class="row"><button class="btn sm" data-lq="'+l.id+'">提交报价 <span class="ap">1</span></button><button class="btn sm alt" data-ldrop="'+l.id+'">放弃</button></div>';
+    }
+    h+='</div>';
+  });
+  return h+'</section>';
+}
+function renderComp(){
+  var L=G.lic,h='',B=G.boss,r=myR();
+  var st={valid:['g','有效'],expired:['r','已失效'],banned:['r','禁令']}[L.state];
+  h+='<section class="sec"><h2>上级 <span class="muted">'+B.name+'</span></h2><div class="card'+(B.trust<30?' alert':'')+'"><div class="row sp"><b>信任度</b><b class="num" style="font-size:20px">'+Math.round(B.trust)+'</b></div><div class="meter"><i style="width:'+B.trust+'%;background:'+(B.trust>=60?'var(--ok)':B.trust>=30?'var(--warn)':'var(--bad)')+'"></i></div>';
+  h+='<dl class="kv">'+targetRows()+'<dt>管理编制</dt><dd>'+mgmtN()+' / '+B.cap+'</dd><dt>下次季度汇报</dt><dd>第 '+(Math.ceil(G.week/13)*13)+' 周末</dd></dl>';
+  h+='<span class="lbl">信任度降到 10 以下会被换掉。季度达标加信任和编制；罚款、坏账、派遣禁令扣信任。</span>'+
+    (B.call===G.week?'<span class="tag g">本周已汇报</span>':'<button class="btn sm alt" id="callBoss">向'+B.nm+'汇报本周情况 <span class="ap">1</span></button>')+'</div></section>';
+  var ed=myR()>=7,P=G.pol,lb=G.last&&G.last.bonus||0;
+  h+='<section class="sec"><h2>激励政策</h2><div class="card"><div class="row sp"><b>柜效奖</b><span class="muted" style="font-size:12px">每条达标柜进组奖金池</span></div>'+
+    '<div class="row">'+[0,5,8,12].map(function(v){return '<button class="btn sm'+(P.cb===v?'':' alt')+'" '+(ed?'data-cb="'+v+'"':'disabled')+'>'+(v?'€'+v:'不发')+'</button>'}).join('')+'</div>'+
+    '<span class="lbl">计时组每条 2 小时内拆完的柜进池 €'+P.cb+'，每个差错扣 €10，按 P1 0.8 / P2 1.0 / P3 1.1 / P4 1.3 分。发了的组单柜快约 '+Math.round(6*Math.min(P.cb,12)/8)+'%、差错少约 '+Math.round(25*Math.min(P.cb,12)/8)+'%；降档当周士气 −8。</span>'+
+    '<div class="row sp"><b>全勤奖 €40/月</b>'+(ed?'<button class="btn sm '+(P.att?'':'alt')+'" id="attT">'+(P.att?'已开':'未开')+'</button>':'<span>'+(P.att?'已开':'未开')+'</span>')+'</div>'+
+    '<span class="lbl">病假按 §4a EFZG 每天最多扣日工资的四分之一，这里每天扣 €10。开了全勤奖，计时工病假少约 15%。另有：现场之星 €100/月、季度 KPI 奖、资质和职务津贴、司龄奖、推荐奖、P7 以上分享超额利润的 10%。</span>'+
+    '<dl class="kv"><dt>上周发出的奖金（不含社保）</dt><dd>'+eur(lb)+'</dd></dl>'+(ed?'':'<span class="lbl">激励政策由区域经理以上决定。</span>')+'</div></section>';
+  var vp=vanPlan();
+  h+='<section class="sec"><h2>车辆</h2><div class="card"><dl class="kv"><dt>9 座车</dt><dd>'+G.vans+' 辆</dd><dt>本周排班要用</dt><dd class="'+(vp.need>G.vans?'badc':'')+'">'+vp.need+' 辆</dd><dt>租金+保险</dt><dd>'+eur(VAN_M)+'/月·辆</dd><dt>油费</dt><dd>约 '+eur(vp.fuel)+'/周</dd></dl>'+
+    '<span class="lbl">按柜承揽的现场由公司车接送：同一现场一辆车最多坐 3 个组，不同现场不能拼车。油费按离科隆的距离算，每公里 €'+FUEL.toFixed(2)+'，往返每周 5 天。派遣和项目工人自己通勤。没车坐的组单柜慢 10%、士气下降。</span>'+
+    (myR()>=7?'<div class="row"><button class="btn sm" id="vanAdd">再租一辆</button>'+(G.vans>1?'<button class="btn sm alt" id="vanDel">退一辆</button>':'')+'</div>':'')+'</div></section>';
+  h+='<section class="sec"><h2>办公室</h2><div class="card"><div class="prow" style="cursor:default"><span class="gc" style="background:var(--panel)">外包</span><span class="nm">Steuerbüro 税务所<div class="sub">做账报税 €'+STEUER+'/月'+(hasRole('fin')?'':'；没有财务专员时发票晚一周开、没人核对客户对账单')+'</div></span></div>';
+  Object.keys(ROLE).forEach(function(k){var R0=ROLE[k],who=G.staff.find(function(x){return x.role===k});
+    if(who)h+='<button class="prow" data-p="'+who.id+'"><span class="gc" style="background:'+gcol(R0.g)+'">'+R0.g+'</span><span class="nm">'+esc(who.name)+(who.start?' <span class="tag">第 '+who.start+' 周到岗</span>':'')+'<div class="sub">'+R0.t+' · '+R0.d+'</div></span><span class="num muted" style="font-size:14px">'+eur(wkSalary(who)*52/12)+'/月</span></button>';
+    else h+='<div class="prow" style="cursor:default;flex-wrap:wrap"><span class="gc" style="background:var(--line)">'+R0.g+'</span><span class="nm">'+R0.t+'（空缺）<div class="sub">'+R0.d+'</div></span>'+(can('office')?'<button class="btn sm" data-role="'+k+'">招聘 · '+eur(R0.fee)+' · '+R0.wait+' 周到岗</button>':'')+'</div>';
+  });
+  h+='<span class="lbl">'+(can('office')?'办公室岗位都占管理编制。商务经理另按带来的客户收 €5/柜提成。':'办公室岗位由运营总监决定。')+'</span></div></section>';
+  h+='<section class="sec"><h2>AÜG 派遣许可</h2><div class="card'+(L.state!=='valid'?' alert':'')+'"><div class="row sp"><b>Arbeitnehmerüberlassung</b><span class="tag '+st[0]+'">'+st[1]+'</span></div>';
+  if(L.state==='valid'){
+    h+='<dl class="kv"><dt>到期</dt><dd>第 '+L.exp+' 周</dd><dt>延期申请截止（到期前 3 个月）</dt><dd>第 '+L.deadline+' 周</dd><dt>申请状态</dt><dd>'+(L.filed?'第 '+L.filed+' 周已提交':'未提交')+'</dd></dl>';
+    if(L.filed&&L.filed>L.deadline)h+='<div class="w b">交晚了：如果到期前没批下来，许可会中断。预计第 '+L.approveAt+' 周出结果</div>';
+  }else if(L.state==='expired')h+='<p class="muted" style="font-size:13px">许可已失效。不能再派遣，已经派出去的人要撤回。重新申请审批约 10 周，合规分要在 55 以上。</p>'+(L.approveAt?'<div class="w">新申请审批中，预计第 '+L.approveAt+' 周出结果</div>':'');
+  else h+='<p class="muted" style="font-size:13px">劳动局已下发派遣禁令。游戏内不能再做派遣业务。</p>';
+  if(L.state!=='banned'&&!L.filed){if(can('lic'))h+='<button class="btn" id="fileLic">提交'+(L.state==='valid'?'延期':'新')+'申请（手续费 €1.500）</button>';else h+='<span class="lbl">许可由运营总监负责，截止前会提交。</span>'}
+  h+='</div></section>';
+  var docs=G.staff.filter(function(s){return s.docs>0}),h12=G.teams.filter(function(t){return t.shift===12&&t.client});
+  var mil=G.teams.filter(function(t){return warnsFor(t).some(function(x){return x[1].indexOf('最低工资')>=0})}),sch=G.clients.filter(function(c){return c.on&&(c.type!=='AUG'||c.fake)});
+  function line(ok,txt){return '<div class="w '+(ok?'g':'b')+'">'+txt+'</div>'}
+  h+='<section class="sec"><h2>风险清单</h2><div class="card"><div class="warns">'+
+    line(!docs.length,docs.length?'Sofortmeldung 迟报 '+docs.length+' 人：'+docs.map(function(s){return short(s.name)+'（还挂 '+s.docs+' 周）'}).join('、'):'所有人上岗前都已即时申报')+
+    line(!mil.length,mil.length?'计件价低于最低工资折算：'+mil.map(function(t){return t.id+' 组'}).join('、'):'计件折算时薪都不低于 €'+MINWAGE.toFixed(2))+
+    line(!h12.length,h12.length?'每天 12 小时：'+h12.map(function(t){return t.id+' 组'}).join('、')+'（ArbZG 上限 10 小时）':'没有超过每日 10 小时的班次')+
+    line(!G.staff.some(function(s){return permitBad(s)||permitSoon(s)}),(function(){var b=G.staff.filter(function(s){return permitBad(s)||permitSoon(s)});return b.length?'工作许可：'+b.map(function(s){return short(s.name)+(permitBad(s)?' 已过期':' 第 '+s.permit+' 周到期')}).join('、'):'非欧盟员工的工作许可都在有效期内或已递交续签'})())+
+    line(hasRole('adm'),hasRole('adm')?'行政专员在管劳保台账':'没有行政专员：劳保发放和安全培训没有台账，月底可能被 BG 抽查')+
+    sch.map(function(c){return line(c.risk<60,c.name+' 虚假承揽风险 '+Math.round(c.risk)+(c.fake?'（名义承揽）':['（没有驻仓经理）','（组长兼任驻仓）','（有驻仓经理）'][siteLv(c)]))}).join('')+
+    '</div><span class="lbl">合规分低于 55 时派遣许可申请会被驳回。问题越多，抽查概率越高。</span></div></section>';
+  h+='<section class="sec"><h2>检查记录</h2><div class="card">'+(G.audit.length?'<table class="gt">'+G.audit.slice(0,12).map(function(a){return '<tr><td class="muted">第 '+a.w+' 周</td><td>'+esc(a.t)+'</td><td class="n">'+(a.f?eur(-a.f):'')+'</td></tr>'}).join('')+'</table>':'<span class="muted" style="font-size:13px">还没有检查记录</span>')+'</div></section>';
+  return h;
+}
+/* ================= 公司全景（顶部动态画面） ================= */
+var updateYard;
+function cashChart(){var hs=(G.hist||[]).slice(-12);if(hs.length<2)return '<p class="lbl">经营满两周后这里出现现金曲线。</p>';
+  var mx=Math.max.apply(null,hs.map(function(x){return Math.abs(x.cash)}).concat([1])),mp=Math.max.apply(null,hs.map(function(x){return Math.abs(x.profit)}).concat([1]));
+  return '<div class="cch">'+hs.map(function(x){var hgt=Math.round(Math.abs(x.cash)/mx*100),ph=Math.round(Math.abs(x.profit)/mp*40);return '<div class="cb"><i class="'+(x.cash<0?'n':'')+'" style="height:'+hgt+'%"></i><u class="'+(x.profit<0?'n':'')+'" style="height:'+ph+'%"></u><span>'+x.w+'</span></div>'}).join('')+'</div><p class="lbl">柱子：每周末现金；下面小条：当周利润（红色是亏损）。</p>'}
+
+function renderMoney(){
+  var h='',sum=0,byc={},in4=0;
+  G.recv.forEach(function(r){sum+=r.amt;if(r.due<G.week+4)in4+=r.amt;var b=byc[r.c]=byc[r.c]||{amt:0,next:999};b.amt+=r.amt;b.next=Math.min(b.next,r.due)});
+  h+='<section class="sec"><h2>现金与应收</h2><div class="card"><dl class="kv"><dt>现金</dt><dd class="'+(G.cash<0?'badc':'')+'">'+eur(G.cash)+'</dd><dt>应收账款合计</dt><dd>'+eur(sum)+'</dd><dt>未来 4 周回款</dt><dd>'+eur(in4)+'</dd><dt>累计利润</dt><dd class="'+(G.tot.profit<0?'badc':'good')+'">'+eur(G.tot.profit)+'</dd>'+(G.tot.bad?'<dt>坏账</dt><dd class="badc">'+eur(-G.tot.bad)+'</dd>':'')+'</dl>';
+  h+='<table class="gt"><tr><th>客户</th><th class="n">账期</th><th class="n">未收</th><th class="n">下笔到账</th></tr>';
+  Object.keys(byc).forEach(function(k){var c=client(k),b=byc[k];
+    h+='<tr><td>'+c.name+(can('dun')&&c.on&&b.next>G.week+1&&c.dun!==G.week?' <button class="btn sm alt" data-dun="'+k+'" style="padding:2px 7px;font-size:11.5px">催款 <span class="ap">1</span></button>':'')+'</td><td class="n">'+(c.terms?c.terms+' 周':'现结')+'</td><td class="n">'+eur(b.amt)+'</td><td class="n">第 '+b.next+' 周</td></tr>'});
+  h+='</table><span class="lbl">工资每周付，客户按账期回款。账期越长，扩张越吃现金。</span></div></section>';
+  h+='<section class="sec"><h2>现金曲线</h2><div class="card">'+cashChart()+'</div></section>';
+  var hs=G.hist.slice(-12);
+  if(hs.length){
+    var mx=1;hs.forEach(function(x){mx=Math.max(mx,Math.abs(x.profit))});
+    var Wd=320,H=130,bw=Wd/12,mid=H/2,bars='';
+    hs.forEach(function(x,i){var hh=Math.abs(x.profit)/mx*(mid-14),y=x.profit>=0?mid-hh:mid;
+      bars+='<rect x="'+(i*bw+4)+'" y="'+y.toFixed(1)+'" width="'+(bw-8)+'" height="'+Math.max(1,hh).toFixed(1)+'" rx="2" fill="'+(x.profit>=0?'var(--ok)':'var(--bad)')+'"/><text x="'+(i*bw+bw/2)+'" y="'+(H-2)+'" text-anchor="middle" font-size="9" fill="var(--muted)">'+x.w+'</text>'});
+    h+='<section class="sec"><h2>每周利润 <span class="muted">最近 '+hs.length+' 周，最高 '+eur(mx)+'</span></h2><div class="card"><svg class="chart" viewBox="0 0 '+Wd+' '+H+'" role="img" aria-label="每周利润柱状图"><line x1="0" x2="'+Wd+'" y1="'+mid+'" y2="'+mid+'" stroke="var(--line)"/>'+bars+'</svg></div></section>';
+  }
+  if(G.last){var r=G.last;
+    h+='<section class="sec"><h2>上周明细 <span class="muted">第 '+r.w+' 周</span></h2><div class="card"><dl class="kv">'+
+      '<dt>营收</dt><dd>'+eur(r.rev)+'</dd><dt>一线人工（含社保）</dt><dd>'+eur(-r.labor)+'</dd>'+
+      (r.idle?'<dt class="muted">　其中待岗工资</dt><dd class="muted">'+eur(-r.idle)+'</dd>':'')+(r.sickPay?'<dt class="muted">　其中病假工资</dt><dd class="muted">'+eur(-r.sickPay)+'</dd>':'')+
+      '<dt>管理层和办公室工资</dt><dd>'+eur(-r.mgmt)+'</dd><dt>办公、车辆、税务所、提成、罚款等</dt><dd>'+eur(-r.other)+'</dd>'+(r.vans?'<dt class="muted">　其中车辆租金 / 油费</dt><dd class="muted">'+eur(-r.vans)+' / '+eur(-(r.fuel||0))+'</dd>':'')+(r.comm?'<dt class="muted">　其中商务提成</dt><dd class="muted">'+eur(-r.comm)+'</dd>':'')+
+      '<dt><b>利润</b></dt><dd class="'+(r.profit<0?'badc':'good')+'">'+eur(r.profit)+'</dd><dt>回款</dt><dd>'+eur(r.inc)+'</dd></dl></div></section>';
+  }
+  return h;
+}
+function render(){
+  if(!G)return;
+  hud();
+  var m=$('#main'),y=m.scrollTop;
+  m.innerHTML=tab==='plan'?renderPlan():tab==='people'?renderPeople():tab==='cli'?renderClients():tab==='comp'?renderComp():renderMoney();
+  m.scrollTop=y;
+  $('#endWeek').innerHTML='结束本周<small>行动点 '+G.ap+'/'+G.apMax+'</small>';
+  $$('#tabs button').forEach(function(b){
+    var t=b.getAttribute('data-t'),d=b.querySelector('.dot');if(d)d.remove();
+    b.classList.toggle('on',t===tab);b.setAttribute('aria-pressed',String(t===tab));
+    var al=(t==='cli'&&can('dev')&&G.leads.some(function(l){return l.stage!=='quoted'}))||(t==='comp'&&(G.boss.trust<30||G.lic.state!=='valid'||(can('lic')&&!G.lic.filed&&G.lic.deadline-G.week<=4&&G.lic.deadline>=G.week)||G.clients.some(function(c){return c.on&&c.risk>=60})));
+    if(al)b.insertAdjacentHTML('beforeend','<span class="dot"></span>');
+  });
+  save();
+}
+
+/* ================= 目标 ================= */
+function targetRows(){
+  var r=myR(),B=G.boss,pro=B.tProfit*(G.week-1)/52;
+  if(r>=7)return '<dt>年度利润目标</dt><dd>'+eur(B.tProfit)+'</dd><dt>至今利润 / 按进度应到</dt><dd class="'+(G.tot.profit>=pro?'good':'badc')+'">'+eur(G.tot.profit)+' / '+eur(pro)+'</dd><dt>客户满意度目标</dt><dd>'+B.tSat+'（现在 '+Math.round(avgSat())+'）</dd>';
+  var ss=mySites().map(client).filter(Boolean),sat=ss.length?avg(ss,'sat'):0,risk=ss.length?Math.max.apply(null,ss.map(function(c){return c.risk})):0;
+  if(r>=5)return '<dt>你的现场</dt><dd style="font-family:var(--body);font-size:12.5px;font-weight:600">'+(ss.map(function(c){return c.name}).join('、')||'暂无')+'</dd><dt>现场满意度目标 ≥ 75</dt><dd class="'+(sat>=75?'good':'badc')+'">'+Math.round(sat)+'</dd><dt>虚假承揽风险 < 40</dt><dd class="'+(risk<40?'good':'badc')+'">'+Math.round(risk)+'</dd>';
+  var t=team(meP().team),ms=t?members(t).filter(function(s){return !s.me}):[],k=ms.map(function(s){return lastKpi(s)}).filter(Boolean);
+  return '<dt>组员最近 KPI</dt><dd>'+(k.join(' ')||'还没有')+'</dd><dt>目标</dt><dd style="font-family:var(--body);font-size:12.5px;font-weight:600">组员都在 B 以上，组里零拦截错发</dd>';
+}
+function bossCard(){
+  var B=G.boss,W=G.week-1,r=myR(),d=0,lines=[],on;
+  if(r>=7){
+    var pro=B.tProfit*W/52,sat=avgSat();on=G.tot.profit>=pro;
+    if(on){d+=8;lines.push('利润进度达标（'+eur(G.tot.profit)+' / 应到 '+eur(pro)+'）')}else{d-=10;lines.push('利润进度落后（'+eur(G.tot.profit)+' / 应到 '+eur(pro)+'）')}
+    if(sat>=B.tSat){d+=3;lines.push('客户满意度 '+Math.round(sat)+'，达标')}else{d-=4;lines.push('客户满意度 '+Math.round(sat)+'，低于 '+B.tSat)}
+  }else if(r>=5){
+    var ss=mySites().map(client).filter(Boolean),s2=ss.length?avg(ss,'sat'):0,rk=ss.length?Math.max.apply(null,ss.map(function(c){return c.risk})):100;
+    on=s2>=75&&rk<40;d+=on?8:-8;lines.push('现场满意度 '+Math.round(s2)+'，虚假承揽风险 '+Math.round(rk)+(on?'，达标':'，没达标'));
+  }else{
+    var t=team(meP().team),ms=t?members(t).filter(function(s){return !s.me}):[],ok=ms.length&&ms.every(function(s){return lr(lastKpi(s))>=3});
+    on=ok&&!G.q.mis;d+=on?8:-6;lines.push(ok?'组员 KPI 都在 B 以上':'有组员 KPI 低于 B');if(G.q.mis)lines.push('组里错发 '+G.q.mis+' 次');
+  }
+  var qb=quarterBonus();if(qb)lines.push(qb);
+  var fined=G.q.fines>0;
+  if(fined){d-=8;lines.push('本季度罚款 '+eur(G.q.fines))}
+  if(on&&r>=7)B.cap++;
+  B.trust=clamp(B.trust+d,0,100);G.q={fines:0,mis:0};G.excQ=0;
+  var m=meP(),txt=lines.join('；')+'。信任度 '+(d>=0?'+':'')+d+'，现在 '+Math.round(B.trust)+'。'+(on&&r>=7?' 管理编制 +1（现在 '+B.cap+'）。':'');
+  if(!m)return {t:'季度汇报：'+B.name,b:txt,o:[['知道了',null]]};
+  m.kpi.push(on?(fined?'B':'A'):(d<-8?'D':'C'));
+  var mk=lastKpi(m),mr=rank(m.g),my=mr===4?(mk==='A'?250:mk==='B'?100:0):mr<=6?(mk==='A'?500:mk==='B'?200:0):0;
+  if(mr>=7&&G.myPS)my=G.myPS;G.myPS=0;
+  if(my){G.myBonus+=my;txt+=' 你本季度拿到'+(mr>=7?'利润分享':'季度 KPI 奖')+' '+eur(my)+'。'}
+  var pi=promoInfo(m),o=[['知道了',null]];
+  if(pi&&pi.ok){txt+=' 你的晋升条件都满足了，'+B.nm+'推荐你升 '+pi.to+' '+GR[pi.to].t+'。';o=[['接受晋升',function(){doPromote(m,false);return ''}],['暂不',null]]}
+  else if(pi&&pi.exc){txt+=' 你近两次都是 A，可以申请破例升 '+pi.to+'（还差 '+pi.miss.join('；')+'）。';o=[['申请破例晋升',function(){return doPromote(m,true)?'':'这次没批下来'}],['再等等',null]]}
+  else if(pi)txt+=' 晋升 '+pi.to+' 还差：'+pi.miss.join('；')+'。';
+  return {t:'季度考核：'+B.name,b:txt+' 你本季度 KPI：'+lastKpi(m)+'。',o:o};
+}
+
+/* ================= 交互 ================= */
+document.getElementById('tabs').addEventListener('click',function(e){var b=e.target.closest('button');if(!b||!G)return;tab=b.getAttribute('data-t');$('#main').scrollTop=0;render()});
+$('#main').addEventListener('change',function(e){
+  var el=e.target;
+  if(el.hasAttribute('data-tc')){var t=team(el.getAttribute('data-tc'));t.client=el.value||null;var c=client(t.client);if(c&&c.type!=='WV')t.pay='hour';
+    if(c&&c.type==='AUG'&&!licValid()&&!c.fake)toast('许可无效，派过去属于违法派遣');render()}
+  if(el.hasAttribute('data-site')){var c2=client(el.getAttribute('data-site'));c2.site=+el.value||null;render()}
+});
+$('#main').addEventListener('click',function(e){
+  var b=e.target.closest('button');if(!b)return;
+  var v;
+  if(b.closest('[data-ts]')){team(b.closest('[data-ts]').getAttribute('data-ts')).shift=+b.getAttribute('data-v');render();return}
+  if(b.closest('[data-tp]')){team(b.closest('[data-tp]').getAttribute('data-tp')).pay=b.getAttribute('data-v');render();return}
+  if((v=b.getAttribute('data-pr'))){var t=team(v);t.price=clamp(t.price+(+b.getAttribute('data-d')),100,200);render();return}
+  if(b.closest('#reg')){G.reg=b.getAttribute('data-v')==='1';render();return}
+  if((v=b.getAttribute('data-p'))){personSheet(byId(+v));return}
+  if((v=b.getAttribute('data-hire'))!==null){hire(+v);return}
+  if(b.id==='newTeam'){G.teams.push({id:'ABCDEF'.charAt(G.teams.length),slots:[null,null,null],pay:'hour',price:160,shift:8,client:null});render();toast('新小组已建，去替补里把人调进来');return}
+  if(b.id==='fileLic'){toast(fileLic());render();return}
+  if(b.dataset&&b.dataset.cb!==undefined){var v=+b.dataset.cb;if(v<G.pol.cb)G.teams.forEach(function(t){if(t.pay!=='piece')members(t).filter(isHourly).forEach(function(s){mor(s,-8)})});G.pol.cb=v;toast(v?'柜效奖改为每柜 €'+v:'停发柜效奖');render();return}
+  if(b.id==='attT'){G.pol.att=!G.pol.att;if(!G.pol.att)G.staff.filter(isHourly).forEach(function(s){mor(s,-4)});toast(G.pol.att?'开了全勤奖':'取消了全勤奖');render();return}
+  if(b.id==='vanAdd'){G.vans++;toast('多租了一辆 9 座车，现在 '+G.vans+' 辆');render();return}
+  if(b.id==='vanDel'){G.vans--;toast('退了一辆车，现在 '+G.vans+' 辆');render();return}
+  if((v=b.getAttribute('data-brief'))){var bt=team(v);if(bt.brief===G.week||!useAP(1))return;bt.brief=G.week;members(bt).forEach(function(x){mor(x,1)});toast(bt.id+' 组本周做了班前交底');render();return}
+  if((v=b.getAttribute('data-pat'))){var pc=client(v);if(pc.patrol===G.week||!useAP(1))return;pc.patrol=G.week;pc.sat=clamp(pc.sat+3,0,100);pc.risk=clamp(pc.risk-6,0,100);
+    var found=[];teamsAt(pc).forEach(function(t){members(t).forEach(function(x){mor(x,3);if(x.docs>0)found.push(short(x.name))})});
+    toast('巡查了 '+pc.name+(found.length?'：发现 '+found.join('、')+' 的社保申报是事后补的':'，现场正常'));render();return}
+  if((v=b.getAttribute('data-lv'))){var L=G.leads.find(function(l){return l.id===v});if(!useAP(2))return;L.stage='met';toast('拜访了 '+tplOf(v).name+'，已看到量、账期和信用');render();return}
+  if((v=b.getAttribute('data-lp'))){var L2=G.leads.find(function(l){return l.id===v}),t2=tplOf(v),st=t2.type==='WV'?5:0.5;L2.price=Math.round((L2.price+(+b.getAttribute('data-d'))*st)*10)/10;render();return}
+  if((v=b.getAttribute('data-lq'))){var L3=G.leads.find(function(l){return l.id===v}),t3=tplOf(v);
+    if(t3.type==='AUG'&&!licValid()){toast('派遣许可无效，不能报派遣单');return}if(!useAP(1))return;L3.stage='quoted';toast('已报价，周末出结果');render();return}
+  if((v=b.getAttribute('data-ldrop'))){G.leads=G.leads.filter(function(l){return l.id!==v});render();return}
+  if(b.id==='callBoss'){if(G.boss.call===G.week||!useAP(1))return;G.boss.call=G.week;G.boss.trust=clamp(G.boss.trust+3,0,100);toast('向'+G.boss.nm+'汇报了本周情况，信任 +3');render();return}
+  if(b.id==='reqHire'){if(G.reqW===G.week||!useAP(1))return;G.reqW=G.week;G.req=true;toast('已向 HR 提需求，下周补人');render();return}
+  if((v=b.getAttribute('data-self'))){train(meP(),v);render();return}
+  if((v=b.getAttribute('data-role'))){var R0=ROLE[v];if(!capOK())return;var used2={};G.staff.forEach(function(x){used2[x.name]=1});var nm2=null;
+    for(var k2=0;k2<40;k2++){var c2=pick(POOL);if(!used2[c2[0]]){nm2=c2;break}}if(!nm2)nm2=['Sabine Krüger','DE'];
+    var ns=mkPerson(nm2[0],nm2[1],R0.g,60,70,0);ns.role=v;ns.start=G.week+R0.wait;G.staff.push(ns);G.cash-=R0.fee;G.tot.hires++;
+    toast(R0.t+' '+short(ns.name)+' 第 '+ns.start+' 周到岗');render();return}
+  if((v=b.getAttribute('data-dun'))){var dc=client(v);if(dc.dun===G.week||!useAP(1))return;dc.dun=G.week;
+    var xs=G.recv.filter(function(x){return x.c===v&&x.due>G.week+1}).sort(function(a,b){return a.due-b.due});
+    if(xs.length){xs[0].due=G.week+1;dc.sat=clamp(dc.sat-3,0,100);toast('催到了：'+dc.name+' 下周先付 '+eur(xs[0].amt))}else toast(dc.name+' 没有可以提前的款');render();return}
+  if(b.id==='hunt'){if(!capOK())return;var nm=null,used={};G.staff.forEach(function(x){used[x.name]=1});
+    for(var k=0;k<40;k++){var cc=pick(POOL);if(!used[cc[0]]){nm=cc;break}}if(!nm)nm=['Markus Brandt','DE'];
+    var s=mkPerson(nm[0],nm[1],'P5',R(62,72),R(66,78),0);s.q={fork:1,lead:1,sop:1};s.start=G.week+2;s.morale=R(64,74);G.staff.push(s);G.cash-=1800;G.hunt=s.start;G.tot.hires++;
+    toast(short(s.name)+' 第 '+s.start+' 周到岗，到时在客户卡上指派');render();return}
+});
+function hire(i){
+  var c=G.cands[i];if(!c||c.taken)return;
+  if(G.staff.length>=34){toast('人数已到上限');return}
+  if(G.freeze>=G.week){toast('上级冻结招聘到第 '+G.freeze+' 周');return}
+  if(rank(c.g)>=5&&!capOK())return;
+  var s=mkPerson(c.name,c.nat,c.g,c.skill,c.care,0);s.morale=R(62,74);s.permit=c.permit?G.week+c.permit:0;s.ref=c.ref||0;if(c.ref)s.morale=R(68,78);
+  if(rank(c.g)>=3)s.q.fork=1;if(rank(c.g)>=5){s.q.lead=1;s.q.sop=1}
+  if(G.fast>=G.week)s.docs=8;else if(hasRole('adm'))s.start=0;else if(G.reg)s.start=G.week+1;else s.docs=8;
+  G.staff.push(s);G.cash-=c.fee;c.taken=1;G.month.hires++;G.tot.hires++;
+  if(rank(s.g)<=4){var t=G.teams.find(function(t){return t.slots.indexOf(null)>=0});
+    if(t){t.slots[t.slots.indexOf(null)]=s.id;s.team=t.id}}
+  toast(short(s.name)+' 已录用'+(s.team?'，进 '+s.team+' 组':'，在替补')+(s.start?'，下周上岗':''));
+  render();
+}
+function personSheet(s){
+  if(!s)return;
+  var r=rank(s.g),pi=promoInfo(s),inn=personIn(s),q=s.q||{},h='';
+  h+='<div class="row sp"><h3>'+esc(s.me?'你':s.name)+'</h3><span class="gc" style="background:'+gcol(s.g)+';color:#111;font-family:var(--display);font-weight:800;padding:2px 8px;border-radius:4px">'+s.g+' '+title(s)+'</span></div>';
+  h+='<dl class="kv"><dt>国籍</dt><dd style="font-family:var(--body);font-weight:600;font-size:13px">'+NAT[s.nat]+'</dd><dt>司龄 / 本级年限</dt><dd>'+s.ten+' / '+s.gten+' 周</dd>'+
+    '<dt>对标</dt><dd style="font-family:var(--body);font-weight:600;font-size:13px">'+GR[s.g].eg+'</dd>'+
+    '<dt>薪资</dt><dd>'+(isHourly(s)?'€'+wageH(s).toFixed(2)+'/h'+(expF(s)>1?'（工龄 +'+((expF(s)-1)*100).toFixed(1)+'%）':'')+(s.plus?'（加薪 €'+s.plus+'）':'')+(s.eq?'（Equal Pay）':''):eur(wkSalary(s)*52/12)+'/月')+'</dd>'+
+    '<dt>级内档</dt><dd>'+TIER[s.tier||0]+'档'+(isHourly(s)?(s.tier?'（+€'+TIER_H[s.tier].toFixed(2)+'/h）':''):'（本级 '+Math.round(stepF(s)*100)+'%）')+'</dd>'+
+    ((allowH(s)||allowM(s)||allowSop(s))?'<dt>津贴</dt><dd style="font-family:var(--body);font-size:12.5px;font-weight:600">'+[allowH(s)&&s.q.fork&&rank(s.g)<=2?'叉车 €0.40/h':'',s.q.lead&&rank(s.g)===3?'组长培训 €0.30/h':'',allowSop(s)?'SOP 认证 €0.50/h':'',rank(s.g)>=5&&isLead(s)?'驻仓 €100/月':''].filter(Boolean).join('、')+'</dd>':'')+
+    (s.lastBonus?'<dt>上周柜效奖</dt><dd>'+eur(s.lastBonus)+'</dd>':'')+
+    (tierNext(s)?'<dt class="muted">升'+TIER[(s.tier||0)+1]+'档</dt><dd class="muted" style="font-family:var(--body);font-size:12px;font-weight:600">'+(tierNext(s).ok?'条件已满足，月底考核时升':tierNext(s).miss.replace(/；$/,''))+'</dd>':'')+
+    (s.pip?'<dt class="warnc">改进计划</dt><dd class="warnc">第 '+s.pip+' 周结束</dd>':'');
+  if(!s.role&&s.id!==G.hr)h+='<dt>熟练度 / 细心</dt><dd>'+Math.round(s.skill)+' / '+Math.round(s.care)+'</dd>';
+  if(s.id===G.hr)h+='<dt>HR 能力</dt><dd>'+Math.round(s.comp)+'</dd>';
+  h+='<dt>士气</dt><dd class="'+(s.morale<45?'badc':'')+'">'+Math.round(s.morale)+'</dd>'+(r<=4?'<dt>疲劳</dt><dd class="'+(s.fat>60?'warnc':'')+'">'+Math.round(s.fat)+'</dd><dt>上周收入（税前）</dt><dd>'+eur(s.lastGross)+'</dd>':'')+
+    '<dt>KPI</dt><dd>'+(s.kpi.join(' ')||'还没有')+'</dd><dt>资质</dt><dd style="font-family:var(--body);font-weight:600;font-size:12.5px">'+(Object.keys(QUAL).filter(function(k){return q[k]}).map(function(k){return QUAL[k].t}).join('、')||'无')+'</dd>'+
+    (needsPermit(s)?'<dt class="'+(permitBad(s)?'badc':permitSoon(s)?'warnc':'')+'">工作许可</dt><dd class="'+(permitBad(s)?'badc':permitSoon(s)?'warnc':'')+'">'+(permitBad(s)?'已过期':'第 '+s.permit+' 周到期')+(s.permitApp?'（第 '+s.permitApp+' 周已递交续签）':'')+'</dd>':(EU[s.nat]?'<dt>工作许可</dt><dd>欧盟公民，不需要</dd>':''))+(s.augW?'<dt>在派遣客户</dt><dd>'+s.augW+' 周</dd>':'')+(s.docs?'<dt class="warnc">Sofortmeldung 迟报</dt><dd class="warnc">还挂 '+s.docs+' 周</dd>':'')+'</dl>';
+  if(pi&&!s.role)h+='<p class="muted" style="font-size:12.5px">晋升到 '+pi.to+' '+GR[pi.to].t+'：'+(pi.ok?'<b class="good">条件都满足。</b>':'还差 '+pi.miss.join('；')+'。')+(pi.exc&&!pi.ok?' 近两次都是 A，可以申请破例。':'')+'</p>';
+  h+='<div class="opts">';
+  if(!s.me&&inn&&pi&&!s.role&&rank(pi.to)<=promoteCap()){
+    if(pi.ok)h+='<button class="btn" id="pPro">晋升为 '+pi.to+' '+GR[pi.to].t+'</button>';
+    else if(pi.exc)h+='<button class="btn" id="pExc">申请破例晋升为 '+pi.to+'</button>';
+  }
+  if(!s.role&&s.id!==G.hr&&inn){
+    if(r<=4&&!q.fork)h+='<button class="btn alt" data-tr="fork">报名'+QUAL.fork.t+'（€'+QUAL.fork.fee+'）</button>';
+    if(myR()>=5&&r>=3&&r<=4&&!q.lead)h+='<button class="btn alt" data-tr="lead">报名'+QUAL.lead.t+'（€'+QUAL.lead.fee+'）</button>';
+    if(myR()>=7&&r>=4&&r<=5&&!q.sop)h+='<button class="btn alt" data-tr="sop">报名'+QUAL.sop.t+'（€'+QUAL.sop.fee+'）</button>';
+    if(r<=2&&s.team&&s.mentor!==G.week)h+='<button class="btn alt" id="pMentor">带新人：手把手教一周（熟练 +4）<span class="ap">1</span></button>';
+  }
+  if(needsPermit(s)&&!s.permitApp&&s.permit-G.week<=12&&(personIn(s)||myR()>=7))h+='<button class="btn" id="pPerm">递交工作许可续签材料 <span class="ap">1</span></button>';
+  if(permitBad(s)&&s.team&&personIn(s))h+='<p class="lbl badc">许可过期还在组里上岗就是非法用工。先调去替补，等新许可。</p>';
+  var tc=s.team&&team(s.team).client?client(team(s.team).client):null;
+  if(can('site')&&r===4&&tc&&tc.type!=='AUG'&&!s.start)h+=(tc.site===s.id?'<button class="btn alt" id="pAct">取消兼任驻仓</button>':'<button class="btn alt" id="pAct">兼任 '+tc.name+' 驻仓（津贴 €1/h）</button>');
+  if(can('move')&&inn&&r<=6&&!s.role&&s.id!==G.hr&&!(s.me&&myR()<5)){
+    G.teams.forEach(function(t){if(t.id!==s.team&&t.slots.indexOf(null)>=0&&teamIn(t))h+='<button class="btn alt" data-mv="'+t.id+'">'+(r>=5?'到 '+esc(teamName(t))+' 一起干活':'调到 '+esc(teamName(t)))+'</button>'});
+    if(s.team)h+='<button class="btn alt" data-mv="">'+(r>=5?'离开小组，专职驻仓':'调去替补')+'</button>';
+  }
+  if(r>=5&&r<=6&&!s.role)h+='<p class="lbl">驻仓经理可以编进小组一起干活：月薪不变，算作组里的人手；驻的就是本组所在现场时，仍然算驻仓在场。</p>';
+  if(can('fire')&&!s.me&&s.id!==G.hr&&r<myR())h+='<button class="btn alt" id="pFire">辞退（补 2 周工资）</button>';
+  h+='<button class="btn alt" id="pClose">关闭</button></div>';
+  open(h);
+  $('#sheet').onclick=function(e){
+    var b=e.target.closest('button');if(!b)return;
+    if(b.id==='pClose'){close();return}
+    if(b.id==='pPro'){doPromote(s,false);close();render();return}
+    if(b.id==='pPerm'){if(!useAP(1))return;s.permitApp=G.week;toast(permitBad(s)?'已递交，约 4 周后出结果，期间不能上岗':'已递交，到期前批不下来也能照常上岗');close();render();return}
+    if(b.id==='pExc'){doPromote(s,true);close();render();return}
+    if(b.getAttribute('data-tr')){train(s,b.getAttribute('data-tr'));close();render();return}
+    if(b.id==='pMentor'){if(!useAP(1))return;s.mentor=G.week;s.skill=Math.min(95,s.skill+4);s.care=Math.min(95,s.care+2);mor(s,4);toast('带了 '+short(s.name)+' 一周，熟练 +4');close();render();return}
+    if(b.id==='pAct'){tc.site=tc.site===s.id?null:s.id;close();render();return}
+    if(b.hasAttribute('data-mv')){moveTo(s,b.getAttribute('data-mv')||null);close();render();return}
+    if(b.id==='pFire'){var c=(isHourly(s)?wageH(s)*80:wkSalary(s)*2)*(1+SOCIAL);G.cash-=c;var tt=s.team?team(s.team):null;
+      if(tt)members(tt).forEach(function(x){if(x!==s)mor(x,-4)});
+      quit(s,'');G.month.quits--;G.tot.quits--;close();toast('已辞退，补发 '+eur(c));render()}
+  };
+}
+function moveTo(s,tid){
+  var old=s.team?team(s.team):null;
+  if(old)old.slots=old.slots.map(function(id){return id===s.id?null:id});
+  s.team=null;
+  if(tid){var t=team(tid),i=t.slots.indexOf(null);if(i>=0){t.slots[i]=s.id;s.team=t.id}}
+}
+
+/* ================= 上级不管的事：自动处理 ================= */
+function autopilot(){
+  var r=myR();if(r>=9)return;
+  var L=G.lic;
+  if(L.state==='valid'&&!L.filed&&G.week>=L.deadline-4){L.filed=G.week;G.cash-=1500}
+  if(L.state==='expired'&&!L.filed){L.filed=G.week;L.approveAt=G.week+10;G.cash-=1500}
+  if(r<7){G.staff.forEach(function(s){if(needsPermit(s)&&!personIn(s)&&!s.permitApp&&s.permit-G.week<=4)s.permitApp=G.week;
+    if(!personIn(s)&&permitBad(s)&&s.team)moveTo(s,null)});
+    if(vanPlan().need>G.vans)G.vans=vanPlan().need;}
+  if(r>=7)return;
+  function fill(t){t.slots.forEach(function(id,i){
+    if(id)return;
+    var b=G.staff.find(function(s){return rank(s.g)<=4&&!s.team&&!s.me&&!s.start&&!permitBad(s)});
+    if(b){t.slots[i]=b.id;b.team=t.id;return}
+    if(G.staff.length>=34)return;
+    var c=genCands().find(function(x){return x.g==='P1'})||{name:'Jan Nowicki',nat:'PL',skill:40,care:44};
+    var n=mkPerson(c.name,c.nat,'P1',c.skill,c.care,0);n.start=G.week+1;G.staff.push(n);G.cash-=250;G.tot.hires++;t.slots[i]=n.id;n.team=t.id;
+  })}
+  G.teams.forEach(function(t){if(t.client&&(!teamIn(t)||G.req))fill(t)});G.req=false;
+  G.clients.forEach(function(c){
+    if(!c.on||clientIn(c))return;
+    if(!teamsAt(c).length){var t=G.teams.find(function(x){return !x.client&&!teamIn(x)});if(t){t.client=c.id;if(c.type!=='WV')t.pay='hour'}
+      else if(G.teams.length<6){var nt={id:'ABCDEF'.charAt(G.teams.length),slots:[null,null,null],pay:'hour',price:160,shift:8,client:c.id};G.teams.push(nt);fill(nt)}}
+    if(c.type!=='AUG'&&!siteLv(c)){
+      var p=G.staff.find(function(s){return rank(s.g)>=5&&rank(s.g)<=6&&!s.role&&!s.me&&!s.start&&!G.clients.some(function(x){return x.on&&x.site===s.id})});
+      if(p)c.site=p.id;else{var t2=teamsAt(c)[0],l=t2&&leaderOf(t2);if(l&&rank(l.g)===4&&!l.me)c.site=l.id}
+    }
+  });
+  G.leads.forEach(function(l){var t=tplOf(l.id);if(l.stage==='new')l.stage='met';else if(l.stage==='met'&&!(t.type==='AUG'&&!licValid())){l.price=t.mid;l.stage='quoted'}});
+}
+
+/* ================= 季度奖金 ================= */
+function qGrade(s){var k=s.kpi.slice(-3);if(k.filter(function(x){return x==='A'}).length>=2)return 'A';if(k.filter(function(x){return lr(x)>=3}).length>=2)return 'B';return ''}
+function quarterBonus(){
+  var tot=0,n=0,zero=[];
+  G.staff.forEach(function(s){var r=rank(s.g);if(s.me||s.start||s.role||s.id===G.hr||r<4||r>6)return;
+    var g=qGrade(s);if(!g)return;
+    var bad=r===4?(s.team&&team(s.team).viol):G.clients.some(function(c){return c.site===s.id&&c.fineQ});
+    if(bad){zero.push(short(s.name));return}
+    var a=r===4?(g==='A'?250:100):(g==='A'?500:200);tot+=a;n++;mor(s,g==='A'?5:2)});
+  G.teams.forEach(function(t){t.viol=0});
+  var q=G.tot.profit-(G.qStart||0),ex=q-G.boss.tProfit/4,ps=0;G.qStart=G.tot.profit;
+  if(ex>0){var pool=ex*0.1,heads=G.staff.filter(function(s){return rank(s.g)>=7}),k=heads.length+(G.meId?0:1);
+    heads.forEach(function(s){var a=Math.min(pool/k,GR[s.g].m*0.75);if(s.me)G.myPS=a;else{ps+=a;mor(s,5)}});
+    if(!G.meId)G.myPS=Math.min(pool/k,GR.P9.m*0.75)}
+  G.clients.forEach(function(c){c.fineQ=0});
+  G.pend+=tot+ps;
+  var t=[];if(n)t.push(n+' 人拿季度 KPI 奖共 '+eur(tot));if(zero.length)t.push(zero.join('、')+' 因违规清零');if(ps)t.push('管理层利润分享 '+eur(ps));if(ex<=0)t.push('本季利润没超目标，没有利润分享');
+  return t.join('，');
+}
+/* ================= 竞争对手 ================= */
+function rivalEvents(){
+  var r=myR(),ws=G.clients.filter(function(c){return c.on&&c.type==='WV'&&!c.trial&&(c.cuts||0)<2});
+  if(ws.length&&Math.random()<0.45){
+    var c=pick(ws),who=pick(RIVALS),off=c.rate-R(1,3)*5;c.cuts=(c.cuts||0)+1;
+    if(c.sat>=82){queue.push({t:who+'找过 '+c.name,b:who+'给 '+c.name+' 报了 €'+off+'/柜。客户对现场很满意（'+Math.round(c.sat)+'），直接回绝了。',o:[['知道了',null]]});}
+    else if(r<7){var hold=c.sat>=70;if(!hold){c.rate=off;c.sat=clamp(c.sat+5,0,100)}queue.push({t:who+'抢 '+c.name,b:who+'给 '+c.name+' 报了 €'+off+'/柜。'+(hold?'客户满意度还行，上级守住了原价。':'客户满意度只有 '+Math.round(c.sat)+'，上级决定跟价，单价降到 €'+off+'。')+'现场做得越好，越不用降价。',o:[['知道了',null]]})}
+    else queue.push({t:who+'抢 '+c.name,b:who+'给 '+c.name+' 报了 €'+off+'/柜（我们 €'+c.rate+'）。客户满意度 '+Math.round(c.sat)+'：75 以上守得住，50–75 会被分走一部分量，50 以下可能整个丢掉。',
+      o:[['跟价到 €'+off+'（满意度 +5）',function(){c.rate=off;c.sat=clamp(c.sat+5,0,100);return '单价降到 €'+off}],
+         ['守价',function(){if(c.sat>=75)return c.name+' 留下了，价格不变';if(c.sat>=50){c.boost=0.7;c.boostW=8;forecast();return '接下来 8 周三成量被分走'}endClient(c);return c.name+' 换了'+who}],
+         ['上门谈、加派驻场（2 行动点）',function(){if(G.ap<2){c.boost=0.8;c.boostW=6;forecast();return '行动点不够，没去成，被分走两成量'}G.ap-=2;c.sat=clamp(c.sat+8,0,100);if(c.sat>=60)return '谈下来了，价格不变';c.boost=0.85;c.boostW=6;forecast();return '保住大部分量'}]]});
+  }
+  var ts=G.teams.filter(function(t){var m=members(t).filter(function(s){return !s.me});return m.length>=2&&avg(m,'morale')<60});
+  if(ts.length&&Math.random()<0.3){
+    var t=pick(ts),who2=pick(RIVALS),ms=members(t).filter(function(s){return !s.me});
+    if(!teamIn(t)){ms.forEach(function(s){s.plus=(s.plus||0)+1});queue.push({t:who2+'想挖 '+t.id+' 组',b:'上级给 '+t.id+' 组每人加了 €1/h，把人留住了。',o:[['知道了',null]]})}
+    else queue.push({t:who2+'想把 '+t.id+' 组整组挖走',b:who2+'给 '+t.id+' 组每人每小时多开 €1.50。组里士气 '+Math.round(avg(ms,'morale'))+'，不加的话大概一半人会走。',
+      o:[['全组每人加 €1/h',function(){ms.forEach(function(s){s.plus=(s.plus||0)+1;mor(s,10)});return t.id+' 组留下了'}],
+         ['不加',function(){var gone=[];ms.forEach(function(s){if(Math.random()<0.55*(s.tier===2?0.5:1)*(allowH(s)?0.8:1)){quit(s,'');gone.push(short(s.name))}else mor(s,-6)});return gone.length?gone.join('、')+' 跟着走了':'人都留下了'}]]});
+  }
+}
+/* ================= 参谋建议 ================= */
+function tips(){
+  var out=[],r=myR(),L=G.lic;
+  if(can('lic')&&L.state==='valid'&&!L.filed&&L.deadline-G.week<=8)out.push('第 '+L.deadline+' 周前要提交派遣许可延期（公司页），过了截止许可会中断。');
+  G.clients.forEach(function(c){if(c.on&&clientIn(c)&&c.type!=='AUG'&&teamsAt(c).length&&!siteLv(c))out.push(c.name+' 没有自己人驻场，虚假承揽风险每周上升。'+(can('site')?'在客户卡上让组长兼任，或招驻仓经理。':'向上级反映。'))});
+  G.teams.forEach(function(t){if(!teamIn(t))return;var n=members(t).length;if(t.client&&n<3&&n>0)out.push(t.id+' 组只有 '+n+' 人，单柜会超 2 小时。'+(can('hire')?'去人事页招人。':can('req')?'向 HR 提招聘需求。':''));if(!t.client&&n&&can('assign'))out.push(t.id+' 组没派活，计时工在白拿待岗工资。')});
+  G.staff.forEach(function(s){if(personIn(s)&&(permitSoon(s)||permitBad(s)))out.push(short(s.name)+' 的工作许可'+(permitBad(s)?'已过期，不能再上岗':'第 '+s.permit+' 周到期')+'：在他的档案里递交续签。')});
+  G.clients.forEach(function(c){if(c.on&&clientIn(c)&&c.type==='WV'){var cap=0;teamsAt(c).forEach(function(t){cap+=capOf(t)});if(teamsAt(c).length&&cap<c.lo)out.push(c.name+' 预计 '+c.lo+'–'+c.hi+' 柜，产能只有 '+cap+'。'+(can('shift')?'可以开 10 小时班或加组。':''))}});
+  var vp=vanPlan();if(r>=7&&vp.need>G.vans)out.push('排班要 '+vp.need+' 辆车，只有 '+G.vans+' 辆，有组没车坐。公司页可以再租一辆。');
+  if(r>=7&&G.last){var cost=G.last.cost||12000,in4=0;G.recv.forEach(function(x){if(x.due<G.week+4)in4+=x.amt});if(G.cash+in4-cost*4<0)out.push('按现在的速度，4 周内现金会见底：先催款、别扩张。')}
+  if(can('dev')&&G.leads&&G.leads.some(function(l){return l.stage==='new'}))out.push('客户页有没拜访的线索。');
+  G.teams.forEach(function(t){var c=t.client&&client(t.client);if(c&&c.put&&teamIn(t)&&members(t).length&&!members(t).some(function(s){return s.q&&s.q.fork}))out.push(t.id+' 组没人有叉车证，上架只能拉地牛，单柜慢 35%。给组里报个叉车证。')});
+  if(r===4)out.push('每周先给本组做班前交底（出错少四成），再带带新人，月底组员 KPI 会好看。');
+  return out.slice(0,3);
+}
+/* ================= 弹层流程 ================= */
+function open(h){$('#sheet').innerHTML=h;$('#sheet').onclick=null;$('#scr').classList.add('on');$('#sheet').scrollTop=0}
+function close(){$('#scr').classList.remove('on')}
+function next(){
+  if(!queue.length){close();render();return}
+  var q=queue.shift();
+  if(typeof q==='function')q=q();
+  if(!q){next();return}
+  if(q.html){open(q.html);if(q.bind)q.bind();return}
+  var h='<div class="evt"><h3>'+esc(q.t)+'</h3></div><p>'+esc(q.b)+'</p><div class="opts">'+
+    q.o.map(function(o,i){return '<button class="btn'+(i?' alt':'')+'" data-o="'+i+'">'+esc(o[0])+'</button>'}).join('')+'</div>';
+  open(h);
+  $('#sheet').onclick=function(e){var b=e.target.closest('[data-o]');if(!b)return;var f=q.o[+b.getAttribute('data-o')][1];toast(f?f():'');hud();next()};
+}
+function reportCard(r){
+  var h='<div class="slip"><div class="hd"><span>莱茵渡人力 · 周报</span><span>第 '+r.w+' 周</span></div><table>';
+  h+='<tr><th>客户</th><th class="n">完成</th><th class="n">超时/差错</th><th class="n">营收</th></tr>';
+  r.cl.forEach(function(x){
+    if(x.c.type==='WV')h+='<tr><td>'+x.c.name+'</td><td class="n">'+x.done+'/'+x.dem+' 柜'+(x.odem?'<br>'+x.odone+'/'+x.odem+' 车':'')+'</td><td class="n">'+x.late+' / '+(x.err+(x.oerr||0))+'</td><td class="n">'+eur(x.rev)+'</td></tr>';
+    else h+='<tr><td>'+x.c.name+'</td><td class="n">'+x.got+'/'+x.need+' 组</td><td class="n">'+Math.round(x.hrs)+' 工时</td><td class="n">'+eur(x.rev)+'</td></tr>';
+  });
+  h+='</table><table><tr><td>一线人工（含社保）</td><td class="n neg">'+eur(-r.labor)+'</td></tr>'+(r.bonus?'<tr><td class="muted">　其中奖金</td><td class="n muted">'+eur(-r.bonus)+'</td></tr>':'')+'<tr><td>管理层和办公室</td><td class="n neg">'+eur(-r.mgmt)+'</td></tr><tr><td>办公、税务所'+(r.comm?'、提成':'')+(r.fines?'、罚款':'')+'</td><td class="n neg">'+eur(-r.other)+'</td></tr>'+
+    '<tr class="tot"><td>本周利润</td><td class="n '+(r.profit<0?'neg':'pos')+'">'+eur(r.profit)+'</td></tr><tr><td>回款到账</td><td class="n">'+eur(r.inc)+'</td></tr><tr class="tot"><td>账上现金</td><td class="n '+(r.cash<0?'neg':'')+'">'+eur(r.cash)+'</td></tr></table>';
+  r.ln.forEach(function(l){h+='<div class="ln '+(l[0]==='b'?'':l[0])+'">'+esc(l[1])+'</div>'});
+  h+='</div><button class="btn" id="go">继续</button>';
+  return {html:h,bind:function(){$('#go').onclick=next}};
+}
+function monthCard(){
+  var rows=[],m=Math.round((G.week-1)/4);
+  G.staff.forEach(function(s){if(rank(s.g)<=6&&!s.role&&!s.me&&s.id!==G.hr&&!s.start){var k=kpiOf(s);if(k){s.kpi.push(k.l);rows.push([s,k])}}});
+  rows.sort(function(a,b){return b[1].sc-a[1].sc});
+  var bl=[],att=0,attN=0,ups=[],pip=[];
+  if(G.pol.att)G.staff.forEach(function(s){if(isHourly(s)&&!s.start&&!s.me&&s.acc.poss){var sick=Math.max(0,(s.acc.poss-s.acc.days)/5*5),a=Math.max(0,40-10*sick);if(s.docs)a=0;if(a>0){att+=a;attN++;mor(s,2)}}});
+  if(att){G.pend+=att;bl.push('全勤奖 '+attN+' 人共 '+eur(att))}
+  G.clients.forEach(function(c){if(!c.on)return;var best=null;rows.forEach(function(x){var t=x[0].team&&team(x[0].team);if(t&&t.client===c.id&&(!best||x[1].sc>best[1].sc))best=x});
+    if(best){G.pend+=100;mor(best[0],6);bl.push(c.name+' 现场之星：'+short(best[0].name))}});
+  rows.forEach(function(x){var s=x[0];if(tierCheck(s))ups.push(short(s.name)+' 升到'+TIER[s.tier]+'档');
+    var l2=s.kpi.slice(-2);if(!s.pip&&l2.length===2&&l2.every(function(k){return lr(k)<=2})){s.pip=G.week+8;pip.push(short(s.name))}
+    else if(s.pip&&G.week>=s.pip){if(lr(lastKpi(s))<=2&&s.tier){s.tier--;ups.push(short(s.name)+' 改进期没达标，退回'+TIER[s.tier]+'档')}s.pip=0}});
+  if(pip.length)bl.push(pip.join('、')+' 连续两次 C 以下，进 8 周改进计划');
+  var hk=hrKpi(),hr=byId(G.hr);
+  var h='<h3>第 '+m+' 个月考核</h3><p class="muted" style="font-size:12.5px">得分 = 柜效 35% + 准确 30% + 出勤 20% + 状态 15%。A ≥ 76，B ≥ 66，C ≥ 56。'+(myR()<9?' 只有你管得到的人能由你提晋升。':'')+'</p>';
+  if(bl.length||ups.length)h+='<p style="font-size:12.5px">'+bl.concat(ups).join('；')+'。月度奖金随下周工资发。</p>';
+  h+='<table class="kpitab"><tr><th>员工</th><th>柜效</th><th>准确</th><th>出勤</th><th>得分</th><th></th></tr>';
+  rows.forEach(function(x){var s=x[0],k=x[1],pi=promoInfo(s),inn=personIn(s),dd=s.kpi.slice(-2).join('')==='DD',btn='';
+    if(inn&&pi&&rank(pi.to)<=promoteCap()){if(pi.ok)btn='<button class="btn sm" data-pro="'+s.id+'">升 '+pi.to+'</button>';else if(pi.exc)btn='<button class="btn sm alt" data-exc="'+s.id+'">破例 '+pi.to+'</button>'}
+    if(!btn&&inn&&k.l==='A'&&myR()>=5)btn='<button class="btn sm alt" data-bo="'+s.id+'">奖 €150</button>';
+    if(!btn&&dd)btn='<span class="tag r">连续 D</span>';
+    h+='<tr><td><span style="color:'+gcol(s.g)+';font-family:var(--display);font-weight:800">'+s.g+'</span> '+esc(short(s.name))+'</td><td>'+Math.round(k.E)+'</td><td>'+Math.round(k.Q)+'</td><td>'+Math.round(k.A)+'</td><td><span class="lt '+k.l+'">'+k.l+'</span></td><td style="text-align:right">'+btn+'</td></tr>'});
+  h+='</table>';
+  if(hr)h+='<div class="card" style="background:var(--panel2)"><div class="row sp"><b>HR 经理 '+esc(hr.name)+'</b><span class="lt '+hk.l+'">'+hk.l+'</span></div>'+
+    '<dl class="kv"><dt>小组满员率</dt><dd>'+Math.round(hk.a*100)+'%</dd><dt>本月离职</dt><dd>'+hk.q+' 人</dd><dt>证件齐全率</dt><dd>'+Math.round(hk.d*100)+'%</dd><dt>能力</dt><dd>'+Math.round(hr.comp)+'</dd></dl>'+
+    (can('hrAct')?'<div class="row" id="hrAct"><button class="btn sm" data-h="b">发奖金 €500</button><button class="btn sm alt" data-h="t">约谈改进</button><button class="btn sm alt" data-h="k">维持</button></div>':'<span class="lbl">HR 经理由运营总监考核。</span>')+'</div>';
+  h+='<button class="btn" id="go">完成考核</button>';
+  return {html:h,bind:function(){
+    var done=false;
+    $('#sheet').onclick=function(e){
+      var b=e.target.closest('button');if(!b)return;var v;
+      if((v=b.getAttribute('data-pro'))){var s=byId(+v);if(doPromote(s,false))b.replaceWith(document.createTextNode('已升 '+s.g));return}
+      if((v=b.getAttribute('data-exc'))){var s3=byId(+v);if(doPromote(s3,true))b.replaceWith(document.createTextNode('破例升 '+s3.g));return}
+      if((v=b.getAttribute('data-bo'))){var s2=byId(+v);G.cash-=150;mor(s2,10);b.replaceWith(document.createTextNode('已发'));hud();return}
+      if((v=b.getAttribute('data-h'))&&!done){done=true;
+        if(v==='b'){G.cash-=500;hr.comp=Math.min(95,hr.comp+4);mor(hr,10)}
+        if(v==='t'){hr.comp=Math.min(95,hr.comp+2);mor(hr,-8)}
+        $('#hrAct').innerHTML='<span class="muted" style="font-size:13px">'+{b:'已发奖金，苏敏能力 +4',t:'已约谈，能力 +2，士气 −8',k:'维持现状'}[v]+'</span>';hud();return}
+      if(b.id==='go'){G.staff.forEach(function(s){s.acc={cont:0,hrs:0,err:0,days:0,poss:0,eff:0,effN:0}});G.month={quits:0,hires:0};next()}
+    };
+  }};
+}
+function endCard(bankrupt,fired){
+  G.done=true;
+  var rep=avgSat(),ws=G.staff.filter(function(s){return rank(s.g)<=4}),mo=ws.length?avg(ws,'morale'):0,m=meP();
+  var sc=G.tot.profit/1500+rep*.4+G.comp*.4+mo*.2-G.tot.quits*1.5-G.tot.fines/2000+G.boss.trust*.2;
+  var bossOK=myR()>=7?G.tot.profit>=G.boss.tProfit:G.boss.trust>=60;sc+=bossOK?10:-10;
+  var startR=G.startG?rank(G.startG):9,up=m?rank(m.g)-startR:0;sc+=up*15;
+  var stars=(bankrupt||fired)?0:sc>=135?3:sc>=100?2:sc>=65?1:0;
+  var st='';for(var i=0;i<3;i++)st+=i<stars?'★':'<s>★</s>';
+  var word=fired?G.boss.nm+'对你失去信任，第 '+(G.week-1)+' 周你被调离岗位。':bankrupt?'现金透支超过额度，银行停了授信，工资发不出来。公司进入破产程序。':['这一年过得很勉强，问题出在哪页账本上一看便知。','活下来了，但钱、人、合规至少有一块拖了后腿。','稳健的一年：客户留住了，人没散，检查也扛住了。','教科书级的一年：赚钱、合规、团队稳定都做到了。'][stars];
+  var h='<h1>'+(fired?'被调离岗位':bankrupt?'公司破产':'年终总结')+'</h1><div class="stars">'+st+'</div><p>'+word+'</p><div class="slip"><div class="hd"><span>莱茵渡人力 · 年度</span><span>'+(bankrupt||fired?'第 '+(G.week-1)+' 周':'52 周')+'</span></div><table>'+
+    (m?'<tr><td>你的职级</td><td class="n">'+G.startG+' → '+m.g+(up>0?'（升 '+up+' 级）':'')+'</td></tr>':'')+
+    (myR()>=7?'<tr><td>年度利润目标</td><td class="n '+(bossOK?'pos':'neg')+'">'+eur(G.boss.tProfit)+(bossOK?' 达成':' 未达成')+'</td></tr>':'')+
+    '<tr><td>'+G.boss.nm+'的信任度</td><td class="n">'+Math.round(G.boss.trust)+'</td></tr><tr><td>公司累计利润</td><td class="n '+(G.tot.profit<0?'neg':'pos')+'">'+eur(G.tot.profit)+'</td></tr><tr><td>罚款合计</td><td class="n neg">'+eur(-G.tot.fines)+'</td></tr>'+
+    '<tr><td>客户平均满意度</td><td class="n">'+Math.round(rep)+'</td></tr><tr><td>合规分</td><td class="n">'+Math.round(G.comp)+'</td></tr>'+
+    '<tr><td>一线士气</td><td class="n">'+Math.round(mo)+'</td></tr><tr><td>招聘 / 离职</td><td class="n">'+G.tot.hires+' / '+G.tot.quits+' 人</td></tr><tr class="tot"><td>综合分</td><td class="n">'+Math.round(sc)+'</td></tr></table></div>'+
+    '<button class="btn" id="again">换个职位再来一年</button>';
+  return {html:h,bind:function(){$('#again').onclick=function(){clearSave();G=null;intro()}}};
+}
+function endWeek(){
+  if(!G||G.done||$('#scr').classList.contains('on'))return;
+  autopilot();
+  var rp=sim();
+  queue.unshift(reportCard(rp));
+  if(G.cash<OVERDRAFT){queue=[queue[0],endCard(true)];next();return}
+  schedEvents();
+  if(Math.random()<.6){var e=pickEvent();if(e)queue.push(e)}
+  if((G.week-1)%4===0)queue.push(monthCard);
+  if((G.week-1)%13===0&&G.week-1<WEEKS){queue.push(bossCard);rivalEvents()}
+  queue.push(function(){if(G.boss.trust<=10&&!G.done){queue=[];return endCard(false,true)}return null});
+  if(G.week>WEEKS)queue.push(function(){return endCard(false)});
+  next();
+}
+$('#endWeek').addEventListener('click',endWeek);
+
+var ROLES=[
+  {g:'P4',t:'组长 · A 组',d:'和两名组员一起在北港快转仓拆柜。管好组里的人：交底、带新人、报培训。目标：组员都在 B 以上，争取升驻仓经理。',ap:4},
+  {g:'P5',t:'驻仓经理 · 北港快转仓',d:'管北港现场和那里的两个组：班次、调人、培训、巡查。目标：现场满意度 75 以上、虚假承揽风险低于 40。',ap:5},
+  {g:'P7',t:'区域经理 · 鲁尔区',d:'派组、计酬、招人、开发客户、催款。目标：公司年利润 €30.000、客户满意度 65。',ap:6},
+  {g:'P9',t:'运营总监 · 全公司',d:'什么都归你：包括派遣许可、办公室和投资人林董。目标：年利润 €30.000、客户满意度 65。',ap:6}
+];
+function intro(){
+  var h='<h1>莱茵渡人力</h1><p class="muted" style="font-size:13px">Rheinfähre Personal GmbH · Köln · 仓库人力服务</p>'+
+    '<p>公司做 Werkvertrag 按柜卸柜和 AÜG 派遣，有 4 个三人小组、1 名驻仓经理、HR 经理苏敏，做账靠外面的税务所。单柜要在 2 小时内拆完；工资每周付，客户按账期回款，透支超过 €20.000 就破产。</p>'+
+    '<p style="font-size:13px">选一个职位开始。职位越低，能动的东西越少，上面的事由上级自动处理；干得好可以按年限晋升，或者近两次 KPI 都是 A 时申请破例。</p><div class="opts">';
+  ROLES.forEach(function(r,i){h+='<button class="btn'+(i?' alt':'')+' rolebtn" data-role0="'+i+'"><span style="color:'+gcol(r.g)+'">'+r.g+'</span> '+r.t+'<small>'+r.d+'</small></button>'});
+  h+='</div><p class="lbl">工资按 DGB/GVP 劳务派遣工资表（2026 年 9 月起）和常见的德国职级带宽设定；罚款、手续费和概率是示意数值。</p>';
+  open(h);
+  $('#sheet').onclick=function(e){var b=e.target.closest('[data-role0]');if(!b)return;newGame(ROLES[+b.getAttribute('data-role0')]);tab='plan';close();render()};
+}
+
+/* ================= 存档 ================= */
+function snap(){return JSON.parse(JSON.stringify({G:G,uid:uid,tab:tab}))}
+function save(){try{localStorage.setItem(SAVEK,JSON.stringify(snap()))}catch(e){}}
+function clearSave(){try{localStorage.removeItem(SAVEK)}catch(e){}}
+function load(d){if(d&&d.G&&d.G.staff){G=d.G;uid=d.uid||100;tab=d.tab||'plan';return true}return false}
+try{window.claude&&window.claude.hot&&window.claude.hot.snapshot(function(){return G?snap():{}})}catch(e){}
+
+window.__hr={G:function(){return G},end:endWeek,newGame:newGame,ROLES:ROLES};
+function inherit(){
+  if(SAVEK!=='lrd_hr_save5'||!window.LEG)return;
+  var C=null;try{C=JSON.parse(localStorage.getItem('lrd_run1')||'null')}catch(e){}
+  if(!C||!C.multi||!C.multi.weeks)return;
+  var L=LEG(C),p=L.p;G.boss.trust=p.corpTrust;G.cash+=p.corpCash;
+  G.clients.forEach(function(c){c.sat=clamp(c.sat+p.corpSat,0,100)});
+  G.legacy=L.txt.filter(function(x){return x[0]==='公司层'}).map(function(x){return x[1]});
+  setTimeout(function(){if(G.legacy.length)toast('带上来的：'+G.legacy.join('；'))},1600);
+}
+function start(data){
+  var ok=load(data);
+  if(!ok){try{ok=load(JSON.parse(localStorage.getItem(SAVEK)||'null'))}catch(e){ok=false}}
+  if(ok&&ROLEQ!==null&&G.startG!==ROLES[ROLEQ].g)ok=false;
+  if(ok&&!G.done){render();toast('已读取存档：第 '+G.week+' 周')}
+  else if(ROLEQ!==null){G=null;newGame(ROLES[ROLEQ]);inherit();tab='plan';render();toast('以 '+ROLES[ROLEQ].g+' '+ROLES[ROLEQ].t+' 上任')}
+  else{G=null;intro()}
+  if(EMB){
+    var hb=$('#toHub');
+    hb.hidden=false;
+    hb.onclick=function(){save();goHub()};
+  }
+}
+var hot=window.claude&&window.claude.hot;
+if(hot&&hot.ready)hot.ready(start);else start((hot&&hot.data)||{});
+})();
+</script>
+</body>
+</html>

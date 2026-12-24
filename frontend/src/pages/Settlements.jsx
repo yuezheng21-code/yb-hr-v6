@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -6,6 +6,24 @@ import { Loading } from '../components/Spinner.jsx';
 import { StatusBadge, fmtE } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
+
+import SettlementCheck, { checkUrl, closeText } from '../components/SettlementCheck.jsx';
+import { businessToday } from '../i18n/locale.js';
+
+async function monthRows(tab, period, token) {
+  const pageSize = 500;
+  const rows = [];
+  const seen = new Set();
+  for (;;) {
+    const page = await api(`/api/v1/settlements/${tab}?period=${period}&skip=${rows.length}&limit=${pageSize}`, { token });
+    for (const row of page) {
+      if (row.period !== period || seen.has(row.id)) throw new Error('结算记录已变化，请刷新后重试');
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (page.length < pageSize) return rows;
+  }
+}
 
 const TABS = ['employee', 'supplier', 'project'];
 // Who may read which list and the totals (routers/settlements.py). The page asks only for what the role may read:
@@ -15,6 +33,12 @@ export const TAB_ROLES = { employee: ['admin', 'hr', 'fin'], supplier: ['admin',
 export const SUMMARY_ROLES = ['admin', 'fin'];
 
 function SettlementTab({ tab, period, token, user, t, showToast }) {
+  const { lang } = useLang();
+  const [check, setCheck] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const revision = useRef(0);
+  const canCheck = tab !== 'project' && ['admin','hr','fin'].includes(user.role)
+    && !user.bound_warehouse && !user.bound_supplier_id && !user.bound_biz_line && !user.bound_zone;
   const [data, setData] = useState([]);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -51,18 +75,32 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
     : ['admin', 'hr', 'fin'].includes(user?.role);
   const canExport = ['admin', 'hr', 'fin'].includes(user?.role);
 
-  const load = () => {
+  const load = async () => {
+    const ticket = ++revision.current;
     setLoading(true);
-    Promise.all([
-      api(`/api/v1/settlements/${tab}?period=${period}`, { token }),
-      SUMMARY_ROLES.includes(user?.role) ? api(`/api/v1/settlements/summary?period=${period}`, { token }).catch(() => null) : null,
-    ])
-      .then(([rows, summ]) => { setData(rows); setSummary(summ); })
-      .catch(e => showToast(e.message, 'err'))
-      .finally(() => setLoading(false));
+    setFailed(false);
+    setSummary(null);
+    setCheck(null);
+    setData([]);
+    try {
+      const [rows, summ, report] = await Promise.all([
+        monthRows(tab, period, token),
+        SUMMARY_ROLES.includes(user?.role) ? api(`/api/v1/settlements/summary?period=${period}`, { token }).catch(() => null) : null,
+        canCheck ? api(checkUrl(period, tab), { token }).catch(() => null) : null,
+      ]);
+      if (ticket !== revision.current) return;
+      setData(rows);
+      setSummary(summ);
+      setCheck(report);
+    } catch (e) {
+      if (ticket === revision.current) { setFailed(true); showToast(e.message, 'err'); }
+    } finally { if (ticket === revision.current) setLoading(false); }
   };
 
-  useEffect(() => { load(); }, [tab, period]); // eslint-disable-line
+  useEffect(() => {
+    load();
+    return () => { revision.current++; };
+  }, [tab, period, token, canCheck]);
 
   const generate = async () => {
     setGenerating(true);
@@ -103,20 +141,22 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
 
   const sumData = summary?.[tab];
   const count = st => data.filter(r => r.status === st).length;
-  const steps = loading ? null : tab === 'employee' ? [
-    { label: '工时入账', state: 'done', help: '先在「工时记录」把本月工时审批到「已入账」并完成三方核验；只有入账的工时进结算。' },
-    { label: '生成结算单', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：每个员工一份，含基础工资、奖金、扣款、综合成本（社保 / 休假 / 病假 / 管理费按系统设置）。可以重复生成覆盖草稿。' },
+  const sourceState = !check?.total ? 'todo' : check.affected ? 'cur' : 'done';
+  const sourceSub = check?.total ? closeText(lang, 'attention') + ' · ' + check.affected : '';
+  const steps = loading || failed ? null : tab === 'employee' ? [
+    { label: '工时入账', state: sourceState, sub: sourceSub, help: '在工时记录中核对入账状态和计件量。甲方确认不影响自有员工工资核对。' },
+    { label: '生成结算单', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：按员工、雇主、仓库、业务线和结算类型分组，含基础工资、奖金、扣款、综合成本（社保 / 休假 / 病假 / 管理费按系统设置）。可以重复生成覆盖草稿。' },
     { label: '确认', sub: count('draft') ? `${count('draft')} 份待确认` : '', n: count('draft'), state: count('draft') ? 'cur' : data.length ? 'done' : 'todo', help: '逐份核对后点「确认」。确认后的数据进「工资月」出工资条。' },
     { label: '付款', sub: count('confirmed') ? `${count('confirmed')} 份已确认待付` : count('paid') ? `${count('paid')} 份已付` : '', state: count('confirmed') ? 'cur' : count('paid') ? 'done' : 'todo', help: '工资发出后点「标记付款」，和工资条、银行记录对得上。' },
   ] : tab === 'supplier' ? [
-    { label: '供应商工时入账', state: 'done', help: '外包工人的工时同样在「工时记录」审批入账（来源 = 供应商）。' },
-    { label: '生成结算单', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：每家供应商一份，列人数、工时、应付金额。' },
+    { label: '供应商工时入账', state: sourceState, sub: sourceSub, help: '外包工人的工时同样在「工时记录」审批入账（来源 = 供应商）。' },
+    { label: '生成结算单', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：按供应商和业务线分组，列人数、工时、应付金额。' },
     { label: '对账并通知供应商', sub: count('draft') ? `${count('draft')} 份草稿` : '', n: count('draft'), state: count('draft') ? 'cur' : data.length ? 'done' : 'todo', help: '导出 Excel 发给供应商对账；供应商按结算单金额开发票给我们。' },
     { label: '收到发票登记', sub: count('invoiced') ? `${count('invoiced')} 份已收发票` : '', state: count('invoiced') ? 'done' : count('draft') ? 'todo' : 'todo', help: '收到供应商发票后填发票号和日期（可在「费用与票据」录进项发票）。' },
     { label: '付款', sub: count('paid') ? `${count('paid')} 份已付` : '', state: count('paid') ? 'done' : 'todo', help: '付款后标记已付；供应商结算随 DATEV 导出给税务师。' },
   ] : [
-    { label: '客户收入', state: 'done', help: '客户收入来自已开具的甲方账单（按仓库 / 业务线）。' },
-    { label: '生成项目结算', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：每个仓库一份，收入 − 自有成本 − 供应商成本 = 毛利。' },
+    { label: '装卸柜收入', state: 'todo', help: '项目收入仅汇总通过审批及验收核对的装卸柜记录，未包含其他服务收入。' },
+    { label: '生成项目结算', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：按仓库和业务线计算，装卸柜收入减自有及供应商人工成本。' },
     { label: '看毛利', sub: data.length ? `${data.filter(r => r.gross_margin < 0.15).length} 个仓库毛利率 < 15 %` : '', state: data.some(r => r.gross_margin < 0.15) ? 'bad' : data.length ? 'done' : 'todo', help: '毛利率低的仓库：核对客户小时价是否过低（政策变更页有建议价）、工时是否超出报价。' },
     { label: '确认', sub: count('draft') ? `${count('draft')} 份待确认` : '', state: count('draft') ? 'cur' : data.length ? 'done' : 'todo', help: '财务确认后作为月报数据。' },
   ];
@@ -125,6 +165,11 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
     <div>
       {steps && <ProcessGuide title={`${period} ${tab === 'employee' ? '员工' : tab === 'supplier' ? '供应商' : '项目'}结算的流程`} page="结算" path="/settlements" token={token} steps={steps} jamAt={15}
         facts={sumData || {}} />}
+      {failed && <button className="mz-btn" type="button" onClick={load}>{closeText(lang, 'failed')} · {closeText(lang, 'refresh')}</button>}
+      {canCheck && !loading && !failed && <SettlementCheck
+        prior={tab === 'employee' && SUMMARY_ROLES.includes(user.role) && period <= businessToday().slice(0,7)}
+        snapshot={check} retry={load} token={token} loading={loading} />}
+      {tab === 'project' && <p className="tm">项目收入仅包含符合条件的装卸柜收入。其他服务收入未计入，毛利仅供分项分析。</p>}
       {/* Summary cards */}
       {sumData && (
         <div className="sr" style={{ marginBottom: 12 }}>
@@ -165,7 +210,7 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
       <div className="ab">
         <div className="ml" style={{ display: 'flex', gap: 6 }}>
           {canGenerate && (
-            <button className="b bga" onClick={generate} disabled={generating}>
+            <button className="b bga" onClick={generate} disabled={generating || loading || failed}>
               {generating ? '…' : ''}{t('settle.generate')}
             </button>
           )}
@@ -269,7 +314,7 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
 export default function Settlements({ token, user }) {
   const visibleTabs = TABS.filter(tb => TAB_ROLES[tb].includes(user?.role));
   const [tab, setTab] = useState(visibleTabs[0] || 'employee');   // a supplier account starts on its own list, a manager on 项目毛利
-  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(businessToday().slice(0, 7));
   const { t } = useLang();
   const showToast = useToast();
 
@@ -293,15 +338,15 @@ export default function Settlements({ token, user }) {
           <input type="month" className="fs" value={month} onChange={e => setMonth(e.target.value)} />
         </div>
       </div>
-      <SettlementTab
-        key={`${tab}-${month}`}
+      {month && visibleTabs.includes(tab) && <SettlementTab
+        key={`${user.id}-${user.role}-${tab}-${month}`}
         tab={tab}
         period={month}
         token={token}
         user={user}
         t={t}
         showToast={showToast}
-      />
+      />}
     </div>
   );
 }

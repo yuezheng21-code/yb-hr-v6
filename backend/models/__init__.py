@@ -72,3 +72,6 @@ from backend.models.cost_model import CostParameterSet, OperationCostStandard  #
 
 from backend.models.automation import AutomationSubscription, AutomationFollowup, AutomationRun  # noqa: F401
 from backend.models.org_structure import Department, DepartmentAssignment, Position, RoleChangeRequest  # noqa: F401,E402  (部门主数据, 兼任, 职位表, 角色确认)
+from backend.models.management_review import ManagementReviewEvent  # noqa: F401
+
+from backend.models.personnel_correction import PersonnelSnapshot, PersonnelCorrection, CorrectionStep  # noqa: F401

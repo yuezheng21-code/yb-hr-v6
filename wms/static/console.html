@@ -19,6 +19,7 @@
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
+<script src="/static/flow-desk.js"></script>
 <script src="/static/awaitlabel.js"></script>
 <script src="/static/scan.js"></script>
 <script src="/static/icons.js"></script>
@@ -131,8 +132,10 @@ function resolveExc(r) {
 
 /* ── inbound ── */
 views.inbound = async () => {
-  const rows = await get('/api/v2/inbound');
+  const scope = W.flowDesk.documents('inbound');
+  const rows = await get('/api/v2/inbound?' + scope.query);
   const n = st => rows.filter(r => r.status === st).length;
+  if (!scope.current()) return;
   main().innerHTML = W.guide({title: '入库单（ASN）的流程', page: '入库单', jamAt: 8, facts: {草稿: n('draft'), 已预报: n('submitted'), 已到货: n('arrived'), 收货中: n('receiving'), 收货完成: n('received') + n('closed')},
     steps: [{label: '预报', n: n('draft'), state: n('draft') ? 'cur' : 'done', help: '客户在 OMS 建预报并提交；仓库代建时点「新建入库单」后在详情里「提交」。草稿不能收货。'},
       {label: '箱唛 / 托唛', state: 'done', help: '详情里「按每箱数量生成箱唛」；混装箱用混装箱唛；整柜 / 托盘再加托唛。贴好码整箱扫一下就收。'},
@@ -142,6 +145,7 @@ views.inbound = async () => {
   + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入库单（ASN）</h2>${act('新建入库单', newAsn, 'primary')}</div>
   ${table(rows, [['asn_no', 'ASN'], ['client_code', '客户'], ['inbound_type', '类型'], [r => esc(r.container_no) + ' ' + esc(r.container_size), '柜号'], [r => badge(r.status, S), '状态'], [r => `${r.totals.received}/${r.totals.expected}` + (r.totals.damaged ? ` (损${r.totals.damaged})` : ''), '收/预报'], [r => dt(r.expected_at), '预计到达'],
     [r => act('详情', () => asnDetail(r.id)), '']])}</div>`;
+  scope.mount(main(), views.inbound, rows.length);
   W.guideBind(main(), show);
 };
 function newAsn() {
@@ -216,8 +220,13 @@ function confirmPut(t) {
 
 /* ── orders ── */
 views.orders = async () => {
-  const st = $('#oSt')?.value ?? 'pending', ty = $('#oTy')?.value ?? '', q = $('#oQ')?.value ?? '';
-  const [rows, dash] = await Promise.all([get(`/api/v2/orders?status=${st}&order_type=${ty}&q=${encodeURIComponent(q)}`), get('/api/v2/dashboard').catch(() => ({}))]);
+  const desk = W.flowDesk.read('oSt', 'oQ', 'pending');
+  const {st, q} = desk;
+  const [rows, facets, dash] = await Promise.all([
+    get('/api/v2/orders?' + desk.params), get('/api/v2/order-facets').catch(() => null),
+    get('/api/v2/dashboard').catch(() => ({})),
+  ]);
+  if (!desk.current()) return;
   const o = dash.orders || {};
   const pick = v => { $('#oSt').value = v; views.orders(); };
   main().innerHTML = W.guide({title: '订单的流程', page: '订单', jamAt: 10, go: pick,
@@ -232,11 +241,12 @@ views.orders = async () => {
       {label: '已发货', state: 'done', v: 'shipped', help: '发货后回传平台 / 客户，费用入账。拦截只能在发货前。'}]})
   + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">订单</h2>
   <select id="oSt">${['', 'pending', 'on_hold', 'ready_to_wave', 'picking', 'short_pick', 'picked', 'packing', 'packed', 'shipped', 'cancelled'].map(s => `<option value="${s}">${s || '全部状态'}</option>`).join('')}</select>
-  <select id="oTy">${['', 'b2c', 'b2b', 'fba', 'wfs', 'temu', 'transfer', 'self_pickup'].map(s => `<option value="${s}">${s || '全部类型'}</option>`).join('')}</select><input id="oQ" placeholder="单号/运单/收件人"><button id="oGo">查询</button>
+  <input id="oQ" placeholder="单号/运单/收件人"><button id="oGo">查询</button>
   ${admin ? act('批量审单', bulkRelease) + act('生成波次', makeWave, 'primary') : ''}</div>
-  ${table(rows, [[r => `<input type="checkbox" class="osel" value="${r.id}" data-st="${r.status}">`, ''], ['external_ref', '订单号'], ['client_code', '客户'], ['order_type', '类型'], ['carrier_channel', '渠道'], [r => badge(r.status, S) + (r.intercept_status !== 'none' ? ' ' + badge('拦截', {x: 'bad'}) : ''), '状态'],
+  ${table(rows, [[r => `<input type="checkbox" class="osel" value="${r.id}" data-st="${r.status}">`, ''], ['external_ref', '订单号'], ['client_code', '客户'], [r => W.flowDesk.describe(r), '业务 / 平台'], ['carrier_channel', '渠道'], [r => badge(r.status, S) + (r.intercept_status !== 'none' ? ' ' + badge('拦截', {x: 'bad'}) : ''), '状态'],
     [r => esc(r.ship_to_name) + '<div class="muted">' + esc(r.ship_to_zip) + ' ' + esc(r.ship_to_city) + ' ' + esc(r.ship_to_country) + '</div>', '收件'], [r => r.lines.map(l => esc(l.sku) + '×' + l.quantity).join('<br>'), '明细'], [r => esc(r.hold_reason || ''), '暂停原因'], [r => act('详情', () => orderDetail(r.id)), '']])}</div>`;
-  $('#oSt').value = st; $('#oTy').value = ty; $('#oQ').value = q; $('#oGo').onclick = views.orders;
+  $('#oSt').value = st; $('#oQ').value = q; $('#oGo').onclick = views.orders;
+  W.flowDesk.filters(desk, facets, rows.length, views.orders);
   W.guideBind(main(), pick);
 };
 const selected = st => $$('.osel').filter(x => x.checked && (!st || st.includes(x.dataset.st))).map(x => x.value);
@@ -360,10 +370,12 @@ views.manifest = async () => {
 
 /* ── returns ── */
 views.returns = async () => {
+  const scope = W.flowDesk.documents('returns');
   // returns released from a work order of a work package: per unit only (the quick QC skips the step skills, photos and test)
-  const [rows, wos] = await Promise.all([get('/api/v2/returns'), get('/api/v2/work-orders?limit=2000').catch(() => [])]);
+  const [rows, wos] = await Promise.all([get('/api/v2/returns?' + scope.query), get('/api/v2/work-orders?limit=2000').catch(() => [])]);
   const pkg = Object.fromEntries(wos.filter(w => w.return_order_id && w.work_package_code).map(w => [w.return_order_id, w.work_package_code]));
   const n = st => rows.filter(r => r.status === st).length, unclaimed = rows.filter(r => !r.client_code || r.status === 'unclaimed').length;
+  if (!scope.current()) return;
   main().innerHTML = W.guide({title: '退货的流程', page: '退货 / 无主件', jamAt: 10, facts: {预报: n('expected'), 已签收: n('received'), 已质检: n('inspected'), 无主件: unclaimed},
     warnings: unclaimed ? [`${unclaimed} 件无主退件等客户认领（30 天后按仓库规则处理）`] : [],
     steps: [{label: '退货预报', n: n('expected'), state: n('expected') ? 'cur' : 'done', help: '客户在 OMS 建退货预报（原订单、退件运单号、商品）。没有预报的退件签收后成「无主件」。'},
@@ -376,6 +388,7 @@ views.returns = async () => {
     [r => (['received', 'inspected', 'completed'].includes(r.status) && r.client_code ? act('逐件', () => RU.openReturn(r), pkg[r.id] ? 'primary' : '') : '') + (['received', 'inspected'].includes(r.status) ? (pkg[r.id] ? `<span class="muted" title="属于工作包的退货单只能逐件处理">工作包 ${esc(pkg[r.id])}：逐件</span> ` : act('质检', () => inspect(r))) + act('完成', async () => { if (await run(() => post(`/api/v2/returns/${r.id}/complete`), x => x.billing_note ? '已完成。' + x.billing_note : '已完成')) views.returns(); }) : ''), '']])}</div>`;
   const go = async () => { const r = await run(() => post('/api/v2/returns/receive', {code: $('#rtCode').value.trim()}), x => x.matched ? '已签收 ' + x.return.rma_no : '无主件已登记 ' + x.return.rma_no + '（待客户认领）'); if (r) views.returns(); };
   $('#rtRcv').onclick = go; $('#rtCode').onkeydown = e => { if (e.key === 'Enter') go(); };
+  scope.mount(main(), views.returns, rows.length);
   W.guideBind(main(), show);
 };
 /* 快速质检（不逐件）：只给不属于工作包的退货单（服务端 409，列表不显示「质检」），从不销毁（逐件走客户审批）；
@@ -622,6 +635,7 @@ function renderCrumbs(v) {
 }
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1).split('?')[0]; if (views[h] && h !== current) show(h); });
 async function show(v, group) {
+  W.flowDesk.leave();
   current = v;
   if (trail[trail.length - 1] !== v) trail.push(v);
   if (trail.length > 30) trail.shift();

@@ -294,6 +294,7 @@ from backend.routers import client_bi as client_bi_v7
 from backend.routers import personnel as personnel_v7
 from backend.routers import hr_management as hr_management_v1
 from backend.routers import management_reporting as management_reporting_v1
+from backend.routers import management_reviews
 from backend.routers import executive as executive_v1
 from backend.routers import relationship_management as relationship_management_v1
 from backend.routers import website as website_v7
@@ -349,8 +350,11 @@ app.include_router(integrations_v7.router)
 app.include_router(operations_v7.router)
 app.include_router(client_bi_v7.router)
 app.include_router(personnel_v7.router)
+from backend.routers import personnel_corrections  # noqa: E402
+app.include_router(personnel_corrections.router)
 app.include_router(hr_management_v1.router)
 app.include_router(management_reporting_v1.router)
+app.include_router(management_reviews.router)
 app.include_router(executive_v1.router)
 app.include_router(relationship_management_v1.router)
 app.include_router(website_v7.public_router)
@@ -375,6 +379,9 @@ from backend.routers import skills as skills_v1  # noqa: E402  (P0-4 技能与�
 from backend.routers import sop_revisions as sop_revisions_v1  # noqa: E402  (P0-5 SOP 修订、绑定、纸面确认)
 app.include_router(skills_v1.router)
 app.include_router(sop_revisions_v1.router)
+
+from backend.routers import freight_training  # noqa: E402
+app.include_router(freight_training.router)
 app.include_router(ausbildung_v1.router)
 app.include_router(mail_v1.router)
 app.include_router(ai_admin_v1.router)

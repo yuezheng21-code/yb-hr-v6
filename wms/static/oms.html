@@ -13,16 +13,18 @@
 <div class="layout">
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">首页 / 余额</a><a data-v="exc">待我处理</a>
-  <div class="cap">业务</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="bookings">入仓预约</a><a data-v="orders">出库订单</a><a data-v="unplanned">无预报来货认领</a><a data-v="returns">退货 / 认领</a><a data-v="runits">退货逐件结果</a><a data-v="ruapprove">销毁 / 拆件审批</a><a data-v="vas">增值服务</a>
-  <div class="cap">对接</div><a data-v="shops">店铺授权</a><a data-v="openapi">ERP / 开放 API</a><a data-v="carriers">自有物流账号</a>
-  <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜预报</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
-  <div class="cap">库存 & 账务</div><a data-v="stock">库存 / 库龄 / 效期</a><a data-v="fees">费用 / 账单</a>
+  <div class="cap">商品与入仓</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="bookings">入仓预约</a><a data-v="unplanned">无预报来货认领</a>
+  <div class="cap">在库与中转</div><a data-v="stock">库存 / 库龄 / 效期</a><a data-v="tl">快拆柜预报</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
+  <div class="cap">订单与配送</div><a data-v="orders">出库订单</a><a data-v="carriers">自有物流账号</a>
+  <div class="cap">退货与增值</div><a data-v="returns">退货 / 认领</a><a data-v="runits">退货逐件结果</a><a data-v="ruapprove">销毁 / 拆件审批</a><a data-v="vas">增值服务</a>
+  <div class="cap">账务与对接</div><a data-v="fees">费用 / 账单</a><a data-v="shops">店铺授权</a><a data-v="openapi">ERP / 开放 API</a>
 </nav>
 <main id="main"></main>
 </div>
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
+<script src="/static/flow-desk.js"></script>
 <script src="/static/scan.js"></script>
 <script src="/static/icons.js"></script>
 <script src="/static/tl.js"></script>
@@ -93,8 +95,10 @@ function editSku(s) {
 }
 
 views.inbound = async () => {
-  const rows = await get('/api/v2/inbound');
+  const scope = W.flowDesk.documents('inbound');
+  const rows = await get('/api/v2/inbound?' + scope.query);
   const n = st => rows.filter(r => r.status === st).length;
+  if (!scope.current()) return;
   main().innerHTML = W.guide({title: '入库预报的流程', page: '客户门户 · 入库预报', facts: {草稿: n('draft'), 已提交: n('submitted'), 收货中: n('arrived') + n('receiving'), 已收货: n('received') + n('closed')},
     steps: [{label: '建预报', n: n('draft'), state: n('draft') ? 'cur' : 'done', help: '「新建预报」填类型、柜号 / 单号、明细（SKU、数量、每箱数量）。'},
       {label: '箱唛 / 托唛', state: 'done', help: '「明细」里生成并打印箱唛贴在每箱上（整柜 / 托盘再加托唛）：仓库扫码整箱收货，差异少、收得快。'},
@@ -104,6 +108,7 @@ views.inbound = async () => {
   + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入库预报（ASN）</h2>${act('新建预报', newAsn, 'primary')}</div>
   ${table(rows, [['asn_no', '预报单号'], ['inbound_type', '类型'], ['container_no', '柜号'], [r => badge(r.status, S), '状态'], [r => `${r.totals.received}/${r.totals.expected}` + (r.totals.damaged ? ` 破损${r.totals.damaged}` : ''), '实收/预报'], [r => dt(r.expected_at), '预计到仓'],
     [r => (r.status === 'draft' ? act('提交', async () => { if (await run(() => post(`/api/v2/inbound/${r.id}/submit`), '已提交，仓库可收货')) views.inbound(); }, 'primary') : '') + (['draft', 'submitted'].includes(r.status) ? act('取消', async () => { if (confirm('取消该预报？') && await run(() => post(`/api/v2/inbound/${r.id}/cancel`), '已取消')) views.inbound(); }, 'danger') : '') + act('明细', () => asnLines(r)), '']])}</div>`;
+  scope.mount(main(), views.inbound, rows.length);
   W.guideBind(main(), show);
 };
 async function asnLines(r) {
@@ -158,8 +163,12 @@ function newAsn() {
 }
 
 views.orders = async () => {
-  const st = $('#os')?.value ?? '', q = $('#oq')?.value ?? '';
-  const rows = await get(`/api/v2/orders?status=${st}&q=${encodeURIComponent(q)}`);
+  const desk = W.flowDesk.read('os', 'oq', '');
+  const {st, q} = desk;
+  const [rows, facets] = await Promise.all([
+    get('/api/v2/orders?' + desk.params), get('/api/v2/order-facets').catch(() => null),
+  ]);
+  if (!desk.current()) return;
   const n = x => rows.filter(r => r.status === x).length;
   const pick = v => { $('#os').value = v; views.orders(); };
   main().innerHTML = W.guide({title: '出库订单的流程', page: '客户门户 · 出库订单', go: pick, jamAt: 10,
@@ -169,10 +178,11 @@ views.orders = async () => {
       {label: '作业中', n: n('ready_to_wave') + n('picking') + n('picked') + n('packing') + n('packed'), v: 'picking', state: (n('ready_to_wave') + n('picking') + n('picked') + n('packing') + n('packed')) ? 'cur' : 'done', help: '拣货、打包、等交接。发货前可以「拦截」（已拣的货会归位）。'},
       {label: '已发货', n: n('shipped'), v: 'shipped', state: 'done', help: '运单号在列表里；发货费用见「账单」。'}]})
   + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">出库订单</h2><select id="os">${['', 'pending', 'on_hold', 'ready_to_wave', 'picking', 'short_pick', 'packed', 'shipped', 'cancelled'].map(s => `<option value="${s}">${s || '全部'}</option>`).join('')}</select><input id="oq" placeholder="订单号/运单号"><button id="ogo">查询</button>${act('新建订单', newOrder, 'primary')}${act('批量导入 CSV', importCsv)}</div>
-  ${table(rows, [['external_ref', '订单号'], ['order_type', '类型'], ['carrier_channel', '渠道'], [r => badge(r.status, S) + (r.intercept_status !== 'none' ? ' ' + badge('已拦截', {x: 'bad'}) : ''), '状态'], [r => esc(r.hold_reason || ''), '暂停原因'], [r => esc(r.ship_to_name) + '<div class="muted">' + esc(r.ship_to_zip + ' ' + r.ship_to_city + ' ' + r.ship_to_country) + '</div>', '收件人'],
+  ${table(rows, [['external_ref', '订单号'], [r => W.flowDesk.describe(r), '业务 / 平台'], ['carrier_channel', '渠道'], [r => badge(r.status, S) + (r.intercept_status !== 'none' ? ' ' + badge('已拦截', {x: 'bad'}) : ''), '状态'], [r => esc(r.hold_reason || ''), '暂停原因'], [r => esc(r.ship_to_name) + '<div class="muted">' + esc(r.ship_to_zip + ' ' + r.ship_to_city + ' ' + r.ship_to_country) + '</div>', '收件人'],
     [r => r.lines.map(l => esc(l.sku) + '×' + l.quantity).join('<br>'), '商品'], [r => r.packages.map(p => esc(p.tracking_no)).join('<br>'), '运单'], [r => dt(r.shipped_at), '发货时间'],
     [r => (['pending', 'on_hold', 'ready_to_wave'].includes(r.status) ? act('改地址', () => editAddr(r)) : '') + (!['shipped', 'cancelled'].includes(r.status) ? act(['pending', 'on_hold', 'ready_to_wave'].includes(r.status) ? '取消' : '拦截', () => cancelOrder(r), 'danger') : ''), '']])}</div>`;
   $('#os').value = st; $('#oq').value = q; $('#ogo').onclick = views.orders;
+  W.flowDesk.filters(desk, facets, rows.length, views.orders);
   W.guideBind(main(), pick);
 };
 const addrFields = [['ship_to_name', '收件人'], ['ship_to_street', '街道门牌'], ['ship_to_zip', '邮编'], ['ship_to_city', '城市'], ['ship_to_state', '州/省'], ['ship_to_country', '国家（ISO2）'], ['ship_to_phone', '电话'], ['ship_to_email', '邮箱']];
@@ -207,8 +217,10 @@ async function cancelOrder(o) {
 }
 
 views.returns = async () => {
-  const [rows, unknown] = await Promise.all([get('/api/v2/returns'), get('/api/v2/returns/unknown')]);
+  const scope = W.flowDesk.documents('returns');
+  const [rows, unknown] = await Promise.all([get('/api/v2/returns?' + scope.query), get('/api/v2/returns/unknown')]);
   const mine = rows.filter(r => r.client_code), n = x => mine.filter(r => r.status === x).length;
+  if (!scope.current()) return;
   main().innerHTML = W.guide({title: '退货的流程', page: '客户门户 · 退货', facts: {预报中: n('expected'), 仓库处理中: n('received') + n('inspected'), 无主件: unknown.length},
     warnings: unknown.length ? [`${unknown.length} 件无主退件等认领，超过 30 天按仓库规则处理`] : [],
     steps: [{label: '退货预报', state: 'done', help: '退件寄回前「新建退货预报」：原订单号、退件运单号、商品。没有预报的退件会成为无主件。'},
@@ -220,6 +232,7 @@ views.returns = async () => {
   ${table(rows.filter(r => r.client_code), [['rma_no', 'RMA'], ['original_order_ref', '原订单'], ['tracking_no', '退件运单'], [r => badge(r.status, S), '状态'], [r => (r.lines || []).map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty} ${esc(l.grade)} ${esc(l.disposition)}`).join('<br>'), '质检结果']])}</div>
   <div class="card"><h2>无主退件 · 认领</h2><p class="muted">仓库收到但无法匹配客户的退件。按运单号认领后仓库会质检；超过 30 天未认领将按仓库规则处理。</p>
   ${table(unknown, [['rma_no', '编号'], ['tracking_no', '运单号'], [r => dt(r.received_at), '到仓时间'], [r => act('认领', () => claim(r), 'primary'), '']], {empty: '暂无无主件'})}</div>`;
+  scope.mount(main(), views.returns, rows.length);
   W.guideBind(main(), show);
 };
 function newReturn() {
@@ -268,10 +281,16 @@ views.fees = async () => {
 };
 
 async function show(v) {
+  W.flowDesk.leave();
   $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.v === v)); location.hash = v;
   W.sideGroups($('#side'), 'oms_nav_collapsed');
   main().innerHTML = '<div class="empty">加载中…</div>';
-  try { await views[v](); } catch (e) { main().innerHTML = `<div class="card"><p class="badge bad">${esc(e.message)}</p></div>`; }
+  try {
+    await views[v]();
+    if (v === 'dash' && location.hash === '#dash') {
+      W.flowDesk.mount(null, key => document.querySelector('#side a[data-v="' + key + '"]')?.textContent, show, true);
+    }
+  } catch (e) { main().innerHTML = `<div class="card"><p class="badge bad">${esc(e.message)}</p></div>`; }
 }
 (async () => {
   const me = await W.boot($('#root'), ['client', 'admin'], 'Segen OMS 客户门户');

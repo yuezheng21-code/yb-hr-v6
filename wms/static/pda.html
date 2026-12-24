@@ -53,11 +53,13 @@ const flows = {
 };
 // Home: big colored buttons grouped by work type; the number = what is waiting for this job.
 const PDA_GROUPS = [
-  ['入库', [['receive', 'package-plus'], ['putaway', 'arrow-up-to-line'], ['unplanned', 'circle-help']]],
-  ['出库', [['pick', 'shopping-cart'], ['pack', 'package-check'], ['load', 'truck']]],
-  ['库存', [['move', 'arrow-left-right'], ['count', 'clipboard-check'], ['ret', 'undo-2']]],
-  ['快拆', [['tlgate', 'container'], ['tlrecv', 'scan-barcode'], ['tlload', 'forklift']]],
-  ['现场 / 查询', [['yard', 'traffic-cone'], ['tasks', 'send'], ['look', 'scan-line']]],
+  ['接单与查询', [['tasks', 'send'], ['look', 'scan-line']]],
+  ['到仓与收货', [['yard', 'traffic-cone'], ['receive', 'package-plus'], ['unplanned', 'circle-help'], ['putaway', 'arrow-up-to-line']]],
+  ['在库作业', [['move', 'arrow-left-right'], ['count', 'clipboard-check']]],
+  ['快拆与中转', [['tlgate', 'container'], ['tlrecv', 'scan-barcode'], ['tlload', 'forklift']]],
+  ['拣货与复核', [['pick', 'shopping-cart'], ['pack', 'package-check']]],
+  ['发运交接', [['load', 'truck']]],
+  ['退货与质检', [['ret', 'undo-2']]],
 ];
 home = async () => {
   screen('PDA', '<div class="empty">加载中…</div>');

@@ -9,8 +9,8 @@ Three sub-resources:
 """
 from __future__ import annotations
 from datetime import datetime, date
-from typing import Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Query, Body
+from typing import Literal, Optional, Tuple
+from fastapi import Response, APIRouter, Depends, HTTPException, Query, Body
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
@@ -42,16 +42,13 @@ router = APIRouter(prefix="/api/v1/settlements", tags=["settlements"])
 def _period_range(period: str) -> Tuple[date, date]:
     """Return (date_from, date_to_exclusive) for a period string like '2026-03'."""
     try:
-        year, month = int(period[:4]), int(period[5:7])
-        if not (1 <= month <= 12):
+        date_from = date.fromisoformat(period + "-01")
+        if date_from.isoformat()[:7] != period:
             raise ValueError
-    except (ValueError, IndexError):
-        raise HTTPException(400, f"Invalid period format '{period}'. Expected YYYY-MM.")
-    date_from = date(year, month, 1)
-    if month == 12:
-        date_to = date(year + 1, 1, 1)
-    else:
-        date_to = date(year, month + 1, 1)
+        year, month = date_from.year, date_from.month
+        date_to = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "Invalid period. Expected YYYY-MM.")
     return date_from, date_to
 
 
@@ -156,6 +153,39 @@ def _scope_settlement_stmt(stmt, model, user: User):
     return stmt
 
 
+@router.get("/preflight")
+def settlement_preflight(
+    response: Response, period: str, source: Literal["employee", "supplier"],
+    site: Optional[str] = Query(None, min_length=1, max_length=10),
+    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Same access as generating the whole month. This route never generates or confirms rows."""
+    from backend.services.settlement_check import check_month
+    require_global_roles(user, {"admin", "hr", "fin"})
+    if any((user.bound_supplier_id, user.bound_warehouse, user.bound_zone, user.bound_biz_line)):
+        raise HTTPException(403, "Global settlement scope required")
+    start, end = _period_range(period)
+    response.headers["Cache-Control"] = "private, no-store"
+    return check_month(db, source, start, end, site=site, offset=offset, limit=limit)
+
+
+@router.get("/preflight/prior")
+def prior_pay_check(
+    response: Response, period: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    from backend.services.settlement_check import prior_months
+    require_global_roles(user, {"admin", "fin"})
+    if any((user.bound_supplier_id, user.bound_warehouse, user.bound_zone, user.bound_biz_line)):
+        raise HTTPException(403, "Global settlement scope required")
+    start, _ = _period_range(period)
+    if start > business_date():
+        raise HTTPException(400, "Future month")
+    response.headers["Cache-Control"] = "private, no-store"
+    return prior_months(db, start, offset=offset, limit=limit)
+
+
 # ── Employee Settlement ─────────────────────────────────────────────
 
 @router.get("/employee", response_model=list[EmployeeSettlementOut])
@@ -168,7 +198,7 @@ def list_employee_settlements(
     db: Session = Depends(get_db),
 ):
     require_roles(user, {"admin", "hr", "fin"})
-    stmt = select(EmployeeSettlement).order_by(EmployeeSettlement.period.desc(), EmployeeSettlement.emp_name)
+    stmt = select(EmployeeSettlement).order_by(EmployeeSettlement.period.desc(), EmployeeSettlement.emp_name, EmployeeSettlement.id)
     stmt = _scope_settlement_stmt(stmt, EmployeeSettlement, user)
     if period:
         stmt = stmt.where(EmployeeSettlement.period == period)
@@ -461,7 +491,7 @@ def list_supplier_settlements(
             return []
     else:
         require_roles(user, {"admin", "hr", "fin"})
-    stmt = select(SupplierSettlement).order_by(SupplierSettlement.period.desc(), SupplierSettlement.supplier_name)
+    stmt = select(SupplierSettlement).order_by(SupplierSettlement.period.desc(), SupplierSettlement.supplier_name, SupplierSettlement.id)
     stmt = _scope_settlement_stmt(stmt, SupplierSettlement, user)
     if period:
         stmt = stmt.where(SupplierSettlement.period == period)
@@ -634,7 +664,7 @@ def list_project_settlements(
     db: Session = Depends(get_db),
 ):
     require_roles(user, {"admin", "fin", "mgr"})
-    stmt = select(ProjectSettlement).order_by(ProjectSettlement.period.desc(), ProjectSettlement.warehouse_code)
+    stmt = select(ProjectSettlement).order_by(ProjectSettlement.period.desc(), ProjectSettlement.warehouse_code, ProjectSettlement.id)
     if period:
         stmt = stmt.where(ProjectSettlement.period == period)
     if warehouse_code:
@@ -730,6 +760,7 @@ def generate_project_settlements(
     all_keys = set(emp_cost_map.keys()) | set(rev_map.keys()) | set(sup_cost_map.keys())
 
     created = 0
+    skipped = 0
     for (wh, biz) in all_keys:
         own_cost = emp_cost_map.get((wh, biz), 0.0)
         revenue = rev_map.get((wh, biz), 0.0)
@@ -747,6 +778,9 @@ def generate_project_settlements(
                 ProjectSettlement.biz_line == biz,
             )
         )
+        if existing and existing.status != "draft":
+            skipped += 1
+            continue
         if existing:
             existing.client_revenue = round(revenue, 2)
             existing.own_labor_cost = round(own_cost, 2)
@@ -771,7 +805,10 @@ def generate_project_settlements(
             created += 1
 
     db.commit()
-    return {"generated": created, "period": period}
+    result = {"generated": created, "period": period}
+    if skipped:
+        result["notes"] = [f"{skipped} 份非草稿项目结算已保留，请核对后续更正。"]
+    return result
 
 
 @router.get("/project/export/xlsx")
