@@ -1,51 +1,6 @@
 
 (function(){
 
-const hb=window.HB;
-const find=id=>hb.find(x=>x.id===id);
-function walk(item,fn){if(Array.isArray(item))return item.map(v=>walk(v,fn));if(typeof item==='string')return fn(item);return item}
-function revise(id,fn){let c=find(id);c.b=walk(c.b,fn)}
-function swap(id,from,to){revise(id,x=>x===from?to:x)}
-function replaceTable(id,head){const c=find(id);c.b=c.b.filter(x=>!(x[0]==='tb'&&x[1][0]===head))}
-function replaceRefs(id,refs){const c=find(id);c.b=c.b.filter(x=>x[0]!=='src');c.b.push(['src',refs])}
-swap('mark','一个箱子上有新旧两张面单：以没被划掉、贴在最上面的那张为准；分不清就放异常区。','新旧面单并存：核当前任务和有效运单，不能以最上面那张为准；冲突进异常。');
-swap('mark','商品条码，13 位','商品贸易项目代码；GTIN 有多种位数，EAN-13 为其中一种');
-swap('mark','零售和大型平台常用 GS1 物流标签：一张标签上有 18 位的 SSCC 号（德语叫 NVE），它是这一个物流单元（一托或一箱）全球唯一的编号。扫这一个码，系统就知道这托上有什么。','GS1 的 18 位 SSCC/NVE 识别一个物流单元；若系统关联有效 ASN/装箱清单，才能查到该托内容。不可用 SSCC 代替实物核数。');
-find('amz').sum='FBA 商品、箱、托和承运标不同；德国入仓看实际 Seller Central 任务，不能把 FBA 当 FBM。';
-replaceTable('amz','标签'); replaceTable('amz','项目');
-find('amz').b=find('amz').b.filter(x=>!(x[0]==='fig'&&x[1]==='amzpal'));
-swap('amz','发亚马逊仓（FBA）的货，箱子上至少有两张标签：亚马逊的箱标和承运商的面单。它们是两回事。','FBA 小包入仓，按任务核各自箱 ID 和承运商面单；商品、托盘标另核，货运或其他履约模式不套用。');
-replaceRefs('amz',[['德国 FBA 标签要求','https://sellercentral.amazon.de/gp/help/external/G200141510?locale=de-DE'],['德国箱标打印','https://sellercentral.amazon.de/gp/help/external/GCUH6KKZA6PRA4E7?locale=de']]);
-find('temu').sum='德国本地履约区分平台购标和卖家自发：以真实任务为准；公开德国原图仍待核。';
-replaceTable('temu','情况'); 
-swap('temu','和亚马逊不同，Temu 没有对外公布一套固定的外箱标签规范。我们在德国仓里见到的 Temu 货，大致是下面三种情况，标签各不相同。','未核实德国 Temu 履约所有标签存在公开统一版式。头程工厂箱唛、商品标、平台购标/卖家自发面单和退件是不同层级。');
-swap('temu','订单出库','顾客订单出库');
-swap('temu','快递面单，参考号里常带平台订单号','按任务获得运单，关联平台包裹');
-swap('temu','MADE IN CHINA 等','按货品、适用法规和实际原产地判定');
-find('tiktok').sum='区分 3PL 卖家发货、4PL 平台运单与 FBT 入仓；欧洲官方实拍不等于已验证德国实际任务。';
-replaceTable('tiktok','情况');
-swap('eu','除了亚马逊，客户还会在很多欧洲平台上卖货。对仓库来说，所有平台都归到两类。','欧洲渠道可以按自发、平台购标/分配、平台仓、逆向等业务分类；市场、目的仓、服务和任务的标签不同。');
-replaceTable('eu','平台');
-swap('eu','快递面单 + 参考号里的平台订单号。有的平台要求箱内放送货单或退货面单','实际授权承运商面单；平台订单与包裹 ID 在系统映射，参考号不一定印订单号。按要求附单据。');
-swap('eu','平台的入库箱标、托标、每件商品的条码。一张都不能少','按实际入仓任务需要的商品、箱、托盘和运输标，任何必需标缺失均报异常。');
-swap('eu','发平台仓的货，三样东西必须齐：每件商品的条码、每箱的箱标、送仓预约。缺一样都可能整车被拒。','按仓点和当票计划核商品标、物流单元标、箱标、预约、交付单等实际要求；缺必需文件先暂停。');
-swap('eu','平台仓常要求欧标托盘、限高、不悬出。发之前照亚马逊那一章的打托要求检查一遍，再对照该平台的数字。','打托要求按平台、目的国家、仓点和货型确认，禁止将 Amazon 的限值套给其他平台。');
-swap('eu','这些平台的入仓手册都放在各自的卖家后台里，只有卖家能下载。让客户把当期版本发给我们，贴在打包台旁边。','公开官方规则或后台任务是证据来源，按授权从客户取得当前版本；不能把市场、服务或历史样张混用。');
-find('kep').sum='按实际渠道、产品、任务和方向复核；尺寸跟实际服务核，旧样张不可用来生产。';
-replaceTable('kep','承运商');
-swap('kep','德国的包裹主要由 DHL、DPD、GLS、UPS、Hermes 五家承运，亚马逊也有自己的配送。面单版式各家不同，但内容都是下面这几块。','德国及欧盟的承运服务、跨境及退件标签各有版本；以下是常见字段，不保证所有渠道都有同一字段。');
-swap('kep','方形码，含地址和服务信息','二维码、Data Matrix 等二维编码；编码内容依渠道与服务，不凭外观推断');
-swap('kep','承运商自己分拣用。我们靠它确认是哪家的件','承运商分拣用；结合系统承运商、服务与真实任务确认渠道');
-swap('kep','例：一个 100 × 50 × 50 cm 的箱子，围长 = 100 + 2 × 50 + 2 × 50 = 300 cm，刚好到 DPD 和 GLS 的上限。再大一点就超了。','例：100 × 50 × 50 cm 箱，围长 = 300 cm。必须按具体渠道、产品、网点/上门、发收国与合同核限值，不能以统一数字放行。');
-swap('kep','限重是为了搬运的人。超过 31.5 公斤的标准包裹不要硬发，也不要一个人搬。','超产品限重/尺寸先停；德国 PostG 重量提示与仓内安全搬运规则不能互替。以实测重量和站点作业规程为准。');
-swap('kep','旧面单和无关条码必须撕掉或完全盖住。分拣机读到旧码会把件送错。','避免旧活动运单或无关冲突码；保留当前商品、入仓和安全标。未知警示找授权人处理。');
-find('kep').b=find('kep').b.filter(x=>x[0]!=='src');
-replaceRefs('kep',[['DHL Paket 德国商件标签提示','https://www.dhl.de/dam/jcr%3A0433977f-e135-45cf-adc1-b1bd27477d79/dhl-paket-tipps-label-infoblatt-de-022023.pdf#page=1'],['DPD 德国包装指引','https://www.dpd.com/de/de/support/versandbestimmungen/verpackungstipps/'],['德国邮政法 §73','https://www.gesetze-im-internet.de/postg_2024/__73.html']]);
-swap('ds','旧条码、旧面单、无关的危险品标志都要盖住或撕掉。','经任务核实后去除冲突旧运单；不得遮盖必要商品标、入仓标及安全标。未知危险标或分类由授权人员处理。');
-swap('ds','贴重货标。超过 31.5 kg 的不走标准包裹','按德国 PostG、具体承运产品及客户任务确认重量提示与限重；超限暂停，不默认用31.5 kg放行。');
-swap('sym','带电池的箱子摔了、被叉破了、鼓包、发烫、冒烟或有甜味焦味：不搬、不压、不装车。移到空旷处或隔离区，通知负责人。冒烟时拉报警，用现场配的灭火器材，人先撤。','带电池箱破损、鼓包、发烫、冒烟或有异味：停止作业、不接触或搬动，按现场应急规程隔离区域、撤离、报警并通知负责人，由授权专业人员处置。');
-for(const c of hb.filter(c=>['mark','amz','temu','tiktok','eu','kep','ds'].includes(c.id)))c.b=c.b.map(x=>x[0]==='fig'?['fig',x[1],x[2],x[3]+' · 教学示意 / SCHULUNGSMUSTER / TRAINING ONLY – NICHT VERSENDBAR']:x);
-
 // Canonical chapter-integrated evidence registry; source/market/mode are separate from print authorization.
 const tri=(zh,de,en)=>[zh,de,en];
 const entries=[];
@@ -197,15 +152,9 @@ add('amz','fba-fr-print-defect','Amazon FBA · FR print defect / Fehlprint','UK 
 const imageData={};
 for(const x of entries){if(x.image){x.extra.reviewedImage=true;x.image=null;}}
 
-const evidence={
- I:tri('官方物流集成伙伴样张（具体国别；非承运商直营通用模板）','Offizielles Muster eines Logistik-Integrationspartners (landesspezifisch; kein allgemeines Direktkundenlabel)','Official logistics integration partner sample (country-specific; not a universal direct-carrier label)'),
- H:tri('第三方公开历史实物/实例（非官方；当前任务未验证）','Öffentliches historisches Drittquellen-Beispiel/Sachscan (nicht offiziell; aktueller Auftrag unbestätigt)','Public historical third-party physical/example label (not official; current job unverified)'),
- B:tri('官方实物照片（具体任务/国家未完全确认）','Offizielles Sachfoto (Auftrag/Land nicht vollständig belegt)','Official physical photo (specific task/country not fully established)'),
- C:tri('官方原版样张/空白模板（非真实有效运单）','Offizielles Muster/Leervorlage (kein gültiger Versandauftrag)','Official sample/blank template (not a live shipping label)'),
- 'C-link':tri('官方样图/模板外链（未嵌入图片）','Offizielles Muster/ Vorlage als Link (kein eingebettetes Bild)','Linked official example/template (not embedded)'),
- D:tri('官方规则或业务入口；真样未取得','Offizielle Hinweise oder Portal; Originalmuster fehlt','Official guidance or portal; original sample missing'),
- P:tri('收集队列；版式与规则仍待核','Offen; Layout und Vorgaben noch zu prüfen','Collection queue; layout and rules pending')
-};
+/* 给现场看的说法。entries 里的三语明细放在「详细说明」里。 */
+const KIND={C:['官方样张','ok'],'C-link':['官方样张','ok'],I:['合作方样张','ok'],B:['官方实拍','ok'],H:['旧样张，只学字段','old'],D:['只有官方说明，没有样张','no'],P:['还没有样张，先问客户要','no']};
+const NAT={DE:'德国',EU:'欧盟',AT:'奥地利',NL:'荷兰',BE:'比利时',FR:'法国',IT:'意大利',ES:'西班牙',PT:'葡萄牙',PL:'波兰',CZ:'捷克',SK:'斯洛伐克',HU:'匈牙利',RO:'罗马尼亚',BG:'保加利亚',HR:'克罗地亚',SI:'斯洛文尼亚',GR:'希腊',DK:'丹麦',SE:'瑞典',FI:'芬兰',LT:'立陶宛',IE:'爱尔兰',LU:'卢森堡',MT:'马耳他',CY:'塞浦路斯',UK:'英国',CN:'中国'};
 const prompts={
  mark:[tri('扫描到 SSCC，能当作商品 SKU 使用吗？','Darf ein SSCC als Artikel-SKU verwendet werden?','May an SSCC be used as an item SKU?'),tri('不。它识别物流单元；商品及数量要独立核对。','Nein. Er identifiziert die Versandeinheit; Artikel und Menge separat prüfen.','No. It identifies a logistics unit; verify item and quantity separately.')],
  amz:[tri('FBM 顾客订单已经打印 FBA Box ID，还需要做什么？','Ein FBM-Endkundenauftrag hat eine FBA-Karton-ID. Was tun?','An FBM consumer order has an FBA Box ID. What should you do?'),tri('暂停，按 FBM 实际包裹取得正确承运商面单，不将入仓码当寄递码。','Stoppen, richtiges Versandetikett für das FBM-Paket abrufen; kein Lageretikett als Versandlabel.','Hold, obtain the correct FBM carrier label; do not use an inbound ID as postage.')],
@@ -215,40 +164,28 @@ const prompts={
  kep:[tri('DHL 图能读出 Identcode 区，能打印交运？一票符合德国 PostG 的 21 kg 包裹缺重量标识呢？','Darf das DHL-Muster versendet werden? Was bei einem 21-kg-Paket im Anwendungsbereich des PostG ohne Gewichtshinweis?','Can the DHL sample be shipped? What about a 21 kg parcel covered by German PostG without weight marking?'),tri('训练图禁止寄递；21 kg 暂停，按承运商产品生成正确重量标识并核对交接。','Muster nicht versenden. 21 kg zurückhalten, korrekten Gewichtshinweis nach Produktvorgabe erzeugen und Übergabe prüfen.','Never ship the sample. Hold the 21 kg parcel, obtain the correct carrier weight marking and verify handover.')],
  ds:[tri('一订单拆两包，两个包裹都贴同一 tracking，系统显示已制单。可以交接吗？','Eine Bestellung, zwei Pakete, dieselbe Trackingnummer, Status Etikett erstellt. Übergabe?','One order, two parcels, same tracking ID, label created. Handover?'),tri('不。暂停，按实际拆包重核映射与授权运单；承运商实物接收后才记交接。','Nein. Stoppen, Paketzuordnung und autorisierte Labels prüfen; Übergabe erst nach tatsächlicher Übernahme.','No. Hold, verify package mapping and authorised labels; record handover only after physical carrier acceptance.')]
 };
-const sop=[
- tri('1. 规则选择：平台、销售市场、发收国、仓、履约模式、渠道服务、标签角色、集成伙伴/直营、有效版本。缺规则进异常。','1. Regelwahl: Plattform, Markt, Abgangs-/Zielland, Lager, Fulfillment, Produkt, Etikettenrolle, Integrationspartner/Direktkunde, gültige Version. Bei Lücken Klärfall.','1. Select rule by platform, market, origin/destination, warehouse, mode, carrier service, label role, partner/direct contract and valid version. Missing rule → hold.'),
- tri('2. 扫码：商品 ID、订单行、IBR/ASN、箱 ID、SSCC、包裹 tracking、退件 tracking 独立关联。重复扫描同一任务幂等；异箱共用唯一 ID 报警。','2. Scans: Artikel-ID, Bestellposition, IBR/ASN, Karton-ID, SSCC, Paket- und Retourentracking getrennt zuordnen. Wiederholung am selben Objekt idempotent; gleiche eindeutige ID an zwei Kartons melden.','2. Link item ID, order line, IBR/ASN, carton ID, SSCC, parcel and return tracking separately. Same-object rescan is idempotent; duplicate unique ID across cartons triggers an alert.'),
- tri('3. 打印：前置、后置、边拣边出单共用包裹、SKU/件数、称重、尺寸、渠道和版本复核。仅用授权任务生成面单，重打记录原因，旧活动码不得冲突。','3. Druck vor/nach/bei Kommissionierung mit identischer Kontrolle von Paket, SKU/Menge, Gewicht, Maßen, Produkt und Version. Nur autorisierte Labels; Nachdruck dokumentieren, keine konkurrierenden Altetiketten.','3. Pre-, post- and pick-time printing share parcel, SKU/count, weight, dimension, service and version checks. Authorised labels only; record reprints and remove conflicting active old labels.'),
- tri('4. 放行：训练图不可打印寄递。订单取消/地址变更、错仓、错误方向、不可读、缺标、超限或受限品未确认 → HOLD/上报；神益在甲方职责范围内只提示风险，不擅改甲方订单。','4. Freigabe: Schulungsmuster nicht versenden. Storno/Adressänderung, falsches Lager/Richtung, No-Read, fehlende Labels, Übermaß oder ungeklärte Restriktion → HOLD/Meldung. Bei Verantwortung des Kunden nur Risikohinweis, keine eigenmächtige Änderung.','4. Release: training samples never ship. Cancellation/address change, wrong warehouse/direction, no-read, missing label, over-limit or uncleared restrictions → HOLD/escalate. Where customer controls release, report risk only; never alter their orders.'),
- tri('5. 交接：已制单≠已揽收，须按车辆/笼车/实物件数与承运商收运记录复核。逆向独立。','5. Übergabe: Etikett erstellt ≠ übernommen. Abholfahrzeug, Rollbehälter, Ist-Menge und Übernahmebeleg abgleichen; Retouren getrennt.','5. Handover: label created ≠ accepted. Reconcile vehicle/cage, actual count and carrier acceptance evidence; returns separate.'),
- tri('6. WMS 素材权限：只存必要任务 ID、校验和审计。培训图须不可逆脱敏、二人审核、授权后才可正式发布，与生产打印和 API 完全隔离。','6. WMS-Daten: nur notwendige Aufgaben-IDs, Prüfresultate und Audit. Schulungsbilder irreversibel anonymisieren, Vier-Augen-Prüfung und Rechtefreigabe; getrennt von Produktionsdruck/API.','6. WMS data: retain only necessary task IDs, verification and audit. Irreversible image redaction, second review and rights clearance before release; isolate from production printing/API.')
-];
-const globalNote=tri('证据截止 2026-12-19。B/C/H/I 为私人审查素材，H 是来源记载的历史案例，均不能证明当前任务有效；禁止寄递。D/P 不绘制冒充该平台的标签。官方外链需联网，正式发布前须取得使用许可和第二人脱敏复核。个别第三方源网页可能仍展示原始个人信息；本 App 不嵌入源图，脱敏图仅在内部审阅 HTML。','Stand 19.12.2026: B/C/H/I nur zur internen Prüfung; H ist ein historischer Fall, kein Nachweis eines aktiven Versandauftrags. Nicht versendbar. Für D/P keine fingierten Plattformlabels. Quellen online; vor Veröffentlichung Rechte und Vier-Augen-Anonymisierung prüfen. Quellseiten können Originaldaten enthalten; die App bündelt keine Bilder; geschwärzte Kopien nur intern.','As of 19 Dec 2026: B/C/H/I for private review only; H is a documented historical case, not proof of a live shipment. Not shippable. No fabricated platform labels for D/P. Sources require internet; rights and second redaction review required before publication. Linked sources may show original data; this app bundles no source images; redacted copies stay in the private review HTML.');
-const warnWeight=tri('德国邮政法 §73：供应商须确保单件 >10 至 ≤20 kg 与 >20 kg 有区别且可见的重量提示；超过20 kg 的末端配送原则上二人（合适技术辅助除外）。此为邮政配送要求，不等于 FBA 入仓重货标或仓内搬运规则；按承运产品及本站安全 SOP。','§ 73 PostG: Anbieter stellen gut sichtbare, unterscheidbare Gewichtshinweise für >10 bis ≤20 kg und >20 kg sicher; Zustellung >20 kg grundsätzlich zu zweit (geeignetes technisches Hilfsmittel ausgenommen). Keine FBA-Anlieferungs- oder innerbetriebliche Heberegel; Produkt und Standort-SOP beachten.','German PostG §73: providers must ensure visible distinct weight markings for >10 to ≤20 kg and >20 kg; delivery over 20 kg generally requires two people unless suitable technical assistance is available. Not an FBA inbound or internal lifting rule; follow carrier product and site SOP.');
 const e=s=>String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[x]);
-const langs=['zh','de','en'];
-const t=a=>a.map((v,i)=>'<div class="la-lang" lang="'+langs[i]+'"><span class="la-code">'+['中','DE','EN'][i]+'</span><span>'+e(v)+'</span></div>').join('');
-const link=s=>s?'<a target="_blank" rel="noopener noreferrer" href="'+e(s.url)+'">'+e(s.label)+'</a>':'';
+const nat=x=>NAT[(x.market.match(/^[A-Z]{2}/)||[''])[0]]||x.market;
+const local=x=>/\bDE\b/.test(x.market)||/^EU/.test(x.market);
+const link=(s,t)=>s?'<a target="_blank" rel="noopener noreferrer" href="'+e(s.url)+'">'+e(t||s.label)+'</a>':'';
+const t=a=>a.map((v,i)=>'<div class="la-lang" lang="'+['zh','de','en'][i]+'"><span class="la-code">'+['中','DE','EN'][i]+'</span><span>'+e(v)+'</span></div>').join('');
 function card(x){
- const meta=e(x.market)+' · '+e(x.kind)+(x.extra.date?' · '+e(x.extra.date):'');
- const img=x.image?'<figure class="la-picture"><img loading="lazy" decoding="async" src="'+imageData[x.image]+'" alt="'+e(x.name+' – anonymised training example')+'"><figcaption>'+t(evidence[x.kind])+'</figcaption></figure>':'';
- return '<details class="la-card" data-market="'+e(x.market)+'" data-kind="'+e(x.kind)+'" data-filter="'+e([x.name,x.market,...x.role,...x.check].join(' ').toLowerCase())+'"'+(x.image?' open':'')+'><summary><span>'+e(x.name)+'</span><small>'+meta+'</small></summary><div class="la-inner">'+img+
- (!x.image?t(evidence[x.kind]):'')+(x.extra.reviewedImage?t(tri('已审查脱敏图保存在内部 HTML；App 仅显示来源链接，不打包原图。','Das geschwärzte Prüfmuster liegt im internen HTML; App zeigt nur Quellen, keine Bildkopie.','Redacted reviewed example is in the private HTML; app links sources, no image bundled.')):'')+'<h5>标签角色 / Etikettenrolle / Label role</h5>'+t(x.role)+'<h5>复核 / Kontrolle / Check</h5>'+t(x.check)+(x.extra.detail?'<div class="la-rule">'+t(x.extra.detail)+'</div>':'')+(x.source?'<p class="la-source">↗ '+link(x.source)+(x.extra.secondary?' · '+link(x.extra.secondary):'')+'</p>':'')+'</div></details>';
+ const k=KIND[x.kind];
+ return '<details class="la-card" data-kind="'+e(x.kind)+'"><summary><span>'+e(x.name)+'</span><small>'+e(nat(x))+' · <i class="la-'+k[1]+'">'+k[0]+'</i></small></summary><div class="la-inner">'+
+  (x.source?'<p class="la-open">'+link(x.source,x.kind==='D'?'打开官方说明 ↗':'打开样张 ↗')+(x.extra.secondary?link(x.extra.secondary,'相关说明 ↗'):'')+'</p>':'')+
+  '<h5>标签上有什么</h5>'+t(x.role)+'<h5>要核对什么</h5>'+t(x.check)+(x.extra.detail?'<h5>样张说明</h5>'+t(x.extra.detail):'')+'</div></details>';
 }
 function render(ch){
  const rows=entries.filter(x=>x.ch===ch);
- if(!rows.length&&ch!=='ds')return '';
- let h='<section class="label-atlas" data-atlas="'+ch+'"><h3>标签图鉴 · Etikettenatlas · Label atlas</h3>';
- if(ch==='mark')h+='<div class="la-rule">'+t(globalNote)+'</div>';
- if(rows.length){
- h+='<div class="la-tools"><label>筛选 / Filter <input class="la-filter" type="search" placeholder="DE, DHL, FBT, SKU…"></label><label>证据 / Nachweis / Evidence <select class="la-kind"><option value="">All / Alle / 全部</option><option value="image">已核验图源 / Geprüfte Bildquelle / Reviewed image source</option><option value="I">合作渠道样张 / Partner / Partner sample</option><option value="H">历史实物/实例 / Historisch / Historical</option><option value="C-link">官方外链 / Musterlink / Linked examples</option><option value="pending">缺真实样张 / Offen / Missing</option></select></label><label>语言 / Sprache / Language <select class="la-language"><option value="all">中 · DE · EN</option><option value="zh">中文</option><option value="de">Deutsch</option><option value="en">English</option></select></label></div><p class="la-count" role="status">'+rows.length+' / '+rows.length+'</p>'+rows.map(card).join('');
- } else h+='<div class="la-rule"><h4>神益 WMS · Arbeitsstandard · Operating standard</h4>'+sop.map(a=>'<div class="la-step">'+t(a)+'</div>').join('')+'</div>';
- if(ch==='kep')h+='<div class="la-rule"><h4>德国重量提示 / Gewichtshinweis / Weight marking</h4>'+t(warnWeight)+'<p class="la-source">'+link(S('https://www.gesetze-im-internet.de/postg_2024/__73.html','PostG §73'))+' · '+link(S('https://www.dpd.com/de/de/faq/muss-ich-schwere-pakete-speziel-kennzeichnen/','DPD DE'))+'</p></div>';
- if(prompts[ch])h+='<div class="la-practice"><h4>增量实操 / Praxis / Practice</h4>'+t(prompts[ch][0])+'<details><summary>核对答案 / Lösung prüfen / Check answer</summary>'+t(prompts[ch][1])+'</details></div>';
- return h+'</section>';
+ const q=prompts[ch],practice=q?'<div class="la-practice"><h4>三语练习 · Übung · Practice</h4>'+t(q[0])+'<details><summary>看答案 · Lösung · Answer</summary>'+t(q[1])+'</details></div>':'';
+ if(!rows.length)return q?'<section class="label-atlas" data-atlas="'+ch+'">'+practice+'</section>':'';
+ const has=rows.filter(x=>x.kind!=='P'),none=rows.filter(x=>x.kind==='P');
+ const here=has.filter(local),away=has.filter(x=>!local(x));
+ let h='<section class="label-atlas" data-atlas="'+ch+'"><h3>去哪看真标签</h3><p class="la-note">点开就能看到官方网站上的样张，要联网。样张只用来认字段，不能打印出来贴到包裹上。</p>'+here.map(card).join('');
+ if(away.length)h+='<details class="la-more"><summary>其他欧洲国家（'+away.length+'）</summary>'+away.map(card).join('')+'</details>';
+ if(none.length)h+='<p class="la-note">还没有找到样张的：'+none.map(x=>e(x.name)+'（'+e(nat(x))+'）').join('、')+'。遇到时先问客户要当期样张。</p>';
+ return h+practice+'</section>';
 }
-function bind(app){ app.addEventListener('input',ev=>{const box=ev.target.closest('.label-atlas');if(!box)return; if(ev.target.classList.contains('la-filter'))filter(box);});app.addEventListener('change',ev=>{const box=ev.target.closest('.label-atlas');if(!box)return;if(ev.target.classList.contains('la-kind'))filter(box);if(ev.target.classList.contains('la-language'))box.dataset.language=ev.target.value;}); }
-function filter(box){const q=box.querySelector('.la-filter').value.trim().toLowerCase(),k=box.querySelector('.la-kind').value;let n=0;let cards=[...box.querySelectorAll('.la-card')];cards.forEach(c=>{let match=(!q||c.dataset.filter.includes(q))&&(!k||k==='image'&&['B','C','H','I'].includes(c.dataset.kind)||k==='pending'&&['D','P'].includes(c.dataset.kind)||k===c.dataset.kind);c.hidden=!match;if(match)n++});box.querySelector('.la-count').textContent=n+' / '+cards.length;}
-window.LabelAtlas={render,bind,search:ch=>entries.filter(x=>x.ch===ch).map(x=>[x.name,x.market,...x.role,...x.check].join(' ')).join(' '),entries};
+window.LabelAtlas={render,search:ch=>entries.filter(x=>x.ch===ch).map(x=>[x.name,x.market,nat(x),...x.role,...x.check].join(' ')).join(' '),entries};
 
 })();
