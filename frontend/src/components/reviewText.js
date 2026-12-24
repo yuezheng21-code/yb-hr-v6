@@ -1,0 +1,91 @@
+// warehouse-v1. Keep this edition for historical answers when adding another bank.
+const lines = {
+  changed: '核验工时已变化，请退回上级重新核对。|Stunden geändert. Bitte zur Neubewertung zurückgeben.|Verified hours changed. Return for reassessment.|تغيرت الساعات المؤكدة. أعد التقييم إلى المشرف.',
+  history: '流转记录|Verlauf|History|السجل',
+
+  title: '管理岗测评与月评|Führungskräfte · Fallaufgaben und Monatsgespräch|Leadership assessments and monthly reviews|تقييم القيادة والمراجعة الشهرية',
+  assessment: '情景测评|Fallaufgaben|Case assessment|تقييم المواقف',
+  monthly: '月度绩效|Monatsbewertung|Monthly review|الأداء الشهري',
+  month: '考核月份|Monat|Month|الشهر',
+  roster: '员工或仓库|Name oder Standort|Name or site|الاسم أو المستودع',
+  actions: '只看待我处理|Meine Aufgaben|My tasks only|مهامي فقط',
+  empty: '没有符合条件的记录|Keine passenden Einträge|No matching records|لا توجد سجلات مطابقة',
+  reload: '刷新|Aktualisieren|Refresh|تحديث',
+  error: '操作未确认，请刷新核对状态。|Vorgang unbestätigt. Bitte aktualisieren.|Unconfirmed. Refresh to check status.|لم يتم التأكيد. حدّث الصفحة للتحقق.',
+  saved: '已提交|Übermittelt|Submitted|تم الإرسال',
+  loading: '正在读取…|Laden…|Loading…|جار التحميل…',
+  new: '未开始|Offen|Not started|لم يبدأ',
+  planned: '待自评|Selbsteinschätzung ausstehend|Awaiting self-review|بانتظار التقييم الذاتي',
+  manager: '待直属上级评价|Bei der Führungskraft|With supervisor|لدى المشرف',
+  hr: '待人事复核|Bei der Personalabteilung|With HR|لدى الموارد البشرية',
+  published: '待本人反馈|Rückmeldung offen|Awaiting feedback|بانتظار الرد',
+  disputed: '异议待处理|Einwand offen|Disputed|اعتراض قيد المراجعة',
+  locked: '已归档|Abgeschlossen|Closed|مؤرشف',
+  plan: '设定范围与目标|Bereich und Ziele festlegen|Set scope and goals|تحديد النطاق والأهداف',
+  answer: '提交作答|Antworten senden|Submit responses|إرسال الإجابات',
+  reflect: '提交自评|Selbsteinschätzung senden|Submit self-review|إرسال التقييم الذاتي',
+  evaluate: '提交评价|Bewertung einreichen|Submit evaluation|إرسال التقييم',
+  defer: '依据不足，暂不评分|Keine Wertung mangels Belegen|Insufficient evidence · no rating|الأدلة غير كافية، دون درجة',
+  approve: '复核并向本人发布|Prüfen und freigeben|Approve and release|اعتماد ونشر للموظف',
+  return: '退回重评|Zur Neubewertung|Return for reassessment|إعادة للتقييم',
+  acknowledge: '确认已阅并归档|Gelesen und abschließen|Acknowledge and close|تأكيد القراءة والأرشفة',
+  dispute: '提出异议|Einwand erheben|Raise an objection|تقديم اعتراض',
+  account: '请人事核对员工账号绑定|Kontozuordnung prüfen|Check account link with HR|تحقق من ربط الحساب',
+  scope: '档案已变更，请人事核对原考核范围|Zuordnung geändert. Bereich prüfen.|Assignment changed. Ask HR to verify scope.|تغير النطاق، راجع الموارد البشرية',
+  boss: '缺少直属上级|Vorgesetzte Person fehlt|Missing supervisor|المشرف غير محدد',
+  open: '月末后开放自评|Selbsteinschätzung ab Folgemonat|Self-review opens next month|يبدأ التقييم الذاتي الشهر القادم',
+  goal: '责任范围、目标、验收口径|Bereich, Ziele und Kriterien|Scope, targets and criteria|النطاق والأهداف والمعايير',
+  reflection: '本人总结|Eigene Einschätzung|Self-review|التقييم الذاتي',
+  evaluation: '上级意见与改进建议|Beurteilung und nächste Schritte|Supervisor feedback and next steps|تقييم المشرف وخطوات التحسين',
+  approval: '人事复核意见|Prüfvermerk|HR review|مراجعة الموارد البشرية',
+  returned: '退回原因|Rückgabegrund|Reason for return|سبب الإعادة',
+  objection: '上次异议|Letzter Einwand|Latest objection|آخر اعتراض',
+  receipt: '本人反馈|Rückmeldung|Employee feedback|رد الموظف',
+  note: '说明与依据|Begründung|Comments and rationale|التوضيح والمبررات',
+  evidence: '事实依据与来源|Beobachtung und Quelle|Observation and source|الوقائع والمصدر',
+  time: '本人主仓已核验工时（小时）|Bestätigte eigene Stunden am Hauptstandort|Verified personal hours at primary site|ساعات العمل المؤكدة بالموقع الرئيسي',
+  total: '加权得分|Gewichtete Punkte|Weighted score|الدرجة المرجّحة',
+  delivery: '交付与时效|Termintreue|Delivery|التسليم في الموعد',
+  quality_safety: '质量与安全|Qualität und Sicherheit|Quality and safety|الجودة والسلامة',
+  cost: '成本控制|Kostenkontrolle|Cost control|ضبط التكاليف',
+  customer: '客户服务|Kundenservice|Customer service|خدمة العملاء',
+  people: '团队培养|Teamentwicklung|Team development|تطوير الفريق',
+  improvement: '流程改善|Prozessverbesserung|Process improvement|تحسين العمليات',
+  P4: '组长|Teamleitung|Team lead|قائد فريق',
+  P5: '高级组长|Übergreifende Teamleitung|Senior team lead|قائد فريق أول',
+  P6: '主管|Standortleitung|Site supervisor|مشرف مستودع',
+  P7: '高级主管|Standortübergreifende Leitung|Senior supervisor|مشرف أول',
+  P8: '区域经理|Regionalleitung|Regional manager|مدير إقليمي',
+  P9: '运营负责人|Operative Gesamtleitung|Head of operations|مدير العمليات',
+};
+const cases = {
+  P4: [
+    '交班前发现两箱标签互换，如何拦截并确认影响范围？|Zwei Etiketten sind vertauscht. Wie sperren Sie die Ware und grenzen den Fehler ein?|Two labels were swapped. How do you contain and trace the error?|تم تبديل ملصقين. كيف تعزل الشحنة وتحدد نطاق الخطأ؟',
+    '拣货缺两人，距截单仅一小时。如何分工？|Zwei Kommissionierer fehlen. Wie verteilen Sie die letzte Stunde vor Annahmeschluss?|Two pickers are absent an hour before cutoff. How do you assign work?|يغيب عاملان قبل موعد الإقفال بساعة. كيف توزع العمل؟',
+    '新人报告通道被堵，如何处置并交接？|Ein Neuling meldet einen blockierten Gang. Wie reagieren Sie und was übergeben Sie?|A new hire reports a blocked aisle. What do you do and hand over?|أبلغ موظف جديد عن ممر مسدود. كيف تتصرف وتسلم الوردية؟'],
+  P5: [
+    '打包积压，拣货仍在持续放量。如何调整两组节奏？|Verpackung im Rückstand, Kommissionierung läuft weiter. Wie stimmen Sie beide Teams ab?|Packing falls behind picking. How do you rebalance both teams?|التغليف متأخر عن التجهيز. كيف توازن عمل الفريقين؟',
+    '两组重复登记同一批计件量，如何核对并防止重报？|Zwei Teams melden dieselbe Menge. Wie klären und vermeiden Sie Doppelmeldungen?|Two teams report the same batch. How do you reconcile and prevent duplicates?|سجل فريقان الدفعة نفسها. كيف تتحقق وتمنع التكرار؟',
+    '替班组长不熟悉退货流程，你如何安排带教和验收？|Wie prüfen Sie die Einarbeitung der Vertretung in Retouren?|How do you train and check a relief lead on returns?|كيف تدرب قائد الفريق البديل على المرتجعات وتتحقق من أدائه؟'],
+  P6: [
+    '剩余 2400 单，实测每人每小时 60 单，可用 4 小时。如何安排人手并预留余量？|2.400 Aufträge, 60 pro Person und Stunde, vier Stunden Zeit. Wie planen Sie Personal und Puffer?|2,400 orders, 60 per worker-hour, four hours left. How do you staff and buffer?|تبقى 2400 طلب بمعدل 60 طلبًا للساعة لكل عامل و4 ساعات. كيف تخطط للعمالة والاحتياط؟',
+    '客户确认比打卡少 12 小时，如何区分工资核对与客户对账？|Der Kunde bestätigt zwölf Stunden weniger. Wie trennen Sie Lohnprüfung und Abrechnung?|Client hours are 12 short. How do you separate payroll verification from billing?|ساعات العميل أقل بـ12 ساعة. كيف تفصل مراجعة الأجور عن الفوترة؟',
+    '大件比例上升后单均成本变高，如何验证原因？|Nach mehr Sperrgut steigen Stückkosten. Wie prüfen Sie die Ursache?|Unit costs rose with bulky orders. How do you verify why?|ارتفعت تكلفة الطلب مع زيادة القطع الكبيرة. كيف تتحقق من السبب؟'],
+  P7: [
+    'A 仓缺 8 人，B 仓只能支援 5 人。调度前核对什么？|A fehlen acht Kräfte, B kann fünf stellen. Was prüfen Sie vor dem Einsatz?|A needs eight workers, B can spare five. What do you check before dispatch?|يحتاج الموقع الأول إلى 8 عمال والثاني يوفر 5. ماذا تتحقق منه قبل النقل؟',
+    '两个仓共用一辆班车且同时截单，如何分配？|Zwei Standorte, ein Shuttle, gleicher Annahmeschluss. Wie disponieren Sie?|Two sites share one shuttle and cutoff. How do you allocate it?|موقعان وحافلة واحدة وموعد إقفال واحد. كيف تنظم النقل؟',
+    '两仓人效相差 20%，哪些业务差异需要先排除？|20 % Leistungsunterschied. Welche Prozessunterschiede prüfen Sie zuerst?|Sites differ by 20% in productivity. What makes them comparable?|تختلف الإنتاجية بنسبة 20٪. ما الفروق التي تفحصها قبل المقارنة؟'],
+  P8: [
+    '区域大客户连续延期付款又要求增员，如何设置扩容条件？|Ein Großkunde zahlt wiederholt spät und fordert Personal. Welche Bedingungen setzen Sie?|A major client pays late and wants more staff. What conditions do you set?|عميل رئيسي يتأخر في السداد ويطلب عمالة إضافية. ما شروطك؟',
+    '区域一半用工来自单一供应商，如何验证应急替代能力？|Ein Anbieter stellt die Hälfte der Kräfte. Wie testen Sie Alternativen?|One supplier covers half the region. How do you test backup capacity?|مورد واحد يوفر نصف العمالة. كيف تختبر البدائل؟',
+    '新仓启动在即，两名主管尚未独立带仓，如何安排授权和复盘？|Zwei unerfahrene Standortleitungen vor dem Start. Wie regeln Sie Befugnisse und Auswertung?|Two first-time supervisors open a site. How do you delegate and review?|مشرفان جديدان قبل الافتتاح. كيف تفوض وتراجع الأداء؟'],
+  P9: [
+    '三个区域同时进入旺季，如何在现金预算内决定增员顺序？|Drei Regionen in der Hochsaison. Wie priorisieren Sie Personal im Liquiditätsrahmen?|Three simultaneous peaks. How do you prioritize staffing within cash limits?|ثلاث مناطق في الذروة. كيف ترتب التوظيف ضمن السيولة المتاحة؟',
+    '新项目合同约定与现场指挥方式不一致，签约前如何组织复核？|Vertragsentwurf und Weisungspraxis weichen ab. Wie organisieren Sie die Prüfung vor Abschluss?|Draft terms and actual supervision differ. How do you organize a pre-signing review?|تختلف مسودة العقد عن الإشراف الفعلي. كيف تنظم المراجعة قبل التوقيع؟',
+    '核心客户突然减量 40%，如何制定 30 天人员和现金应对方案？|Ein Schlüsselkunde reduziert das Volumen um 40 %. Wie sieht Ihr 30-Tage-Plan für Personal und Liquidität aus?|A key client cuts volume 40%. What is your 30-day staffing and cash plan?|خفض عميل رئيسي الحجم 40٪. ما خطة العمالة والسيولة لثلاثين يومًا؟'],
+};
+export function reviewText(lang) {
+  const i = {zh: 0, de: 1, en: 2, ar: 3}[lang] ?? 2;
+  const pick = line => line.split('|')[i];
+  return { t: key => pick(lines[key]), questions: grade => cases[grade].map(pick) };
+}

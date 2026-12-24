@@ -1,3 +1,4 @@
+import FreightTraining from './FreightTraining.jsx';
 import { useState, useEffect } from 'react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -94,6 +95,7 @@ export default function Sop({ token, user }) {
           {canEdit && <button className="mz-btn mz-btn-p" onClick={() => setEdit({ ...EMPTY })}>新建 SOP</button>}
         </div>
       </div>
+      {canEdit && <FreightTraining token={token} refresh={load} />}
       {canEdit && (() => {
         const dirty = list.filter(s => s.draft_dirty).length;
         const bound = list.filter(s => s.binding_count > 0).length;

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>排行榜 · 莱茵渡</title>
+<link rel="stylesheet" href="theme.css">
+<style>
+body{margin:0;background:#0e1013;color:#e9edf2;font:15px/1.55 system-ui,"PingFang SC","Noto Sans SC",sans-serif}
+#app{max-width:560px;margin:0 auto;padding:14px 14px 40px}
+h1{font-size:20px;margin:6px 0 2px}h2{font-size:15px;margin:0 0 8px;color:#ffd666}
+.mu{color:#9aa3ad;font-size:13px}.box{background:#15181c;border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:12px;margin:12px 0}
+table{width:100%;border-collapse:collapse}td,th{padding:7px 6px;border-bottom:1px solid rgba(255,255,255,.07);text-align:left}th{color:#9aa3ad;font-weight:600;font-size:12px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}tr.mine td{color:#ffd666;font-weight:700}
+.rk{display:inline-block;min-width:22px;text-align:center;border-radius:6px;font-weight:800}.rk.g1{background:#ffd23a;color:#111}.rk.g2{background:#cfd6de;color:#111}.rk.g3{background:#c98a4b;color:#111}
+input{width:100%;box-sizing:border-box;background:#0e1013;border:1px solid rgba(255,255,255,.16);border-radius:8px;color:#fff;padding:10px;font-size:15px}
+label{display:block;margin:8px 0;color:#c7ced6;font-size:13px}.btn{display:block;width:100%;margin:8px 0;padding:12px;border-radius:10px;border:0;background:#f5b400;color:#111;font-weight:800;font-size:15px}
+.btn.alt{background:#272c32;color:#e9edf2}.btn:disabled{opacity:.45}.row{display:flex;gap:8px}.row>*{flex:1}
+.tabs{display:flex;gap:6px;margin:10px 0}.tabs button{flex:1;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#15181c;color:#c7ced6;font-weight:700}.tabs button.on{background:#f5b400;color:#111;border-color:#f5b400}
+.ok{color:#7be0a0}.bad{color:#ff9d94}
+</style><link rel="stylesheet" href="hall.css">
+</head><body><div id="app"></div>
+<script src="board-config.js"></script>
+<script>
+(function(){
+var $=function(s){return document.querySelector(s)},EMB=window.parent!==window,URLB=(window.LRD_BOARD_URL||'').replace(/\/$/,'');
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function rd(k,d){try{return JSON.parse(localStorage.getItem(k)||'null')||d}catch(e){return d}}
+function wr(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+function dayKey(d){d=d||new Date();return d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate()}
+function dayTxt(k){k=String(k);return k.slice(4,6)+'-'+k.slice(6,8)}
+function grade(p){return p>=900?'S':p>=700?'A':p>=500?'B':'C'}
+var today=dayKey(),tab='today',remote=null,rmsg='',me=rd('lrd_nick',{name:'',team:'',ok:false});
+function myBest(k){var D=rd('lrd_daily',{});return D[k]?D[k].best:0}
+/* 本机榜：同一台手机或培训室电脑上，几个人轮流玩时互相比。每人上榜前先填名字。 */
+function local(k){var L=rd('lrd_board_local',{});return (L[k]||[]).slice().sort(function(a,b){return b.s-a.s})}
+function localPut(k,name,s){var L=rd('lrd_board_local',{}),a=L[k]||[],o=a.filter(function(x){return x.n===name})[0];if(o){if(s>o.s)o.s=s}else a.push({n:name,s:s});L[k]=a;var ks=Object.keys(L).sort();while(ks.length>30)delete L[ks.shift()];wr('lrd_board_local',L)}
+function table(rows,mine){if(!rows.length)return '<p class="mu">今天还没有人上榜。</p>';
+  return '<table><tr><th style="width:36px">名次</th><th>名字</th><th>组</th><th class="n">分数</th><th class="n">评级</th></tr>'+rows.slice(0,50).map(function(r,i){return '<tr class="'+(mine&&r.n===mine?'mine':'')+'"><td><span class="rk '+(i<3?'g'+(i+1):'')+'">'+(i+1)+'</span></td><td>'+esc(r.n)+'</td><td class="mu">'+esc(r.t||'')+'</td><td class="n">'+r.s+'</td><td class="n">'+grade(r.s)+'</td></tr>'}).join('')+'</table>'}
+function draw(){
+  var best=myBest(today),h='<h1>排行榜</h1><p class="mu">每日挑战：每天所有人是同一条柜、同一批突发，比的是同一道题。</p>'+
+   '<div class="box"><h2>我今天的成绩</h2>'+(best?'<p style="font-size:28px;font-weight:800;margin:0">'+best+' <span class="mu">分 · '+grade(best)+'</span></p>':'<p class="mu">今天还没打每日挑战。打完再回来上榜。</p>')+
+   '<label>榜上显示的名字（建议用昵称或工号后四位）<input id="nm" maxlength="16" value="'+esc(me.name)+'"></label>'+
+   '<label>组 / 仓（可不填）<input id="tm" maxlength="16" value="'+esc(me.team)+'"></label>'+
+   '<button class="btn" id="up"'+(best?'':' disabled')+'>把今天的最好成绩记到榜上</button><p class="mu" id="msg">'+esc(rmsg)+'</p></div>'+
+   '<div class="tabs"><button data-t="today" class="'+(tab==='today'?'on':'')+'">本机榜 · 今天</button><button data-t="pub" class="'+(tab==='pub'?'on':'')+'">公共榜 · 今天</button><button data-t="hist" class="'+(tab==='hist'?'on':'')+'">我的近 7 天</button></div>';
+  if(tab==='today')h+='<div class="box"><h2>本机榜</h2><p class="mu">这台设备上玩过的人。几个人共用一台手机或培训室电脑时用。</p>'+table(local(today),me.name)+'</div>';
+  if(tab==='pub')h+='<div class="box"><h2>公共榜</h2>'+(URLB?(remote?table(remote,me.name):'<p class="mu">正在读取…</p>'):'<p class="mu">公共榜还没有开通。开通需要一台服务器来存成绩（代码已经写好，等部署）。目前只有本机榜。</p>')+'</div>';
+  if(tab==='hist'){var D=rd('lrd_daily',{}),ks=Object.keys(D).sort().reverse().slice(0,7);h+='<div class="box"><h2>我的近 7 天</h2>'+(ks.length?'<table><tr><th>日期</th><th class="n">最好</th><th class="n">评级</th><th class="n">次数</th></tr>'+ks.map(function(k){return '<tr><td>'+dayTxt(k)+'</td><td class="n">'+D[k].best+'</td><td class="n">'+grade(D[k].best)+'</td><td class="n">'+D[k].tries+'</td></tr>'}).join('')+'</table>':'<p class="mu">还没有记录。</p>')+'</div>'}
+  h+=(EMB?'<button class="btn alt" id="hub">回大厅</button>':'');
+  $('#app').innerHTML=h;
+  [].forEach.call(document.querySelectorAll('.tabs button'),function(b){b.onclick=function(){tab=b.dataset.t;if(tab==='pub')pull();draw()}});
+  if($('#hub'))$('#hub').onclick=function(){window.parent.postMessage({go:'hub'},'*')};
+  $('#up').onclick=function(){var n=$('#nm').value.trim(),t=$('#tm').value.trim();if(!n){rmsg='先填一个名字';draw();return}
+    me={name:n,team:t,ok:true};wr('lrd_nick',me);localPut(today,n,best);rmsg='已记到本机榜。';
+    if(URLB){rmsg+=' 正在上传公共榜…';push(n,t,best)}draw()};
+}
+function pull(){if(!URLB)return;fetch(URLB+'/top?day='+today).then(function(r){return r.json()}).then(function(j){remote=(j.top||[]).map(function(x){return {n:x.name,t:x.team,s:x.score}});draw()}).catch(function(){remote=[];rmsg='公共榜读取失败（没有网络，或者当前页面不允许访问外部服务器）';draw()})}
+function push(n,t,s){fetch(URLB+'/score',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({day:today,name:n,team:t,score:s,dev:devId()})}).then(function(r){return r.json()}).then(function(j){rmsg=j.ok?'已上传公共榜。':'公共榜没有接受这条成绩：'+(j.error||'');pull()}).catch(function(){rmsg='已记到本机榜；公共榜上传失败（没有网络，或者当前页面不允许访问外部服务器）。';draw()})}
+function devId(){var d=null;try{d=localStorage.getItem('lrd_dev')}catch(e){}if(!d){d='d'+Date.now().toString(36)+Math.floor(Math.random()*1e9).toString(36);try{localStorage.setItem('lrd_dev',d)}catch(e){}}return d}
+draw();
+})();
+</script></body></html>

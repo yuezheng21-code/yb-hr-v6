@@ -1,0 +1,1901 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>快转仓现场</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* 单一主题：夜班月台。水泥地 + 纸箱 + 警示黄，一屏竖排：货柜 → 手上 → 托盘 */
+  color-scheme: dark;
+  --floor:#1d2024;
+  --steel:#2c3138;
+  --steel-hi:#3d444d;
+  --ink:#f1f3f5;
+  --muted:#9aa3ad;
+  --hazard:#ffc21a;
+  --card:#c79a63;
+  --card-dk:#a87c48;
+  --ok:#43d17c;
+  --bad:#ff5b4d;
+  --paper:#f4f4f1;
+  --ctn:#1f7a54;
+  --display:"Saira Condensed","DIN Condensed","Arial Narrow",sans-serif;
+  --body:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--floor);color:var(--ink);font-family:var(--body);font-size:14px;
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;overflow:hidden}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--hazard);outline-offset:2px}
+
+#app{position:relative;height:100%;max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:8px;padding:8px 12px 10px}
+
+/* HUD */
+#hud{display:flex;align-items:center;gap:10px;flex:0 0 auto}
+#hud .cell{display:flex;flex-direction:column;line-height:1.1}
+#hud .k{font-size:10px;color:var(--muted);letter-spacing:.05em}
+#hud .v{font-family:var(--display);font-weight:800;font-size:22px;font-variant-numeric:tabular-nums}
+#hud .grow{flex:1;min-width:0}
+#hudCtn{font-size:15px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hudTime.over{color:var(--bad)}
+#hudCombo{color:var(--hazard)}
+#mute{width:34px;height:34px;border-radius:8px;background:var(--steel);font-size:12px;color:var(--muted)}
+
+/* 月台 + 货柜 */
+#dock{position:relative;flex:1 1 0;min-height:200px;display:flex;flex-direction:column}
+#frame{position:relative;flex:1;border:7px solid var(--ctn);border-bottom-width:10px;border-radius:4px;
+  background:repeating-linear-gradient(90deg,#15171a 0 10px,#1b1e22 10px 20px);overflow:hidden;
+  box-shadow:inset 0 14px 22px rgba(0,0,0,.6)}
+#frame::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;z-index:5;
+  background:repeating-linear-gradient(135deg,var(--hazard) 0 8px,#111 8px 16px);opacity:.9;
+  -webkit-mask:linear-gradient(90deg,#000 0 14%,transparent 14% 86%,#000 86%);mask:linear-gradient(90deg,#000 0 14%,transparent 14% 86%,#000 86%)}
+#ctn{position:absolute;inset:10px 4px 0 4px;display:flex;gap:3px;align-items:stretch}
+#ctn.slide{animation:slidein .28s ease-out}
+@keyframes slidein{from{transform:scale(.9);opacity:.5}to{transform:none;opacity:1}}
+.col{flex:1;min-width:0;display:flex;flex-direction:column-reverse;gap:2px}
+.box{position:relative;display:block;width:100%;border-radius:2px;overflow:hidden;
+  background:linear-gradient(180deg,var(--card),var(--card-dk));box-shadow:inset 0 0 0 1px rgba(60,35,10,.45)}
+.box.t1{--card:#d2a56d;--card-dk:#b3864f}
+.box.t2{--card:#b98b55;--card-dk:#9b7140}
+.box::before{content:"";position:absolute;left:0;right:0;top:46%;height:8%;background:rgba(235,215,170,.35)}
+.box .lab{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  min-width:34px;padding:1px 4px;border-radius:1px;font-family:var(--display);font-weight:800;color:#111;line-height:1;
+  box-shadow:0 1px 0 rgba(0,0,0,.35)}
+.box .lab b{font-size:13px;letter-spacing:.02em}
+.box .lab i{display:none;font-style:normal;font-size:12px;font-weight:600}
+.box .lab.dark{color:#fff}
+.box .lab.flip{transform:rotate(180deg)}
+.box .lab.exp{background:#fff;border:1.5px solid #111}
+.box .lab.exp::after{content:"";display:block;width:26px;height:4px;margin-top:1px;
+  background:repeating-linear-gradient(90deg,#111 0 1px,#fff 1px 3px)}
+.box .wl{position:absolute;right:8%;bottom:10%;width:26%;height:26%;background:#f3f3ee;
+  background-image:repeating-linear-gradient(90deg,#333 0 1px,transparent 1px 3px);background-size:100% 40%;background-repeat:no-repeat;background-position:0 70%}
+.box.dmg{clip-path:polygon(0 8%,18% 0,52% 6%,100% 0,96% 44%,100% 100%,60% 96%,22% 100%,0 92%,5% 50%)}
+.box.dmg .rip{position:absolute;left:14%;top:10%;width:52%;height:58%;background:#3a2412;
+  clip-path:polygon(0 30%,35% 0,55% 38%,100% 22%,70% 62%,90% 100%,40% 74%,12% 96%,26% 55%)}
+.box.out{animation:out .14s ease-in forwards}
+@keyframes out{to{transform:scale(.3);opacity:0}}
+.box.no{animation:shake .25s}
+@keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+
+#chip{position:absolute;left:8px;top:14px;z-index:6;font-size:11px;background:rgba(0,0,0,.72);color:var(--ink);padding:3px 7px;border-radius:10px}
+
+/* 柜门 */
+#doors{position:absolute;inset:0;z-index:8;display:flex;pointer-events:none}
+#doors .dr{flex:1;background:linear-gradient(90deg,rgba(0,0,0,.18),transparent 20%,transparent 80%,rgba(0,0,0,.22)),var(--ctn);
+  border:1px solid rgba(0,0,0,.4);transition:transform .55s cubic-bezier(.6,0,.3,1);position:relative}
+#doors .dr::before,#doors .dr::after{content:"";position:absolute;top:0;bottom:0;width:5px;background:#c9ced3;box-shadow:1px 0 0 rgba(0,0,0,.4)}
+#doors .dr::before{left:24%}#doors .dr::after{left:70%}
+#doors.open .dr:first-child{transform:translateX(-102%)}
+#doors.open .dr:last-child{transform:translateX(102%)}
+#doorNo{position:absolute;right:8%;top:16%;z-index:2;font-family:var(--display);font-weight:800;font-size:19px;color:#fff;text-align:right;line-height:1.15;
+  background:var(--ctn);padding:2px 5px}
+#doorNo small{display:block;font-size:11px;font-weight:600;opacity:.85}
+
+/* 拉紧带 */
+#strap{position:absolute;inset:0;z-index:7;display:none;align-items:center;justify-content:center;
+  background:
+   linear-gradient(to top right,transparent calc(50% - 5px),#1c8f86 calc(50% - 5px),#1c8f86 calc(50% + 5px),transparent calc(50% + 5px)),
+   linear-gradient(to top left,transparent calc(50% - 5px),#b5432f calc(50% - 5px),#b5432f calc(50% + 5px),transparent calc(50% + 5px))}
+#strap.on{display:flex}
+#strap span{background:var(--hazard);color:#111;font-weight:700;padding:8px 14px;border-radius:6px;box-shadow:0 3px 0 #9a7400}
+
+/* 手上 */
+#hand{flex:0 0 78px;display:flex;align-items:center;gap:8px;background:var(--steel);border-radius:10px;padding:8px 12px}
+#held{flex:0 0 104px;height:62px;border:2px dashed var(--steel-hi);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
+#held.has{border:0}
+#held .box{height:100%}
+#held .box .lab{min-width:60px;padding:3px 7px;left:22%!important;top:16%!important}
+#held .box .lab b{font-size:22px}
+#held .box .lab i{display:block}
+#held .box .lab.exp::after{width:48px;height:7px}
+#held.pop .box{animation:pop .16s ease-out}
+@keyframes pop{from{transform:scale(.5)}to{transform:none}}
+#hint{flex:1;min-width:0;font-size:13px;line-height:1.35}
+#hint.bad{color:var(--bad);font-weight:600}
+#hint.good{color:var(--ok);font-weight:600}
+#hint small{display:block;color:var(--muted);font-size:11.5px;font-weight:400}
+
+/* 托盘 */
+#slots{flex:0 0 auto;display:grid;gap:6px}
+.slot{position:relative;height:70px;border-radius:8px;background:var(--steel);border:2px solid var(--steel-hi);
+  display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:4px 4px 5px;overflow:hidden}
+.slot .code{font-family:var(--display);font-weight:800;font-size:21px;line-height:1;display:flex;align-items:center;gap:5px}
+.slot .dot{width:10px;height:10px;border-radius:2px;display:inline-block}
+.slot .stk{display:grid;grid-template-columns:repeat(4,11px);grid-auto-rows:8px;gap:2px;direction:ltr}
+.slot .stk s{background:rgba(255,255,255,.09);border-radius:1px}
+.slot .stk s.f{background:var(--card)}
+.slot .pal{width:58px;height:5px;background:#8a6a3f;border-radius:1px;box-shadow:0 2px 0 -1px #5b4426}
+.slot .sum{position:absolute;right:4px;bottom:2px;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.slot.sp .code{font-family:var(--body);font-size:14px;font-weight:700}
+.slot.sp .note{font-size:10.5px;color:var(--muted)}
+.slot.full{border-color:var(--hazard);animation:pulse .7s infinite alternate}
+.slot.full::after{content:"满板 · 点我打膜";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(255,194,26,.93);color:#111;font-weight:800;font-size:12.5px}
+.slot.wrap::after{content:"打膜中…";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  background:repeating-linear-gradient(115deg,rgba(255,255,255,.75) 0 6px,rgba(220,235,245,.9) 6px 12px);color:#111;font-weight:800;font-size:13px}
+@keyframes pulse{to{box-shadow:0 0 0 3px rgba(255,194,26,.35)}}
+.slot.hit{animation:hit .18s}
+@keyframes hit{50%{transform:translateY(3px)}}
+.slot.miss{animation:shake .25s;border-color:var(--bad)}
+.float{position:absolute;z-index:20;font-family:var(--display);font-weight:800;font-size:20px;pointer-events:none;animation:float .7s ease-out forwards}
+.float.p{color:var(--ok)}.float.n{color:var(--bad)}
+@keyframes float{to{transform:translateY(-34px);opacity:0}}
+
+/* 弹层 */
+#screen{position:absolute;inset:0;z-index:30;background:rgba(12,13,15,.78);display:none;align-items:center;justify-content:center;padding:14px}
+#screen.on{display:flex}
+#sheet{width:100%;max-height:100%;overflow-y:auto;background:var(--steel);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;border-top:5px solid var(--hazard)}
+#sheet h1{font-size:26px;font-weight:800;letter-spacing:.04em;text-wrap:balance}
+#sheet h2{font-size:18px;font-weight:700;text-wrap:balance}
+#sheet p{line-height:1.55;color:#d7dce1}
+#sheet .tip{border-left:3px solid var(--hazard);padding-left:9px;font-size:13.5px}
+.btn{display:block;width:100%;padding:12px;border-radius:8px;background:var(--hazard);color:#111;font-weight:800;font-size:16px;box-shadow:0 3px 0 #9a7400}
+.btn:active{transform:translateY(2px);box-shadow:0 1px 0 #9a7400}
+.btn.alt{background:var(--steel-hi);color:var(--ink);box-shadow:0 3px 0 #1a1d21}
+.row{display:flex;gap:8px}.row .btn{flex:1}
+.paper{background:var(--paper);color:#151515;border-radius:3px;padding:12px;font-size:13px;display:flex;flex-direction:column;gap:8px;box-shadow:0 2px 0 rgba(0,0,0,.4)}
+.paper .hd{font-weight:700;font-size:12.5px;line-height:1.5}
+.paper .bc{height:18px;width:120px;background:repeating-linear-gradient(90deg,#111 0 2px,transparent 2px 3px,#111 3px 4px,transparent 4px 7px,#111 7px 10px,transparent 10px 12px)}
+.paper table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.paper th{background:#8d8d8d;color:#fff;font-weight:600;padding:4px 6px;text-align:left;border:1px solid #333}
+.paper td{padding:5px 6px;border:1px solid #333}
+.paper td.n,.paper th.n{text-align:right}
+.paper tr.pickable{cursor:pointer}
+.paper td .pk{display:inline-block;padding:2px 8px;border-radius:10px;background:#111;color:#fff;font-size:11.5px}
+.paper tr.diff td{background:#ffd7d2}
+.seal{display:flex;align-items:center;justify-content:center;gap:0;padding:14px 0;background:var(--ctn);border-radius:6px}
+.seal .head{background:#2faa5e;color:#fff;font-family:var(--display);font-weight:800;padding:8px 6px;border-radius:3px;writing-mode:vertical-rl;font-size:12px}
+.seal .bolt{width:34px;height:9px;background:#2faa5e}
+.seal .tag{background:#fff;color:#111;font-family:var(--display);font-weight:800;font-size:25px;letter-spacing:.08em;padding:6px 10px;border:3px solid #2faa5e;border-radius:3px}
+.docno{font-family:var(--display);font-weight:800;font-size:25px;letter-spacing:.08em;background:var(--paper);color:#111;padding:6px 10px;border-radius:3px;text-align:center}
+.lbl{font-size:11.5px;color:var(--muted);margin-bottom:3px}
+.stars{font-size:34px;letter-spacing:6px;color:var(--hazard);text-align:center;line-height:1}
+.stars s{text-decoration:none;color:var(--steel-hi)}
+.tally{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-variant-numeric:tabular-nums}
+.tally dd{text-align:right;font-family:var(--display);font-weight:800;font-size:17px}
+.tally .tot{border-top:1px solid var(--steel-hi);padding-top:6px;font-size:16px}
+.tally dd.tot{font-size:24px;color:var(--hazard)}
+.verdict.good{color:var(--ok)}.verdict.bad{color:var(--bad)}
+
+/* 三人一组 + SOP 步骤 */
+#held{flex-basis:88px!important}
+#crew{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
+#crew span{background:var(--floor);padding:3px 7px;border-radius:10px;white-space:nowrap}
+#crew span.w{color:#111;background:var(--hazard);font-weight:700}
+.box .lab.lg b{font-size:11.5px}
+#held .box .lab.lg{left:6%!important}
+#held .box .lab.lg b{font-size:17px}
+.slot .stk s.m{outline:1px solid #fff}
+.slot .code.lg{font-size:15.5px}
+.slot.icp{border-color:var(--bad)}
+.slot.icp .code{color:var(--bad)}
+.alert{border:2px solid var(--bad);border-radius:6px;padding:8px 10px;color:#ffd9d5!important;font-size:13.5px}
+.paper tr.circled td{box-shadow:inset 0 2px 0 #d5281b,inset 0 -2px 0 #d5281b;color:#b5180d;font-weight:700}
+.btn:disabled{opacity:.45;box-shadow:none}
+.steps{display:flex;flex-direction:column;gap:8px}
+.btn.step{text-align:left;padding:10px 12px;font-size:15px}
+.btn small{display:block;font-size:11.5px;font-weight:400;color:var(--muted)}
+.donelist{list-style:none;display:flex;flex-direction:column;gap:2px;color:var(--ok);font-size:13.5px}
+.tally dt{font-size:13px}
+
+/* 分货标不统一：白色小标、马克笔手写 */
+.box .lab.s1{background:#fff;border:1px solid #333;min-width:0;padding:1px 3px 2px}
+.box .lab.s1 b{font-size:10.5px;font-weight:600}
+.box .lab.s1::after{content:"";display:block;width:22px;height:3px;margin-top:1px;background:repeating-linear-gradient(90deg,#111 0 1px,#fff 1px 3px)}
+.box .lab.s2{background:none;box-shadow:none;color:#17130f;transform:rotate(-7deg);min-width:0}
+.box .lab.s2.flip{transform:rotate(173deg)}
+.box .lab.s2 b{font-family:"Bradley Hand","Segoe Print","Comic Sans MS","Kaiti SC",cursive;font-size:15px;font-style:italic;letter-spacing:0}
+.box .lab.s2 i{font-family:"Bradley Hand","Segoe Print","Comic Sans MS",cursive}
+#held .box .lab.s1 b{font-size:15px}
+#held .box .lab.s1::after{width:44px;height:6px}
+#held .box .lab.s2 b{font-size:24px}
+
+/* 3D 版：货柜和托盘都在画布里 */
+#frame{border:0!important;border-radius:10px;box-shadow:none!important;background:var(--floor)!important}
+#frame::before{display:none}
+#gl{display:block;width:100%;height:100%;touch-action:manipulation}
+#chip{top:8px!important}
+#strap{background:none!important}
+#slots{display:none!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-height:600px){.slot{height:60px}#hand{flex-basis:66px}#held{height:52px}}
+/* 仓内作业 */
+.wpanel{display:flex;flex-direction:column;gap:6px;max-height:36vh;overflow-y:auto}
+.wrow{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.ptile,.ltile,.tok{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:5px 7px;border-radius:7px;background:var(--steel);border:2px solid var(--steel-hi);min-width:78px}
+.ptile b,.ltile b,.tok b{font-family:var(--display);font-weight:800;font-size:15px;color:#111;padding:0 4px;border-radius:2px;line-height:1.2}
+.ptile i,.ltile i,.tok i{font-style:normal;font-size:11px;color:var(--muted)}
+.ptile.on,.ltile.on,.tok.on{border-color:var(--hazard);box-shadow:0 0 0 2px rgba(255,194,26,.35)}
+.ltile.ok{opacity:.6}.ltile.x{opacity:.45;text-decoration:line-through}
+.tok{min-width:56px;padding:3px 5px}.tok i{color:#111;font-weight:700}
+.wbtn{padding:6px 10px;border-radius:7px;background:var(--steel-hi);font-size:12.5px;font-weight:700}
+.wbtn.hz{background:var(--hazard);color:#111}
+.wmeta{font-size:12px;color:var(--muted)}
+.wbox{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;width:100%;height:100%;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(60,35,10,.45)}
+.wbox b{font-family:var(--display);font-weight:800;font-size:18px;color:#111;padding:0 6px;border-radius:2px}
+.wbox i{font-style:normal;font-size:12px;font-weight:700;color:#111}
+.lvls{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.lv{display:flex;gap:6px;align-items:center;text-align:left;padding:7px 8px;border-radius:7px;background:var(--steel-hi);font-size:12px;line-height:1.25}
+.lv b{font-family:var(--display);font-size:18px;color:var(--hazard);min-width:16px}
+.lbl{font-size:12px;color:var(--muted)}
+.pda{background:#1a1e22;border:3px solid #444;border-radius:14px;padding:12px;font-family:var(--display);display:flex;flex-direction:column;gap:6px}
+.pdah{font-size:13px;color:#8fd18a}.pdal{font-size:22px;color:#e8f5e6}.pdal b{color:#ffc21a}.pdas{font-family:var(--body);font-size:12px;color:var(--muted)}
+.chat{display:flex;flex-direction:column;gap:6px;background:#ededed;border-radius:8px;padding:10px;max-height:46vh;overflow-y:auto}
+.msg{align-self:flex-start;max-width:88%}.msg span{font-size:11px;color:#777}.msg p{background:#fff;color:#111!important;border-radius:6px;padding:6px 9px;font-size:13.5px;line-height:1.4}
+body.wh #slots{display:block!important}
+body.wh #chip{display:none}
+</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="hall.css">
+<script src="symbols.js"></script>
+<script src="warehouse-detail.js"></script>
+<script src="hall.js"></script>
+<script src="terminal-art.js"></script>
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="cell grow"><span class="k" id="hudName">第 1 柜</span><span class="v" id="hudCtn">—</span></div>
+    <div class="cell"><span class="k">两小时时限</span><span class="v" id="hudTime">0:00</span></div>
+    <div class="cell"><span class="k">连击</span><span class="v" id="hudCombo">0</span></div>
+    <div class="cell"><span class="k">得分</span><span class="v" id="hudScore">0</span></div>
+    <button id="hallBtn" aria-label="仓图与载荷牌">仓图</button>
+    <button id="mute" aria-label="声音开关">声音</button>
+  </header>
+
+  <section id="dock" aria-label="货柜">
+    <div id="frame">
+      <canvas id="gl" aria-label="月台 3D 画面：点箱子拿货，点托盘放货"></canvas>
+      <nav id="rackLens" hidden aria-label="货架视角">
+        <button data-side="0" aria-pressed="true">全景</button>
+        <button data-side="-1" aria-label="左侧货架 01 到 04">01–04</button>
+        <button data-side="1" aria-label="右侧货架 05 到 08">05–08</button>
+      </nav>
+      <div id="chip"></div>
+      <button id="strap"><span>点一下，解开拉紧带</span></button>
+    </div>
+  </section>
+
+  <section id="hand" aria-label="手上的箱子">
+    <div id="held">空手</div>
+    <div id="hint"></div>
+    <div id="crew" aria-label="两名工人"></div>
+  </section>
+
+  <section id="slots" aria-label="托盘"></section>
+
+  <div id="screen"><div id="sheet"></div></div>
+</div>
+
+<script src="three.min.js"></script>
+<script src="fx.js"></script>
+<script src="chars.js"></script>
+<script src="sfx.js"></script>
+<script>
+(function(){
+"use strict";
+if(window.THREE&&!THREE.__srgbCT){(function(){var _CT=THREE.CanvasTexture;THREE.CanvasTexture=function(a,b,c,d,e,f,g,h,i){var x=new _CT(a,b,c,d,e,f,g,h,i);x.encoding=THREE.sRGBEncoding;x.anisotropy=4;return x};THREE.__srgbCT=1})()}
+var $=function(s){return document.querySelector(s)};
+var EMB=window.parent!==window;function goHub(w){try{window.parent.postMessage({go:w||'hub'},'*')}catch(e){}}
+function R(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+function pick(a){return a[R(0,a.length-1)]}
+function shuffle(a){for(var i=a.length-1;i>0;i--){var j=R(0,i),t=a[i];a[i]=a[j];a[j]=t}return a}
+
+var NUM={HAJ1:'38350',WRO5:'02977',LEJ3:'39171',DTM1:'59360',DTM2:'44128',BER8:'12529',KSF7:'34466',XPO1:'12681',DTM9:'59454',LEJ1:'04435',
+  'RF-2041':'08440','RF-2014':'08923','RF-2047':'55764','RF-2074':'09846','RF-3108':'46317','RF-3180':'05184'};
+var FBA=['HAJ1','WRO5','LEJ3','DTM1','DTM2','BER8','KSF7','XPO1','DTM9','LEJ1'];
+var PAL=['#ff8a1f','#2fbf5b','#ff7fa3','#36a9e8','#ffd21f','#8a55e6'];
+var SKUC='#f1f1ea';
+var CTNC=['#1f7a54','#8b3a2b','#1f4f8a','#5a5f66'];
+var CAP=8;
+
+var LEVELS=[
+ {name:'新手柜',codes:['HAJ1','WRO5','LEJ3'],cols:4,high:4,faces:2,spb:1.8,hp:2.8,err:0,dmg:0,stray:0,exp:0,icpt:0,flip:0,messy:0,sealBad:false,diff:0,strap:false,
+  tip:'你是驻仓领班，带小李和老周，三人一组，一条柜限时两小时。他们自己会搬货，你也动手：点每一摞最上面的箱子，再点对应托盘。满板的托盘只有你能打膜。'},
+ {name:'箱规不一，分货标不统一',vary:1,mixlab:1,codes:['HAJ1','WRO5','LEJ3','DTM2'],cols:5,high:4,faces:3,spb:1.6,hp:2.7,err:0,dmg:4,stray:0,exp:0,icpt:0,flip:.3,messy:0,sealBad:false,diff:0,strap:false,
+  tip:'这柜的分货标五花八门：彩色贴、白色小标、马克笔手写，不能只认颜色，要看字。箱规也不一样，大箱在托盘上占两格，放不下就先打膜。压坏的箱子工人不碰，你来放「异常区」。'},
+ {name:'巡查混托',vary:1,mixlab:1,codes:['HAJ1','WRO5','LEJ3','BER8'],cols:5,high:4,faces:3,spb:1.5,hp:2.6,err:.1,dmg:3,stray:0,exp:6,icpt:0,flip:.35,messy:0,sealBad:false,diff:0,strap:false,
+  tip:'一托只能一个目的仓。工人会放错板，托盘上出现颜色不对、带白边的箱子，空手点一下那块板把它挑出来。混托打了膜出库要扣分。UPS / DHL 面单进「快递笼」。'},
+ {name:'拦截单',vary:1,mixlab:1,codes:['HAJ1','WRO5','DTM1','DTM2','BER8'],cols:5,high:4,faces:3,spb:1.5,hp:2.5,err:.1,dmg:3,stray:0,exp:6,icpt:3,flip:.35,messy:0,sealBad:true,diff:0,strap:true,
+  tip:'这柜有拦截单。工人不认识拦截票，会把它码到正常托盘上，托盘上斜条纹的箱子就是，挑出来会自动进「拦截区」。DTM1 和 DTM2 的彩色贴同色，混了也是斜条纹。'},
+ {name:'海外仓入仓柜',sku:true,vary:1,codes:['RF-2041','RF-2014','RF-2047','RF-2074','RF-3108','RF-3180'],cols:5,high:4,faces:3,spb:1.5,hp:2.5,err:.12,dmg:4,stray:0,exp:0,icpt:0,flip:.3,messy:0,sealBad:false,diff:-1,strap:false,
+  tip:'海外仓入仓，按产品代码分板。标签全是白的，只能看字。小数目要逐件点清，拆完对数，单据和实收可能对不上。'},
+ {name:'旺季乱柜',vary:1,mixlab:1,codes:['HAJ1','WRO5','LEJ3','DTM1','DTM2'],cols:5,high:5,faces:4,spb:1.3,hp:2.3,err:.15,dmg:6,stray:5,exp:8,icpt:4,flip:.45,messy:1,sealBad:null,diff:null,strap:true,
+  tip:'混箱严重，两小时很紧。里面有不在分货单上的代码，是串货，放「异常区」。拦截、混托、封条、数量都可能出问题。'},
+ {mode:'put',rule:'wms',name:'上架 · PDA 指定库位',codes:['HAJ1','WRO5','LEJ3','DTM2'],pallets:7,pre:5,phantom:2,err:.15,hp:2.4,spb:4.5},
+ {mode:'out',instr:'paper',veh:'trailer',stops:1,name:'拣货装车 · 13.6 米挂车',codes:['DTM2','HAJ1','LEJ3','WRO5','BER8'],err:.12,hp:2.2,spb:3.0},
+ {mode:'put',rule:'zone',name:'上架 · 按目的地分区',codes:['HAJ1','WRO5','LEJ3','DTM1','BER8'],err:.15,hp:2.2,spb:4.5},
+ {mode:'out',instr:'pda',veh:'box',stops:3,name:'多点配送 · 7.5 吨箱货',codes:['RF-2041','RF-3108','RF-8810','RF-6616','RF-7730'],err:.1,hp:2.2,spb:3.4},
+ {mode:'put',rule:'sku',sku:true,name:'上架 · SKU 固定库位',codes:['RF-2041','RF-2014','RF-2047','RF-2074'],err:.15,hp:2.2,spb:4.5},
+ {mode:'out',instr:'wechat',veh:'ctn',stops:1,name:'回装集装箱 · 微信指令',codes:['HAJ1','DTM2','LEJ3','WRO5','BER8'],err:.12,hp:2.2,spb:3.4}
+];
+function cfgOf(n){
+  var c;
+  if(n<LEVELS.length){c=Object.assign({},LEVELS[n])}
+  else{
+    var k=n-LEVELS.length+1;
+    var rest=shuffle(FBA.filter(function(x){return x!=='DTM1'&&x!=='DTM2'})).slice(0,3);
+    c={name:'加班柜 +'+k,vary:1,mixlab:1,codes:['DTM1','DTM2'].concat(rest),cols:5,high:5,faces:4,spb:Math.max(1.0,1.25-k*0.05),hp:2.2,err:Math.min(.25,.15+k*.02),
+       dmg:6,stray:5,exp:8,icpt:4,flip:.5,messy:1,sealBad:null,diff:null,strap:Math.random()<.6,tip:'通关后的加班柜，时间越来越紧，工人越来越累，错得更多。'};
+    shuffle(c.codes);
+  }
+  if(c.sealBad===null)c.sealBad=Math.random()<.4;
+  if(c.diff===null)c.diff=pick([0,1,-1]);
+  return c;
+}
+
+var S=null,levelIdx=0,best={};
+try{best=JSON.parse(localStorage.getItem('kzcg_best3')||'{}')||{}}catch(e){best={}}
+function saveBest(){try{localStorage.setItem('kzcg_best3',JSON.stringify(best))}catch(e){}}
+
+/* ---------- 声音 ---------- */
+var AC=null,muted=false;
+function charUp(figs){try{if(!window.LRDCHAR||!window.LRDFX||LRDFX.get()==='low')return;LRDCHAR.load('worker.js');LRDCHAR.ready(function(){figs.forEach(function(g,i){if(g.userData.sk)return;
+  var c=LRDCHAR.make({vest:i?0xb6e22e:0xff7a1a,hat:i?0x2f6fd0:0xd03a2f,skin:i+1});g.children.forEach(function(ch){if(ch!==g.userData.cb)ch.visible=false});c.obj.scale.setScalar(1.25/LRDCHAR.H);g.add(c.obj);g.userData.sk=c})})}catch(e){}}
+function charAnim(figs){var now=performance.now();figs.forEach(function(g){var c=g.userData.sk;if(!c)return;var dt=Math.min(.05,(now-(c.t||now))/1000);c.t=now;var lp=g.userData.lp,v=0;if(lp&&dt>0)v=Math.hypot(g.position.x-lp.x,g.position.z-lp.z)/dt;g.userData.lp={x:g.position.x,z:g.position.z};LRDCHAR.update(c,dt,v*.9,g.userData.cb.visible)})}
+function beep(f,d,type,v){
+  if(muted)return;
+  if(window.LRDSFX){LRDSFX.play(type==='sawtooth'?(f<100?'clank':'err'):f>=850?'good':f>=700?'scan':f>=450?'pick':'drop');return}
+  try{
+    AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+    if(AC.state==='suspended')AC.resume();
+    var o=AC.createOscillator(),g=AC.createGain();
+    o.type=type||'square';o.frequency.value=f;g.gain.value=v||.04;
+    g.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+(d||.08));
+    o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+(d||.08));
+  }catch(e){}
+}
+$('#hallBtn').onclick=function(){var kind=Q?Q.places[0].kind:'dock';
+  var choose=kind==='rack'&&Q.phase==='play'&&WV.getView()==='rack';
+  Hall.show(kind,null,choose?function(id){
+    if(Q&&Q.phase==='play'&&WV.getView()==='rack')whTapPlace(plById(id))
+  }:null,V.ren)};
+$('#mute').addEventListener('click',function(){muted=!muted;if(window.LRDSFX)LRDSFX.set(!muted);this.textContent=muted?'静音':'声音'});
+
+/* ---------- 生成一柜 ---------- */
+function build(cfg){
+  var faces=[],all=[];
+  var w=cfg.codes.map(function(){return R(2,6)});
+  var wsum=w.reduce(function(a,b){return a+b},0);
+  function wpick(){var r=Math.random()*wsum;for(var i=0;i<w.length;i++){r-=w[i];if(r<=0)return cfg.codes[i]}return cfg.codes[0]}
+  var base=100/(cfg.high+0.25);
+  for(var f=0;f<cfg.faces;f++){
+    var cols=[];
+    for(var c=0;c<cfg.cols;c++){
+      var n=cfg.high-(Math.random()<(cfg.messy?.6:.3)?R(1,cfg.messy?2:1):0);
+      var cur=wpick(),col=[],fill=0,target=100*(cfg.messy?.68+Math.random()*.3:.84+Math.random()*.14);
+      col.w=(cfg.vary&&!cfg.sku)?(.85+Math.random()*.4):1;
+      for(var i=0;cfg.vary?true:i<n;i++){
+        if(Math.random()>.6)cur=wpick();
+        var r=Math.random(),size=1,hh=base*(0.84+Math.random()*0.15);
+        if(cfg.vary){
+          if(r<.2){size=2;hh=base*(1.25+Math.random()*.2)}else if(r<.5){hh=base*(.6+Math.random()*.12)}
+          if(fill+hh>target)break;fill+=hh;
+        }
+        var b={code:cur,kind:'ok',flip:Math.random()<cfg.flip,h:hh,size:size,ls:cfg.mixlab?pick([0,0,1,2]):0,
+               tilt:cfg.messy?R(-4,4):0,tone:R(0,2),lx:cfg.sku?R(3,10):R(5,24),ly:size===2?R(20,55):R(12,42)};
+        col.push(b);all.push(b);
+      }
+      cols.push(col);
+    }
+    faces.push(cols);
+  }
+  var pool=shuffle(all.slice()),p=0,a;
+  var others=FBA.filter(function(x){return cfg.codes.indexOf(x)<0});
+  for(a=0;a<cfg.dmg&&p<pool.length;a++,p++)pool[p].kind='dmg';
+  for(a=0;a<cfg.stray&&p<pool.length;a++,p++){pool[p].kind='stray';pool[p].code=pick(others)}
+  for(a=0;a<cfg.exp&&p<pool.length;a++,p++){pool[p].kind='exp';pool[p].code=pick(['UPS','DHL'])}
+  var icpt=null;
+  if(cfg.icpt){
+    var cnt={};all.forEach(function(b){if(b.kind==='ok')cnt[b.code]=(cnt[b.code]||0)+1});
+    var ic=cfg.codes.slice().sort(function(x,y){return (cnt[y]||0)-(cnt[x]||0)})[0];
+    var cs=shuffle(all.filter(function(b){return b.kind==='ok'&&b.code===ic})).slice(0,cfg.icpt);
+    if(cs.length){var inum=String(R(60000,99999));cs.forEach(function(b){b.kind='icpt';b.num=inum});icpt={code:ic,num:inum,n:cs.length}}
+  }
+
+  var actual={},expN=0;
+  cfg.codes.forEach(function(k){actual[k]=0});
+  all.forEach(function(b){if(b.kind==='ok'||b.kind==='dmg'||b.kind==='icpt')actual[b.code]++;else if(b.kind==='exp')expN++});
+  var manifest=Object.assign({},actual),diffCode=null;
+  if(cfg.diff){
+    var cand=cfg.codes.filter(function(k){return actual[k]>2});
+    if(cand.length){diffCode=pick(cand);manifest[diffCode]=actual[diffCode]-cfg.diff}
+  }
+  var colors={},pal=shuffle(PAL.slice());
+  cfg.codes.forEach(function(k,i){colors[k]=cfg.sku?SKUC:pal[i%pal.length]});
+  if(colors.DTM1&&colors.DTM2)colors.DTM2=colors.DTM1;
+
+  var sealDoc='HD'+R(1000000,9999999),sealReal=sealDoc;
+  if(cfg.sealBad){
+    var swap={'0':'8','1':'7','2':'3','3':'8','4':'9','5':'6','6':'5','7':'1','8':'3','9':'4'};
+    var pos=R(4,8);sealReal=sealDoc.slice(0,pos)+swap[sealDoc[pos]]+sealDoc.slice(pos+1);
+  }
+  var slots=cfg.codes.map(function(k){return {id:k,n:0,total:0,wrap:false,mixed:[]}});
+  if(icpt)slots.push({id:'ICP',n:0,total:0,sp:true,mixed:[]});
+  if(cfg.exp)slots.push({id:'EXP',n:0,total:0,sp:true,mixed:[]});
+  if(cfg.dmg||cfg.stray)slots.push({id:'EXC',n:0,total:0,sp:true,mixed:[]});
+
+  var mTotal=expN;cfg.codes.forEach(function(k){mTotal+=manifest[k]});
+  return {cfg:cfg,faces:faces,face:0,total:all.length,left:all.length,actual:actual,manifest:manifest,expN:expN,mTotal:mTotal,
+    diffCode:diffCode,colors:colors,sealDoc:sealDoc,sealReal:sealReal,slots:slots,hand:null,icpt:icpt,
+    helpers:[{name:'小李',box:null,t:1.2,st:'待命'},{name:'老周',box:null,t:2.2,st:'待命'}],
+    ctnNo:pick(['LRDU','RHFU','KLNU','NHFU'])+' '+R(100000,999999)+' '+R(0,9),cust:'RF'+R(600,699),
+    ctnColor:pick(CTNC),time:Math.round(all.length*cfg.spb+8),time0:Math.round(all.length*cfg.spb+8),over:0,score:0,combo:0,maxCombo:0,done:0,mine:0,wrong:0,fixed:0,mixedOut:0,
+    phase:'intro',ph:null,log:{seal:0,count:0,timeBonus:0,photo:0,empty:0,left:0}};
+}
+
+/* ---------- 3D 场景 ---------- */
+var V=null;
+function initV(){
+  var T=window.THREE,cv=$('#gl'),noop=function(){};
+  function stub(){
+    $('#frame').insertAdjacentHTML('beforeend','<p style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center">这台设备打不开 3D 画面（WebGL 不可用）。</p>');
+    return {setAlt:noop,level:noop,removeBox:noop,wobble:noop,pallets:noop,sync:noop,doors:noop,strap:noop,miss:noop,xy:function(){return null},pt:noop};
+  }
+  if(!T)return stub();
+  var ren;try{ren=new T.WebGLRenderer({canvas:cv,antialias:true})}catch(e){return stub()}
+  ren.setPixelRatio(Math.min(window.devicePixelRatio||1,2));ren.outputEncoding=T.sRGBEncoding;ren.toneMapping=T.ACESFilmicToneMapping;ren.toneMappingExposure=1.0;ren.shadowMap.enabled=true;ren.shadowMap.type=T.PCFSoftShadowMap;
+  var scene=new T.Scene();scene.background=function(){var c=document.createElement('canvas');c.width=4;c.height=256;var g=c.getContext('2d'),gr=g.createLinearGradient(0,0,0,256);gr.addColorStop(0,'#2a4268');gr.addColorStop(.55,'#14223a');gr.addColorStop(1,'#0b1220');g.fillStyle=gr;g.fillRect(0,0,4,256);var tx=new T.CanvasTexture(c);tx.encoding=T.sRGBEncoding;return tx}();
+  var cam=new T.PerspectiveCamera(40,1,.1,60);cam.position.set(0,8.5,8.2);cam.lookAt(0,0,.81);
+  var FX=null,fxN=0;try{FX=window.LRDFX&&LRDFX.make(ren,scene,cam,{bloom:.1,env:.18,thr:.95})}catch(e){FX=null}
+  scene.add(new T.HemisphereLight(0xcfe6ff,0x3a3020,.5));var dl=new T.DirectionalLight(0xfff1d6,.9);dl.position.set(3,8,6);dl.castShadow=true;var shadowSize=FX&&FX.q==='hi'?2048:1024;dl.shadow.mapSize.set(shadowSize,shadowSize);dl.shadow.normalBias=.012;var sc=dl.shadow.camera;sc.left=-7;sc.right=7;sc.top=7;sc.bottom=-7;sc.far=30;dl.shadow.bias=-.0008;scene.add(dl);var rim=new T.DirectionalLight(0x7fb8ff,.45);rim.position.set(-5,4,-6);scene.add(rim);
+  function M(c,o){var m=new T.MeshStandardMaterial({color:c,roughness:.72,metalness:.05});m.color.convertSRGBToLinear();if(o)for(var k in o)m[k]=o[k];return m}
+  function mesh(g,m,x,y,z,p){var o=new T.Mesh(g,m);o.position.set(x,y,z);o.castShadow=g.type!=='PlaneGeometry';o.receiveShadow=true;(p||scene).add(o);return o}
+  function B(w,h,d){return new T.BoxGeometry(w,h,d)}
+
+  var W=3.8,H=2.6,L=2.9,D=.62;
+  var fl=mesh(new T.PlaneGeometry(40,40),M(0x2a2f36),0,0,0);fl.rotation.x=-Math.PI/2;
+  Hall.training(T,scene,true);
+  var yl=M(0xc9a21c);
+  mesh(B(.07,.01,7),yl,-W/2-.3,.006,3.4);mesh(B(.07,.01,7),yl,W/2+.3,.006,3.4);
+  var shell=M(0x1f7a54);
+  mesh(B(.09,H,L),shell,-W/2-.045,H/2,-L/2);mesh(B(.09,H,L),shell,W/2+.045,H/2,-L/2);
+  mesh(B(W+.18,H,.09),shell,0,H/2,-L-.045);
+  mesh(B(W,.05,L),M(0x6b5234),0,.025,-L/2);
+  mesh(B(W+.18,.1,.1),M(0xffc21a),0,H+.05,-.02);
+  var dLp=new T.Group(),dRp=new T.Group();dLp.position.set(-W/2,0,.04);dRp.position.set(W/2,0,.04);scene.add(dLp);scene.add(dRp);
+  mesh(B(W/2,H,.07),shell,W/4,H/2,0,dLp);mesh(B(W/2,H,.07),shell,-W/4,H/2,0,dRp);
+  var rod=M(0xc9ced3);[.5,1.3].forEach(function(x){mesh(B(.05,H,.03),rod,x,H/2,.05,dLp);mesh(B(.05,H,.03),rod,-x,H/2,.05,dRp)});
+  var noC=document.createElement('canvas');noC.width=256;noC.height=96;
+  var noT=new T.CanvasTexture(noC);
+  var noP=mesh(new T.PlaneGeometry(1.5,.56),new T.MeshBasicMaterial({map:noT,transparent:true}),-W/4,H*.7,.07,dRp);
+  var doorT=0,doorA=0;
+  var straps=new T.Group();scene.add(straps);straps.visible=false;
+  var a=Math.atan(H/W),sl=Math.sqrt(W*W+H*H);
+  mesh(B(sl,.09,.03),M(0x1c8f86),0,H/2,.1,straps).rotation.z=a;mesh(B(sl,.09,.03),M(0xb5432f),0,H/2,.12,straps).rotation.z=-a;
+
+  var TONE=['#c79a63','#d2a56d','#b98b55'],sideM=TONE.map(function(c){return M(new T.Color(c).multiplyScalar(.88))}),topM=TONE.map(function(c){return M(c)});
+  var bg=new T.Group();scene.add(bg);
+  topM.forEach(function(m){m.map=Hall.wrap(T,'loose');m.color.setHex(0xffffff)});
+  var boxes=[],tweens=[];
+  var FONT='"Saira Condensed","Arial Narrow","Helvetica Neue",Arial,sans-serif';
+  function faceTex(b,wm,hm){
+    var cw=160,ch=Math.max(44,Math.round(160*hm/wm)),c=document.createElement('canvas');c.width=cw;c.height=ch;
+    var g=c.getContext('2d');
+    g.fillStyle=TONE[b.tone];g.fillRect(0,0,cw,ch);
+    g.globalAlpha=.52;g.drawImage(Hall.wrap(T,'loose').image,0,0,cw,ch);g.globalAlpha=1;
+    g.fillStyle='rgba(240,222,180,.5)';g.fillRect(0,ch*.45,cw,Math.max(6,ch*.09));
+    g.strokeStyle='rgba(60,35,10,.55)';g.lineWidth=4;g.strokeRect(0,0,cw,ch);
+    g.fillStyle='#f3f3ee';var sx=cw*.7,sy=ch*.66,sw=cw*.24,sh=ch*.24;g.fillRect(sx,sy,sw,sh);
+    g.fillStyle='#222';for(var i=0;i<6;i++)g.fillRect(sx+3+i*(sw-6)/6,sy+sh*.45,2,sh*.4);
+    var ls=b.kind==='exp'?3:(b.ls||0),long=b.code.length>4;
+    var fs=Math.min(long?30:44,ch*.5);if(ls===1)fs*=.72;if(ls===2)fs*=1.1;
+    g.font=(ls===2?'italic 700 ':'800 ')+fs+'px '+(ls===2?'"Bradley Hand","Segoe Print","Comic Sans MS",cursive':FONT);
+    var tw=g.measureText(b.code).width,lw=tw+16,lh=fs+(ls===1?14:8);
+    var cx=Math.min(cw-lw/2-5,Math.max(lw/2+5,cw*b.lx/100+lw/2)),cy=Math.min(ch-lh/2-4,Math.max(lh/2+4,ch*b.ly/100+lh/2));
+    g.save();g.translate(cx,cy);if(b.flip)g.rotate(Math.PI);if(ls===2)g.rotate(-.12);
+    var col=b.kind==='stray'?'#ececec':S.colors[b.code];
+    if(ls===0){g.fillStyle=col;g.fillRect(-lw/2,-lh/2,lw,lh);g.fillStyle=col==='#8a55e6'?'#fff':'#111'}
+    else if(ls===1||ls===3){g.fillStyle='#fff';g.fillRect(-lw/2,-lh/2,lw,lh);g.strokeStyle='#222';g.lineWidth=2;g.strokeRect(-lw/2,-lh/2,lw,lh);g.fillStyle='#111';
+      for(i=0;i<8;i++)g.fillRect(-lw/2+6+i*(lw-12)/8,lh/2-7,2,4)}
+    else g.fillStyle='#17130f';
+    g.textAlign='center';g.textBaseline='middle';g.fillText(b.code,0,ls===1?-3:1);g.restore();
+    if(b.kind==='dmg'){
+      g.fillStyle='#3a2412';g.beginPath();
+      [[.12,.3],[.34,.08],[.46,.4],[.72,.24],[.56,.6],[.68,.92],[.38,.72],[.18,.9],[.26,.55]].forEach(function(p,i){g[i?'lineTo':'moveTo'](cw*p[0],ch*p[1])});
+      g.closePath();g.fill();g.strokeStyle='rgba(50,28,8,.8)';g.lineWidth=3;
+      g.beginPath();g.moveTo(0,ch*.2);g.lineTo(cw*.3,ch*.5);g.lineTo(cw*.1,ch);g.moveTo(cw,ch*.1);g.lineTo(cw*.75,ch*.5);g.stroke();
+    }
+    return new T.CanvasTexture(c);
+  }
+  function killBox(o){bg.remove(o);o.geometry.dispose();var m=o.material[4];if(m.map)m.map.dispose();m.dispose()}
+  function level(){
+    while(bg.children.length)killBox(bg.children[0]);
+    boxes=[];tweens=[];
+    shell.color.set(S.ctnColor).convertSRGBToLinear();
+    var g=noC.getContext('2d');g.clearRect(0,0,256,96);g.fillStyle='#fff';g.textAlign='right';
+    g.font='800 44px '+FONT;g.fillText(S.ctnNo,250,42);g.font='600 30px '+FONT;g.fillText('45G1',250,82);noT.needsUpdate=true;
+    S.faces.forEach(function(cols,f){
+      var sum=0;cols.forEach(function(c){sum+=c.w||1});
+      var inner=W-.12,x=-inner/2;
+      cols.forEach(function(col){
+        var cwid=inner*(col.w||1)/sum,y=.05;
+        col.forEach(function(b){
+          var bh=b.h/100*(H-.1),bw=cwid-.03;
+          var m=new T.Mesh(B(bw,bh-.02,D-.05),[sideM[b.tone],sideM[b.tone],topM[b.tone],sideM[b.tone],new T.MeshLambertMaterial({map:faceTex(b,bw,bh)}),sideM[b.tone]]);
+          m.position.set(x+cwid/2,y+bh/2,-f*D-D/2-.04);
+          m.rotation.z=(b.tilt||0)*.006+(b.kind==='dmg'?.07:0);m.rotation.y=(b.tilt||0)*.012;
+          m.userData.b=b;b.mesh=m;b.col=col;b.f=f;bg.add(m);boxes.push(m);y+=bh;
+        });
+        x+=cwid;
+      });
+    });
+    doorA=doorT=0;dLp.rotation.y=dRp.rotation.y=0;
+  }
+  function removeBox(b){var m=b.mesh;if(!m)return;var i=boxes.indexOf(m);if(i>=0)boxes.splice(i,1);tweens.push({m:m,t:performance.now()})}
+  function wobble(b){if(b.mesh)b.mesh.userData.wob=performance.now()+260}
+
+  /* 托盘 */
+  var pg=new T.Group();scene.add(pg);
+  var picks=[],unitG=B(.44,.32,.35),stG=B(.27,.02,.21),unitM=[M('#c79a63'),M(new T.Color('#c79a63').multiplyScalar(.86)),M('#d2a56d')];
+  unitM.forEach(function(m){m.map=Hall.wrap(T,'loose');m.color.setHex(0xffffff)});
+  unitM=[unitM[1],unitM[1],unitM[0],unitM[1],unitM[2],unitM[1]];
+  var stM={},wood=M(0x9a7646),redM=M(0xb5382b),filmM=M(0xeaf4fa,{transparent:true,opacity:.5}),hitM=new T.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false});
+  function sticker(c,stripe){
+    var k=c+(stripe?'s':'');if(stM[k])return stM[k];
+    if(!stripe)return stM[k]=M(c);
+    var cv2=document.createElement('canvas');cv2.width=cv2.height=32;var g=cv2.getContext('2d');g.fillStyle=c;g.fillRect(0,0,32,32);
+    g.strokeStyle='#111';g.lineWidth=5;for(var i=-32;i<64;i+=12){g.beginPath();g.moveTo(i,32);g.lineTo(i+32,0);g.stroke()}
+    return stM[k]=new T.MeshLambertMaterial({map:new T.CanvasTexture(cv2)});
+  }
+  function pallets(){
+    while(pg.children.length)pg.remove(pg.children[0]);picks=[];
+    var n=S.slots.length,rows=Math.ceil(n/3);
+    S.slots.forEach(function(s,i){
+      var row=Math.floor(i/3),cnt=row<rows-1?3:n-3*(rows-1),k=i%3;
+      var g=new T.Group();g.position.set((k-(cnt-1)/2)*1.22,0,1.45+row*1.5);pg.add(g);
+      s.g=g;s.pos3=g.position.clone();s.key='';
+      if(s.id==='EXC'){var p=mesh(new T.PlaneGeometry(1,.8),M(0x7a2a22),0,.008,0,g);p.rotation.x=-Math.PI/2}
+      else{
+        mesh(TerminalArt.pallet(T,.95,.12,.75),s.id==='ICP'?redM:wood,0,.06,0,g);
+        if(s.id==='EXP'){var e=new T.LineSegments(new T.EdgesGeometry(B(.95,1,.75)),new T.LineBasicMaterial({color:0xc9ced3}));e.position.y=.62;g.add(e)}
+      }
+      s.sg=new T.Group();g.add(s.sg);
+      var c=document.createElement('canvas');c.width=256;c.height=100;s.dc=c;s.dt=new T.CanvasTexture(c);
+      var sp=new T.Sprite(new T.SpriteMaterial({map:s.dt,depthTest:false}));sp.scale.set(1.04,.41,1);sp.position.set(0,1.12,0);sp.renderOrder=10;g.add(sp);
+      sp.userData.slot=s;picks.push(sp);
+      var h=mesh(B(1.1,1.2,1.0),hitM,0,.6,0,g);h.userData.slot=s;picks.push(h);
+    });
+    sync();
+  }
+  function drawSign(s){
+    var g=s.dc.getContext('2d'),full=!s.sp&&(s.n>=CAP||s.force),m=slotMeta(s.id);
+    g.clearRect(0,0,256,100);
+    g.fillStyle=s.wrap?'#dfe9ef':(full?'#ffc21a':'rgba(24,26,30,.92)');g.fillRect(0,0,256,100);
+    g.lineWidth=6;g.strokeStyle=s.id==='ICP'?'#ff5b4d':(full?'#9a7400':'#5a626c');g.strokeRect(3,3,250,94);
+    g.textBaseline='middle';g.textAlign='center';
+    if(s.wrap||full){g.fillStyle='#111';g.font='800 38px '+FONT;g.fillText(s.wrap?'打膜中…':'满板 点我打膜',128,52);return}
+    if(m){g.fillStyle=s.id==='ICP'?'#ff8a80':'#f1f3f5';g.font='800 40px '+FONT;g.fillText(m.t,128,34);
+      g.fillStyle='#b8c0c8';g.font='600 24px '+FONT;g.fillText((s.id==='ICP'?'尾号 '+S.icpt.num:m.note)+' · '+s.total,128,74);return}
+    var long=s.id.length>4,c=S.colors[s.id];
+    g.fillStyle=c;g.fillRect(14,14,long?16:30,72);
+    g.fillStyle='#f1f3f5';g.font='800 '+(long?44:60)+'px '+FONT;g.textAlign='left';g.fillText(s.id,long?38:54,52);
+    g.textAlign='right';g.fillStyle='#b8c0c8';g.font='600 26px '+FONT;g.fillText(s.total,244,76);
+  }
+  function sync(){
+    S.slots.forEach(function(s){
+      if(!s.sg)return;
+      while(s.sg.children.length)s.sg.remove(s.sg.children[0]);
+      var units=[],c=S.colors[s.id]||'#e9e9e9',q;
+      if(s.sp){for(q=0;q<Math.min(s.total,12);q++)units.push(null)}
+      else{
+        var mu=[];s.mixed.forEach(function(mb){var mc=mb.kind==='icpt'?c:S.colors[mb.code];for(var q=0;q<mb.size;q++)mu.push(sticker(mc,mc===c))});
+        for(q=0;q<s.n-mu.length;q++)units.push(sticker(c));
+        units=units.concat(mu);
+      }
+      units.forEach(function(st,i){
+        var ly=Math.floor(i/4),k=i%4,x=(k%2?.235:-.235),z=(k<2?-.185:.185),y=(s.id==='EXC'?.16:.28)+ly*.33;
+        mesh(unitG,unitM,x,y,z,s.sg);
+        if(st)mesh(stG,st,x,y+.17,z,s.sg);
+      });
+      if(s.wrap)mesh(B(.98,Math.ceil(units.length/4)*.33+.04,.8),filmM,0,.12+Math.ceil(units.length/4)*.165,0,s.sg);
+      var key=[s.wrap,s.n>=CAP||s.force,s.total].join();
+      if(key!==s.key){s.key=key;drawSign(s);s.dt.needsUpdate=true}
+    });
+  }
+  function miss(s){s.shake=performance.now()+260}
+
+  /* 两名工人 */
+  var figs=[0xff7a1a,0xb6e22e].map(function(c,i){
+    var g=new T.Group();
+    mesh(B(.3,.42,.2),M(0x2a2f36),0,.21,0,g);
+    mesh(new T.CylinderGeometry(.17,.2,.5,10),M(c),0,.67,0,g);
+    mesh(new T.SphereGeometry(.14,10,8),M(0xe0b48c),0,1.06,0,g);
+    mesh(new T.CylinderGeometry(.15,.15,.07,10),M(i?0x2f6fd0:0xd03a2f),0,1.17,0,g);
+    var cb=mesh(B(.4,.3,.3),unitM,0,.72,.3,g);g.userData.cb=cb;cb.visible=false;
+    g.position.set(i?.9:-.9,0,.5);scene.add(g);return g;
+  });charUp(figs);
+
+  function resize(){
+    var f=$('#frame'),w=f.clientWidth,h=f.clientHeight;if(!w||!h)return;
+    ren.setSize(w,h,false);if(FX)FX.size(w,h);cam.aspect=w/h;
+    var need=2*Math.atan(Math.tan(18.9*Math.PI/180)/cam.aspect)*180/Math.PI;
+    cam.fov=Math.min(80,Math.max(40,need));cam.updateProjectionMatrix();
+  }
+  window.addEventListener('resize',resize);
+  if(window.ResizeObserver)new ResizeObserver(resize).observe($('#frame'));
+  resize();
+
+  var ray=new T.Raycaster(),v2=new T.Vector2();
+  var alt=null,altClick=null;
+  cv.addEventListener('click',function(e){
+    if(altClick){altClick(e);return}
+    if(!S||S.phase!=='play')return;
+    var r=cv.getBoundingClientRect();
+    v2.set((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height*2-1));
+    ray.setFromCamera(v2,cam);
+    var hit=ray.intersectObjects(boxes.concat(picks),false);
+    if(!hit.length)return;
+    var o=hit[0].object;
+    for(var i=0;i<hit.length;i++){if(hit[i].object.isSprite){o=hit[i].object;break}}
+    if(o.userData.slot){tapSlot(o.userData.slot);return}
+    var b=o.userData.b;
+    if(b.f!==S.face){hint('先拆前面这排','bad',1300);return}
+    takeBox(b.col,b);
+  });
+  function xy(p,yy){
+    var v=p.clone();v.y=yy===undefined?.9:yy;v.project(cam);
+    var r=cv.getBoundingClientRect();
+    return {x:r.left+(v.x+1)/2*r.width,y:r.top+(1-v.y)/2*r.height};
+  }
+  var prev=performance.now();
+  function frame(now){
+    requestAnimationFrame(frame);
+    var dt=Math.min(.1,(now-prev)/1000);prev=now;
+    if(alt){alt(now,dt);return}
+    doorA+=(doorT-doorA)*Math.min(1,dt*4);dLp.rotation.y=-4.71*doorA;dRp.rotation.y=4.71*doorA;
+    for(var i=tweens.length-1;i>=0;i--){
+      var tw=tweens[i],p=(now-tw.t)/160;
+      if(p>=1){killBox(tw.m);tweens.splice(i,1)}else{tw.m.scale.setScalar(1-p*.8);tw.m.position.y+=dt*3;tw.m.position.z+=dt*4}
+    }
+    boxes.forEach(function(m){if(m.userData.wob){if(now>m.userData.wob){m.userData.wob=0;m.rotation.x=0}else m.rotation.x=Math.sin(now/22)*.09}});
+    if(S){
+      S.slots.forEach(function(s){if(s.g)s.g.position.x=s.pos3.x+(s.shake&&now<s.shake?Math.sin(now/18)*.06:0)});
+      S.helpers.forEach(function(h,i){
+        var f=figs[i],gx=i?.9:-.9,gz=.5;
+        if(h.box&&h.goal&&h.goal.pos3){gx=h.goal.pos3.x;gz=h.goal.pos3.z-.68}
+        var dx=gx-f.position.x,dz=gz-f.position.z,d=Math.sqrt(dx*dx+dz*dz),st=5*dt;
+        if(d>.02){var k=Math.min(1,st/d);f.position.x+=dx*k;f.position.z+=dz*k;f.rotation.y=Math.atan2(dx,dz);f.position.y=Math.abs(Math.sin(now/90))*.04}
+        else{f.position.y=0;if(h.box)f.rotation.y=0}
+        f.userData.cb.visible=!!h.box;
+      });
+    }
+    charAnim(figs);if(FX){if(fxN++%120===0)FX.tune();FX.render()}else ren.render(scene,cam);
+  }
+  requestAnimationFrame(frame);
+  return {T:T,ren:ren,cv:cv,size:function(){return {w:cv.clientWidth||1,h:cv.clientHeight||1}},setAlt:function(f,c){alt=f;altClick=c},level:level,removeBox:removeBox,wobble:wobble,pallets:pallets,sync:sync,miss:miss,xy:xy,
+    doors:function(o){doorT=o?1:0;if(!o)doorA=0},strap:function(o){straps.visible=!!o},
+    pt:function(b){return xy(b.mesh.position,b.mesh.position.y)}};
+}
+
+/* ---------- 渲染 ---------- */
+function boxEl(b){
+  var d=document.createElement('button');
+  d.className='box t'+b.tone+(b.kind==='dmg'?' dmg':'');
+  d.style.flex='0 0 '+b.h.toFixed(2)+'%';
+  if(b.tilt)d.style.transform='rotate('+b.tilt+'deg)';
+  var lab=document.createElement('span');
+  if(b.kind==='exp'){lab.className='lab exp';lab.innerHTML='<b>'+b.code+'</b>'}
+  else{
+    var col=b.kind==='stray'?'#ececec':S.colors[b.code];
+    var ls=b.ls||0;
+    lab.className='lab s'+ls+(ls===0&&col==='#8a55e6'?' dark':'')+(b.flip?' flip':'')+(b.code.length>4?' lg':'');
+    if(ls===0)lab.style.background=col;
+    lab.innerHTML='<b>'+b.code+'</b><i>'+(b.num||NUM[b.code])+'</i>';
+  }
+  lab.style.left=b.lx+'%';lab.style.top=b.ly+'%';
+  d.appendChild(lab);
+  var wl=document.createElement('span');wl.className='wl';d.appendChild(wl);
+  if(b.kind==='dmg'){var r=document.createElement('span');r.className='rip';d.appendChild(r)}
+  d.setAttribute('aria-label',(b.kind==='dmg'?'破损箱 ':'')+b.code);
+  return d;
+}
+function renderFace(anim){if(!anim)V.level();chip()}
+function chip(){$('#chip').textContent='第 '+(S.face+1)+'/'+S.faces.length+' 排 · 柜里还剩 '+S.left+' 箱'}
+function slotMeta(id){
+  if(id==='EXC')return {t:'异常区',note:'破损 / 串货'};
+  if(id==='EXP')return {t:'快递笼',note:'UPS / DHL'};
+  if(id==='ICP')return {t:'拦截区',note:S.icpt.code+' 尾号 '+S.icpt.num};
+  return null;
+}
+function slotById(id){for(var i=0;i<S.slots.length;i++)if(S.slots[i].id===id)return S.slots[i];return null}
+function buildSlots(){
+  var el=$('#slots');el.innerHTML='';
+  el.style.gridTemplateColumns='repeat('+(S.slots.length<=6?3:4)+',1fr)';
+  S.slots.forEach(function(s){
+    var b=document.createElement('button');
+    b.addEventListener('click',function(){tapSlot(s,b)});
+    s.el=b;el.appendChild(b);
+  });
+  V.pallets();
+}
+function updateSlots(){
+  S.slots.forEach(function(s){
+    var b=s.el,m=slotMeta(s.id);
+    b.className='slot'+(m?' sp':'')+(s.id==='ICP'?' icp':'')+(s.wrap?' wrap':(!m&&(s.n>=CAP||s.force)?' full':''));
+    if(m){
+      b.innerHTML='<span class="code">'+m.t+'</span><span class="note">'+m.note+'</span><span class="note">已放 '+s.total+' 箱</span>';
+    }else{
+      var st='',c=S.colors[s.id],sq=[];
+      s.mixed.forEach(function(mb){
+        var mc=mb.kind==='icpt'?c:S.colors[mb.code];
+        var h=mc===c?'<s class="m" style="background:repeating-linear-gradient(45deg,#111 0 2px,'+c+' 2px 4px)"></s>':'<s class="m" style="background:'+mc+'"></s>';
+        for(var q=0;q<mb.size;q++)sq.push(h);
+      });
+      var good=s.n-sq.length;
+      for(var i=0;i<CAP;i++){
+        if(i<good)st+='<s style="background:'+c+'"></s>';
+        else if(i<s.n)st+=sq[i-good];
+        else st+='<s></s>';
+      }
+      b.innerHTML='<span class="code'+(s.id.length>4?' lg':'')+'">'+(s.id.length>4?'':'<span class="dot" style="background:'+c+'"></span>')+s.id+'</span>'+
+        '<span class="stk">'+st+'</span><span class="pal"></span><span class="sum">'+s.total+'</span>';
+    }
+  });
+  V.sync();
+}
+function renderHand(pop){
+  var h=$('#held');
+  if(!S.hand){h.className='';h.textContent='空手';return}
+  h.textContent='';h.className='has'+(pop?' pop':'');
+  var el=boxEl(S.hand);el.style.flex='1';el.style.transform='';el.disabled=true;h.appendChild(el);
+}
+var crewStr='';
+function renderCrew(){
+  var s=S.helpers.map(function(h){return '<span'+(h.st==='等打膜'||h.st==='等你处理'?' class="w"':'')+'>'+h.name+' · '+h.st+'</span>'}).join('');
+  if(s!==crewStr){crewStr=s;$('#crew').innerHTML=s}
+}
+var hintT=null;
+function hint(msg,cls,ms){
+  var el=$('#hint');clearTimeout(hintT);
+  if(msg){el.className=cls||'';el.innerHTML=msg;hintT=setTimeout(function(){hint()},ms||1800);return}
+  el.className='';
+  if(!S||S.phase!=='play'){el.innerHTML='';return}
+  el.innerHTML=S.hand?'点对应的托盘放货<small>看清代码和尾号</small>':'点前排每摞最上面的箱子<small>空手点托盘可以挑混托</small>';
+}
+function hud(){
+  $('#hudName').textContent='第 '+(levelIdx+1)+' 柜 · '+S.cfg.name;
+  $('#hudCtn').textContent=S.ctnNo;
+  var el=$('#hudTime'),m=Math.abs(S.time)/S.time0*120,txt=Math.floor(m/60)+':'+('0'+Math.floor(m%60)).slice(-2);
+  if(S.time>=0){el.textContent=txt;el.classList.remove('over')}else{el.textContent='+'+txt;el.classList.add('over')}
+  $('#hudCombo').textContent=S.combo;
+  $('#hudScore').textContent=S.score;
+}
+function floatAt(sl,txt,neg){
+  var p=sl&&sl.pos3?V.xy(sl.pos3):null;if(!p)return;
+  var a=$('#app').getBoundingClientRect();
+  var f=document.createElement('span');f.className='float '+(neg?'n':'p');f.textContent=txt;
+  f.style.left=(p.x-a.left-14)+'px';f.style.top=(p.y-a.top-10)+'px';
+  $('#app').appendChild(f);setTimeout(function(){f.remove()},720);
+}
+
+/* ---------- 操作 ---------- */
+function removeEl(b){V.removeBox(b)}
+function afterTake(){
+  var empty=S.faces[S.face].every(function(c){return c.length===0});
+  if(empty&&S.face<S.faces.length-1){S.face++;renderFace(true)}
+  chip();
+}
+function checkFinish(){
+  if(S.phase==='play'&&S.left===0&&!S.hand&&S.helpers.every(function(h){return !h.box}))finishUnload();
+}
+function takeBox(col,b){
+  if(S.phase!=='play')return;
+  if(S.hand){hint('手上还有一箱，先放到托盘','bad');beep(160,.1);return}
+  if(col[col.length-1]!==b){
+    if(col.indexOf(b)<0)return;
+    V.wobble(b);
+    hint('先拆上面的，抽底会倒垛','bad');beep(160,.1);S.combo=0;hud();return;
+  }
+  col.pop();S.left--;removeEl(b);
+  S.hand=b;renderHand(true);hint();beep(420,.05,'triangle');
+  afterTake();
+}
+function targetOf(b){return b.kind==='ok'?b.code:(b.kind==='exp'?'EXP':(b.kind==='icpt'?'ICP':'EXC'))}
+function whyWrong(b,s){
+  if(b.kind==='icpt')return b.code+' 尾号 '+b.num+' 是拦截票，单独放拦截区';
+  if(b.kind==='dmg')return '这箱压坏了，破损箱放异常区拍照';
+  if(b.kind==='stray')return b.code+' 不在这柜的分货单上，是串货，放异常区';
+  if(b.kind==='exp')return b.code+' 面单是快递件，放快递笼';
+  if(s.id==='EXC')return '这箱是好的，标签是 '+b.code;
+  if(s.id==='EXP')return '这箱不是快递件，标签是 '+b.code;
+  if(s.id==='ICP')return '这箱不是拦截票，尾号是 '+NUM[b.code];
+  return '标签是 '+b.code+'，不是 '+s.id;
+}
+function tapSlot(s){
+  if(S.phase!=='play')return;
+  if(s.wrap)return;
+  if(!S.hand&&s.mixed.length){
+    var names=[],k=s.mixed.length;
+    s.mixed.forEach(function(b){
+      s.n-=b.size;s.total--;var c=slotById(targetOf(b));c.total++;if(c.sp||c.n+b.size<=CAP)c.n+=b.size;
+      names.push(b.kind==='icpt'?'拦截票':b.code);
+    });
+    s.mixed=[];s.force=false;S.fixed+=k;S.score+=15*k;updateSlots();hud();floatAt(s,'+'+15*k);
+    hint('巡查到位，从 '+s.id+' 板上挑出 '+names.join('、'),'good',2200);beep(880,.1,'triangle');return;
+  }
+  if(!s.sp&&(s.n>=CAP||s.force)){startWrap(s);return}
+  if(!S.hand){hint(s.sp?'先从柜里拿一箱':'这板没混托，先从柜里拿一箱','bad',1300);return}
+  var b=S.hand;
+  if(targetOf(b)===s.id){
+    if(!s.sp&&s.n+b.size>CAP){s.force=true;updateSlots();hint('这板放不下大箱了，先点它打膜','bad',2200);return}
+    s.n+=b.size;s.total++;S.done++;S.mine++;S.combo++;if(S.combo>S.maxCombo)S.maxCombo=S.combo;
+    var mult=S.combo>=10?2:(S.combo>=5?1.5:1),pts=Math.round(10*mult);
+    S.score+=pts;S.hand=null;
+    updateSlots();renderHand();hud();hint();
+    floatAt(s,'+'+pts);
+    beep(660+Math.min(S.combo,12)*30,.07,'triangle',.05);
+    checkFinish();
+  }else{
+    S.wrong++;S.combo=0;S.score-=15;hud();
+    V.miss(s);floatAt(s,'-15',true);hint(whyWrong(b,s),'bad',2600);beep(130,.18,'sawtooth',.05);
+    try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}
+  }
+}
+function startWrap(s){
+  var bad=s.mixed.length;
+  if(bad){S.mixedOut+=bad;S.score-=40*bad;s.mixed=[];S.combo=0;hint('混托打膜出库了，目的仓会拒收，-'+40*bad,'bad',2600);beep(130,.2,'sawtooth',.05)}
+  s.wrap=true;updateSlots();hud();if(!bad)beep(300,.3,'sine',.03);
+  var cur=S;
+  setTimeout(function(){
+    if(S!==cur)return;
+    s.wrap=false;s.force=false;s.n=0;S.score+=20;updateSlots();hud();floatAt(s,'+20');beep(880,.08,'triangle');
+  },900);
+}
+
+/* ---------- 两名工人 ---------- */
+function crewTick(dt){
+  S.helpers.forEach(function(h){
+    h.t-=dt;if(h.t>0)return;
+    var b;
+    if(!h.box){
+      var cols=S.faces[S.face].filter(function(c){if(!c.length)return false;var k=c[c.length-1].kind;return k==='ok'||k==='exp'||k==='icpt'});
+      if(!cols.length){h.t=.4;h.st=S.left?'等你处理':'收工';return}
+      var col=pick(cols);b=col.pop();S.left--;removeEl(b);
+      b.wrongTo=null;
+      if(b.kind==='ok'&&Math.random()<S.cfg.err){
+        var o=S.slots.filter(function(s){return !s.sp&&s.id!==b.code&&!s.wrap&&!s.force&&s.n+b.size<=CAP});
+        if(o.length)b.wrongTo=pick(o);
+      }
+      h.goal=b.wrongTo||slotById(b.kind==='exp'?'EXP':b.code);
+      h.box=b;h.t=S.cfg.hp*(.45+Math.random()*.2);h.st='搬 '+b.code;afterTake();
+    }else{
+      b=h.box;
+      var dest=slotById(b.kind==='exp'?'EXP':b.code),wrong=false;
+      if(b.kind==='icpt')wrong=true;
+      else if(b.wrongTo&&!b.wrongTo.wrap&&!b.wrongTo.force&&b.wrongTo.n+b.size<=CAP){dest=b.wrongTo;wrong=true}
+      h.goal=dest;
+      if(dest.wrap||dest.force||(!dest.sp&&dest.n+b.size>CAP)){
+        if(!dest.sp&&!dest.wrap&&!dest.force){dest.force=true;updateSlots()}
+        h.t=.3;h.st='等打膜';return}
+      dest.n+=b.size;dest.total++;S.done++;
+      if(wrong)dest.mixed.push(b);else S.score+=3;
+      h.box=null;h.t=S.cfg.hp*(.4+Math.random()*.2);h.st='回柜里';
+      updateSlots();hud();checkFinish();
+    }
+  });
+  renderCrew();
+}
+
+/* ---------- 计时 ---------- */
+var last=0;
+setInterval(function(){
+  var now=Date.now(),dt=(now-last)/1000;last=now;
+  if(Hall.open())return;
+  if(!S||S.phase!=='play'||dt>1)return;
+  var before=S.time;S.time-=dt;
+  if(S.time<0){
+    var a=Math.floor(-Math.min(before,0)),b=Math.floor(-S.time);
+    if(b>a){S.score-=3*(b-a);S.over+=(b-a);if(a===0&&before>=0)hint('超过两小时了，司机开始算等待费','bad',2600)}
+  }
+  crewTick(dt);
+  if(S.phase==='play')hud();
+},100);
+
+/* ---------- 流程 ---------- */
+function show(html){$('#sheet').innerHTML=html;$('#screen').classList.add('on');$('#sheet').scrollTop=0}
+function hide(){$('#screen').classList.remove('on')}
+function manifestTable(extra){
+  var rows='';
+  S.cfg.codes.forEach(function(k){
+    rows+='<tr data-k="'+k+'"><td>'+k+'</td><td class="n">'+S.manifest[k]+'</td>'+(extra?extra(k):'')+'</tr>';
+  });
+  if(S.expN)rows+='<tr data-k="EXP"><td>快递件 UPS / DHL</td><td class="n">'+S.expN+'</td>'+(extra?extra('EXP'):'')+'</tr>';
+  return rows;
+}
+function startLevel(n){
+  $('#rackLens').hidden=true;V.setAlt(null,null);Q=null;document.body.classList.remove('wh');
+  var c0=cfgOf(n);if(c0.mode){whStart(n,c0);return}
+  levelIdx=n;S=build(c0);crewStr='';
+  document.documentElement.style.setProperty('--ctn',S.ctnColor);
+  $('#strap').classList.remove('on');V.strap(false);
+  renderFace();buildSlots();V.doors(false);renderHand();renderCrew();hud();hint();
+  var b=best[n],ic=S.icpt,sku=S.cfg.sku;
+  show(
+    (n===0?'<h1>快转仓现场</h1><p>你是驻仓领班，三人一组。拆柜：读分货单、拍照留证、拆柜分板、巡查混托、对数签收；上架：按库位规则放货；出库：按库方指令拣货，散货装车、关门上封。</p>':'<h2>第 '+(n+1)+' 柜 · '+S.cfg.name+'</h2>')+
+    '<div class="paper"><div class="bc"></div><div class="hd">'+(sku?'入仓信息: 入仓 ':'货柜号: ')+S.ctnNo.replace(/ /g,'')+' ｜ 客户代码: '+S.cust+' ｜ 总箱数: '+S.mTotal+'</div>'+
+    '<div>'+(sku?'莱茵快线 · 海外仓':'莱茵快线 · 快转')+'</div><table id="mf"><tr><th>'+(sku?'产品代码':'地址库代码')+'</th><th class="n">箱数</th></tr>'+manifestTable()+
+    '<tr><td>总计</td><td class="n">'+S.mTotal+'</td></tr></table></div>'+
+    (ic?'<p class="alert" id="icMsg">拦截通知：'+ic.code+' 尾号 '+ic.num+'，共 '+ic.n+' 箱，不许发走。<br>在分货单上点这一行，用红笔圈出来。</p>':'')+
+    '<p class="tip">'+S.cfg.tip+'</p>'+
+    (b?'<p>这柜最高分 '+b+'</p>':'')+
+    '<button class="btn" id="go"'+(ic?' disabled':'')+'>'+(ic?'先圈出拦截票':'向工人交底，去月台')+'</button>'+
+    (n===0&&EMB?'<button class="btn alt" id="hubB">回生涯大厅</button>':'')+(n===0?'<p class="lbl">选关：1–6 拆柜，7–12 上架和出库装车</p><div class="lvls">'+LEVELS.map(function(l,i){return '<button class="lv" data-n="'+i+'"><b>'+(i+1)+'</b>'+l.name+'</button>'}).join('')+'</div>':''));
+  Array.prototype.forEach.call(document.querySelectorAll('.lv'),function(b){b.addEventListener('click',function(){startLevel(+b.getAttribute('data-n'))})});
+  if($('#hubB'))$('#hubB').addEventListener('click',function(){goHub()});
+  if(ic){
+    Array.prototype.forEach.call(document.querySelectorAll('#mf tr[data-k]'),function(tr){
+      tr.classList.add('pickable');
+      tr.addEventListener('click',function(){
+        if(!$('#go').disabled)return;
+        if(tr.getAttribute('data-k')===ic.code){
+          tr.classList.add('circled');S.score+=20;S.log.photo+=20;hud();beep(760,.1,'triangle');
+          $('#icMsg').innerHTML='已圈出。'+ic.code+' 正常票尾号是 '+NUM[ic.code]+'，拦截票尾号是 '+ic.num+'。';
+          $('#go').disabled=false;$('#go').textContent='向工人交底，去月台';
+        }else{S.score-=10;S.log.photo-=10;hud();beep(140,.15,'sawtooth');tr.classList.add('diff');setTimeout(function(){tr.classList.remove('diff')},400)}
+      });
+    });
+  }
+  $('#go').addEventListener('click',function(){beep(500,.05,'triangle');photoStep()});
+}
+
+var PH=[
+ {id:'door',t:'拍闭门照',d:'要拍到柜号'},
+ {id:'seal',t:'拍铅封照',d:'顺便核对封条号'},
+ {id:'cmr',t:'拍 CMR 运单照',d:''},
+ {id:'cut',t:'请司机剪铅封',d:''},
+ {id:'one',t:'只开一扇门，拍照',d:'看货有没有倒'},
+ {id:'two',t:'双门全开，拍照',d:''},
+ {id:'self',t:'自己拿钳子剪铅封',d:'',trap:1},
+ {id:'worker',t:'让小李剪铅封',d:'',trap:1}
+];
+function photoStep(msg,cls){
+  if(!S.ph)S.ph={done:[],order:shuffle(PH.map(function(p){return p.id})),gone:{}};
+  var ph=S.ph,doneHtml='',btns='';
+  ph.done.forEach(function(id,i){var p=PH.filter(function(x){return x.id===id})[0];doneHtml+='<li>'+(i+1)+'. '+p.t+'</li>'});
+  ph.order.forEach(function(id){
+    if(ph.done.indexOf(id)>=0||ph.gone[id])return;
+    var p=PH.filter(function(x){return x.id===id})[0];
+    btns+='<button class="btn alt step" data-id="'+id+'">'+p.t+(p.d?'<small>'+p.d+'</small>':'')+'</button>';
+  });
+  show('<h2>开柜拍照留证</h2><p>按顺序做，一步点一下。照片带时间戳，就是开柜时间。</p>'+
+    (doneHtml?'<ol class="donelist">'+doneHtml+'</ol>':'')+
+    (msg?'<p class="verdict '+cls+'">'+msg+'</p>':'')+
+    '<div class="steps">'+btns+'</div>');
+  Array.prototype.forEach.call(document.querySelectorAll('.step'),function(b){
+    b.addEventListener('click',function(){photoTap(b.getAttribute('data-id'))});
+  });
+}
+function photoTap(id){
+  var ph=S.ph,pre=['door','seal','cmr'],seq=['cut','one','two'];
+  function bad(n,m){S.score-=n;S.log.photo-=n;hud();beep(140,.15,'sawtooth');photoStep('-'+n+'　'+m,'bad')}
+  if(id==='self'||id==='worker'){ph.gone[id]=1;bad(30,'铁律：铅封只能让司机剪。自己人剪了，以后少货责任说不清。');return}
+  var preDone=pre.filter(function(x){return ph.done.indexOf(x)>=0}).length;
+  var ok;
+  if(pre.indexOf(id)>=0)ok=true;
+  else if(preDone<3){bad(15,'开柜前 3 张还没拍完：闭门照、铅封照、CMR 运单照。');return}
+  else ok=seq[ph.done.length-3]===id;
+  if(!ok){bad(15,id==='two'?'先只开一扇门，确认货没倒再全开。':'铅封还没剪，门打不开。');return}
+  ph.done.push(id);S.score+=10;S.log.photo+=10;hud();beep(620,.06,'triangle');
+  if(id==='seal'){sealStep();return}
+  if(id==='two'){openDoors();return}
+  photoStep();
+}
+function sealStep(){
+  show('<h2>铅封照：核对封条号</h2>'+
+    '<div><div class="lbl">单据上的封条号</div><div class="docno">'+S.sealDoc+'</div></div>'+
+    '<div><div class="lbl">柜门上的铅封</div><div class="seal"><span class="head">SEAL</span><span class="bolt"></span><span class="tag">'+S.sealReal+'</span></div></div>'+
+    '<div class="row"><button class="btn" id="sOk">相符，拍照</button><button class="btn alt" id="sNo">不符，拍照上报</button></div>');
+  $('#sOk').addEventListener('click',function(){sealAnswer(true)});
+  $('#sNo').addEventListener('click',function(){sealAnswer(false)});
+}
+function sealAnswer(saysMatch){
+  var match=S.sealDoc===S.sealReal,right=saysMatch===match;
+  S.log.seal=right?50:-50;S.score+=S.log.seal;hud();
+  beep(right?760:140,.15,right?'triangle':'sawtooth');
+  var msg=right
+    ?(match?'封条相符。':'看得准，封条不符已上报，客户确认后继续。')
+    :(match?'封条其实相符，白等了客户回复。':'封条号对不上没发现。单据 '+S.sealDoc+'，实物 '+S.sealReal+'。');
+  photoStep((right?'+50':'-50')+'　'+msg,right?'good':'bad');
+}
+function openDoors(){
+  hide();hud();
+  V.doors(true);beep(90,.5,'sawtooth',.03);
+  if(S.cfg.strap){
+    $('#strap').classList.add('on');V.strap(true);S.phase='strap';
+    $('#hint').innerHTML='货用拉紧带兜着，先解开<small>解开后开始计时</small>';
+  }else{setTimeout(beginPlay,450)}
+}
+$('#strap').addEventListener('click',function(){
+  if(!S||S.phase!=='strap')return;
+  this.classList.remove('on');V.strap(false);beep(520,.08,'triangle');beginPlay();
+});
+function beginPlay(){S.phase='play';last=Date.now();hint()}
+
+function finishUnload(){
+  S.phase='count';
+  if(S.time>0){S.log.timeBonus=Math.round(S.time)*2;S.score+=S.log.timeBonus}
+  var leftover=0;S.slots.forEach(function(s){leftover+=s.mixed.length});
+  S.log.left=-30*leftover;S.score+=S.log.left;S.leftover=leftover;
+  hud();hint();
+  setTimeout(emptyStep,350);
+}
+function emptyStep(){
+  show('<h2>柜拆空了</h2><p>司机想马上走。</p>'+
+    '<div class="steps"><button class="btn" id="eOk">扫干净，拍空柜照再放车</button><button class="btn alt" id="eNo">直接签字放车</button></div>');
+  $('#eOk').addEventListener('click',function(){S.log.empty=20;S.score+=20;hud();beep(760,.1,'triangle');countStep()});
+  $('#eNo').addEventListener('click',function(){S.log.empty=-20;S.score-=20;hud();beep(140,.15,'sawtooth');countStep()});
+}
+function countStep(){
+  var rows=manifestTable(function(k){
+    var act=k==='EXP'?S.expN:S.actual[k];
+    return '<td class="n">'+act+'</td><td class="n"><span class="pk">这行不对</span></td>';
+  });
+  show('<h2>对数签收</h2>'+
+    (S.log.empty<0?'<p class="verdict bad">-20　没拍空柜照。空柜照证明货已卸完，时间戳就是卸完时间。</p>':'')+
+    '<p>对一下分货单和实收。哪一行对不上就点哪一行，都对就直接签字。</p>'+
+    '<div class="paper"><table id="cnt"><tr><th>'+(S.cfg.sku?'产品代码':'地址库代码')+'</th><th class="n">单据</th><th class="n">实收</th><th class="n"></th></tr>'+rows+'</table></div>'+
+    '<button class="btn" id="allOk">全部相符，签字归档</button>');
+  Array.prototype.forEach.call(document.querySelectorAll('#cnt tr[data-k]'),function(tr){
+    tr.classList.add('pickable');
+    tr.addEventListener('click',function(){countAnswer(tr.getAttribute('data-k'))});
+  });
+  $('#allOk').addEventListener('click',function(){countAnswer(null)});
+}
+function countAnswer(k){
+  var right=(S.diffCode||null)===k;
+  S.log.count=right?80:-40;S.score+=S.log.count;
+  var d=S.diffCode,exp='单据和实收一致。';
+  if(d){var m=S.manifest[d],a=S.actual[d];exp=d+' 单据 '+m+' 箱，实收 '+a+' 箱，'+(a<m?'少 '+(m-a):'多 '+(a-m))+' 箱。当场拍照，通知主管和运营。'}
+  beep(right?760:140,.15,right?'triangle':'sawtooth');
+  resultStep(right,exp);
+}
+function sg(n){return (n>0?'+':'')+n}
+function resultStep(countRight,countExp){
+  S.phase='done';hud();
+  var ratio=S.score/(S.total*10);
+  var stars=ratio>=1.5?3:(ratio>=1.1?2:(ratio>=0.7?1:0));
+  var st='';for(var i=0;i<3;i++)st+=i<stars?'★':'<s>★</s>';
+  var isBest=!best[levelIdx]||S.score>best[levelIdx];
+  if(isBest){best[levelIdx]=S.score;saveBest()}
+  var word=['司机等急了，客户也不太高兴。再拆一次。','拆完了，但流程和混托扣了不少。','干得利索，可以带新人了。','流程全对，又快又准，这柜可以当培训视频。'][stars];
+  var mixPen=S.mixedOut*40-S.log.left;
+  show('<h2>第 '+(levelIdx+1)+' 柜拆完</h2><div class="stars">'+st+'</div><p>'+word+'</p>'+
+    '<dl class="tally">'+
+    '<dt>全组拆箱（你亲手 '+S.mine+'）</dt><dd>'+S.total+' 箱</dd>'+
+    '<dt>你错分 / 最高连击</dt><dd>'+S.wrong+' / '+S.maxCombo+'</dd>'+
+    '<dt>交底和拍照流程</dt><dd>'+sg(S.log.photo)+'</dd>'+
+    '<dt>封条核对</dt><dd>'+sg(S.log.seal)+'</dd>'+
+    '<dt>巡查挑出混托 '+S.fixed+' 箱</dt><dd>+'+S.fixed*15+'</dd>'+
+    '<dt>混托漏查 '+(S.mixedOut+S.leftover)+' 箱</dt><dd>'+(mixPen?'-'+mixPen:'0')+'</dd>'+
+    '<dt>'+(S.over?'超出两小时时限':'两小时内完成')+'</dt><dd>'+(S.over?'-'+S.over*3:'+'+S.log.timeBonus)+'</dd>'+
+    '<dt>空柜照 / 对数签收</dt><dd>'+sg(S.log.empty)+' / '+sg(S.log.count)+'</dd>'+
+    '<dt class="tot">本柜得分'+(isBest?'（新纪录）':'')+'</dt><dd class="tot">'+S.score+'</dd></dl>'+
+    '<p class="tip">'+(countRight?'对数正确。':'对数错了。')+countExp+'</p>'+
+    '<div class="row"><button class="btn alt" id="again">重拆这柜</button><button class="btn" id="next">下一柜</button></div>');
+  $('#again').addEventListener('click',function(){startLevel(levelIdx)});
+  $('#next').addEventListener('click',function(){startLevel(levelIdx+1)});
+  if($('#hubR'))$('#hubR').addEventListener('click',function(){goHub()});
+}
+
+/* ================= 仓内作业：上架 / 拣货装车 ================= */
+var WTX={h:'重',m:'中',l:'轻'},WRK={l:0,m:1,h:2},WCOL={h:'#7a4a22',m:'#c79a63',l:'#ead2a2'};
+var VEH={
+  trailer:{t:'13.6 米挂车',walls:3,color:0x8d949c,tag:'Sattelauflieger 13,6 m',seal:true},
+  box:{t:'7.5 吨箱货',walls:2,color:0xe9ecef,tag:'LKW 7,5 t',seal:false},
+  ctn:{t:'40 尺回装柜',walls:2,color:0x8b3a2b,tag:'40\' HC',seal:true}
+};
+var STOPN=['①','②','③','④'];
+var Q=null,WV=null;
+function ePal(k){return (Q&&Q.colors[k])||'#d9d9d9'}
+
+/* ---------- 生成 ---------- */
+function mkPlaces(kind){
+  var a=[];
+  if(kind==='zone'){
+    for(var i=0;i<6;i++)a.push({id:i<5?'Z'+(i+1):'溢出',kind:'zone',cap:3,items:[],ix:i});
+  }else{
+    ['A','B','C'].forEach(function(r){for(var b=1;b<=8;b++)a.push({id:r+'-0'+b,kind:'rack',row:r,bay:b,lev:1,cap:1,items:[]})});
+  }
+  return a;
+}
+function plById(id){for(var i=0;i<Q.places.length;i++)if(Q.places[i].id===id)return Q.places[i];return null}
+function stockItem(code,n,pl,extra){var it={code:code,n:n,loc:pl.id};if(extra)for(var k in extra)it[k]=extra[k];pl.items.push(it);return it}
+var OTHER_SKU=['RF-5520','RF-5502','RF-8810','RF-7730','RF-6616','RF-6611','RF-5205','RF-9940'];
+
+function genPut(cfg){
+  var places=mkPlaces(cfg.rule==='zone'?'zone':'rack'),codes=cfg.codes.slice(),q={cfg:cfg,places:places,codes:codes,pals:[],table:null,zmap:null,phantom:0};
+  Q=q;
+  var pal=shuffle(PAL.slice());q.colors={};codes.forEach(function(k,i){q.colors[k]=cfg.sku?SKUC:pal[i%pal.length]});
+  if(cfg.rule==='wms'){
+    var fr=shuffle(places.slice());
+    for(var i=0;i<(cfg.pre||5);i++)stockItem(pick(OTHER_SKU),R(8,30),fr.pop());
+    for(i=0;i<(cfg.phantom||0);i++){var ph=fr.pop();stockItem('无标签',R(5,20),ph,{unreg:true,loc:null})}
+    for(i=0;i<cfg.pallets;i++)q.pals.push({code:codes[i%codes.length],n:R(12,32)});
+  }else if(cfg.rule==='sku'){
+    var rest=shuffle(places.slice());q.table={};
+    codes.forEach(function(k){q.table[k]=[rest.pop().id,rest.pop().id]});
+    rest.forEach(function(pl,j){if(j<6)stockItem(OTHER_SKU[j],R(8,30),pl)});
+    codes.forEach(function(k,j){
+      var p1=plById(q.table[k][0]);
+      if(j%2===0)stockItem(k,R(6,18),p1);
+      var free=q.table[k].filter(function(id){return !plById(id).items.length}).length;
+      for(var t=0;t<free;t++)q.pals.push({code:k,n:R(12,32)});
+    });
+  }else{
+    q.zmap={};var zs=['Z1','Z2','Z3','Z4','Z5'];
+    codes.forEach(function(k,j){q.zmap[k]=zs[j%5]});
+    var full=pick(codes);
+    codes.forEach(function(k){var z=plById(q.zmap[k]);var pre=k===full?3:R(0,1);for(var t=0;t<pre;t++)stockItem(k,R(10,28),z)});
+    codes.forEach(function(k){var z=plById(q.zmap[k]);var room=3-z.items.length;var cnt=k===full?2:Math.min(room,R(1,2));for(var t=0;t<cnt;t++)q.pals.push({code:k,n:R(12,32)})});
+  }
+  shuffle(q.pals);q.pals.forEach(function(p,i){p.id='P'+(301+i);p.loc=null});
+  q.total=q.pals.length;
+  return q;
+}
+function correctLoc(p){
+  if(Q.cfg.rule==='wms')return p.loc;
+  if(Q.cfg.rule==='sku'){var ids=Q.table[p.code];for(var i=0;i<ids.length;i++)if(!plById(ids[i]).items.length)return ids[i];return null}
+  var z=plById(Q.zmap[p.code]);if(z.items.length<z.cap)return z.id;
+  return '溢出';
+}
+function assignWms(p,avoid){
+  var free=Q.places.filter(function(pl){return pl.items.length===0&&!pl.resv&&pl.id!==avoid});
+  var ph=Q.places.filter(function(pl){return pl.items.length&&pl.items[0].unreg&&!pl.reported&&!pl.resv&&pl.id!==avoid});
+  var cand=(ph.length&&Q.phTodo>0&&Math.random()<.55&&!avoid)?ph:free;
+  if(!cand.length)cand=free;
+  var pl=pick(cand);if(!pl)return null;
+  if(cand===ph)Q.phTodo--;
+  pl.resv=p.id;p.loc=pl.id;return pl.id;
+}
+
+function genOut(cfg){
+  var places=mkPlaces('rack'),codes=cfg.codes.slice(),q={cfg:cfg,places:places,codes:codes,lines:[],toks:[],veh:VEH[cfg.veh]};
+  Q=q;
+  var pal=shuffle(PAL.slice());q.colors={};codes.forEach(function(k,i){q.colors[k]=pal[i%pal.length]});
+  q.wt={};codes.forEach(function(k){q.wt[k]=pick(['h','m','l'])});
+  q.wt[codes[0]]='h';q.wt[codes[1]]='l';
+  var cap=q.veh.walls*12,total=cap-R(0,2),nl=codes.length,left=total,fr=shuffle(places.slice());
+  codes.forEach(function(k,i){
+    var n=i===nl-1?left:Math.max(3,Math.round(total/nl)+R(-1,1));left-=n;
+    var stop=cfg.stops>1?(i%cfg.stops)+1:1;
+    var L={code:k,n:n,stop:stop,wt:q.wt[k],locs:[],picked:0,loaded:0,cancel:false,id:i};
+    var split=i===1&&n>3;
+    if(split){var a=R(2,n-2),p1=fr.pop(),p2=fr.pop();stockItem(k,a,p1);stockItem(k,R(n-a+2,n+8),p2);L.locs=[[p1.id,a],[p2.id,n-a]]}
+    else{var p=fr.pop();stockItem(k,R(n+2,n+12),p);L.locs=[[p.id,n]]}
+    q.lines.push(L);
+  });
+  if(cfg.instr==='wechat'){var fz=fr.pop();stockItem(codes[2],R(6,16),fz,{frozen:true})}
+  while(fr.length>3)stockItem(pick(OTHER_SKU),R(6,24),fr.pop());
+  q.lines.sort(function(a,b){return a.stop-b.stop});
+  q.total=total;
+  return q;
+}
+
+/* ---------- 3D：库区和车厢 ---------- */
+function initW(){
+  if(!V||!V.T){var vw='rack';return {build:function(){},buildTruck:function(){},render:function(){},sync:function(){},view:function(v){vw=v},getView:function(){return vw},click:function(){},xy:function(){return null}}}
+  var T=V.T,ren=V.ren,cv=V.cv;
+  var scene=new T.Scene();scene.background=function(){var c=document.createElement('canvas');c.width=4;c.height=256;var g=c.getContext('2d'),gr=g.createLinearGradient(0,0,0,256);gr.addColorStop(0,'#2a4268');gr.addColorStop(.55,'#14223a');gr.addColorStop(1,'#0b1220');g.fillStyle=gr;g.fillRect(0,0,4,256);var tx=new T.CanvasTexture(c);tx.encoding=T.sRGBEncoding;return tx}();
+  var cam=new T.PerspectiveCamera(45,1,.1,80);
+  var FX=null,fxN=0;try{FX=window.LRDFX&&LRDFX.make(ren,scene,cam,{bloom:.1,env:.18,thr:.95})}catch(e){FX=null}
+  scene.add(new T.HemisphereLight(0xcfe6ff,0x3a3020,.5));var dl=new T.DirectionalLight(0xfff1d6,.9);dl.position.set(4,9,7);dl.castShadow=true;var shadowSize=FX&&FX.q==='hi'?2048:1024;dl.shadow.mapSize.set(shadowSize,shadowSize);dl.shadow.normalBias=.012;var sc=dl.shadow.camera;sc.left=-7;sc.right=7;sc.top=7;sc.bottom=-7;sc.far=30;dl.shadow.bias=-.0008;scene.add(dl);var rim=new T.DirectionalLight(0x7fb8ff,.45);rim.position.set(-5,4,-6);scene.add(rim);
+  function M(c,o){var m=new T.MeshStandardMaterial({color:c,roughness:.72,metalness:.05});m.color.convertSRGBToLinear();if(o)for(var k in o)m[k]=o[k];return m}
+  function mesh(g,m,x,y,z,p){var o=new T.Mesh(g,m);o.position.set(x,y,z);o.castShadow=g.type!=='PlaneGeometry';o.receiveShadow=true;(p||scene).add(o);return o}
+  function B(w,h,d){return new T.BoxGeometry(w,h,d)}
+  var FONT='"Saira Condensed","Arial Narrow","Helvetica Neue",Arial,sans-serif';
+  var texCache={};
+  function tex(key,w,h,draw){if(texCache[key])return texCache[key];var c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);return texCache[key]=new T.CanvasTexture(c)}
+  function plate(txt,bg,fg,w,h,font){
+    return tex('p|'+txt+bg+fg+w+h,w,h,function(g){g.fillStyle=bg;g.fillRect(0,0,w,h);g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font=font||('800 '+Math.round(h*.62)+'px '+FONT);g.fillText(txt,w/2,h/2+2)});
+  }
+  var fl=mesh(new T.PlaneGeometry(80,80),M(0x2a2f36),0,0,0);fl.rotation.x=-Math.PI/2;
+  Hall.training(T,scene,false);
+  var hitM=new T.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false});
+  var picks=[],placeG={},stage=new T.Group();scene.add(stage);
+  var yl=M(0xc9a21c);
+  /* 待装区 / 待上架区地标线 */
+  [[-3.6,2.95,7.4,.06],[-3.6,4.05,7.4,.06]].forEach(function(a){mesh(B(a[2],.01,a[3]),yl,0,.006,a[1])});
+  var stLab=mesh(new T.PlaneGeometry(1.6,.36),new T.MeshBasicMaterial({map:plate('待上架','#353a41','#c9a21c',256,58),transparent:true}),-2.8,.012,4.3);stLab.rotation.x=-Math.PI/2;
+  var wood=M(0xffffff,{map:Hall.timber(T),roughness:.86});
+  function build(){
+    clearStock(stage);
+    for(var k in placeG){clearStock(placeG[k]);scene.remove(placeG[k])}placeG={};picks=[];
+    stLab.material.dispose();stLab.material=new T.MeshBasicMaterial({map:plate(Q.cfg.mode==='put'?'待上架':'待装区','#353a41','#c9a21c',256,58),transparent:true});
+    if(rackG){
+      scene.remove(rackG);
+      rackG.traverse(function(o){
+        if(o.geometry)o.geometry.dispose();
+        if(o.material&&o.material!==hitM)o.material.dispose();
+        if(o.isInstancedMesh)o.dispose()
+      })
+    }
+    rackG=new T.Group();scene.add(rackG);
+    if(Q.places[0].kind==='rack'){
+      Hall.rack(T,rackG,Q.places);
+    }else{
+      Q.places.forEach(function(pl){
+        var x=[-2.45,0,2.45][pl.ix%3],z=pl.ix<3?-1.35:.55;
+        Hall.zone(T,rackG,pl.id,x,z);
+        pl.x=x;pl.z=z;
+      });
+    }
+    Q.places.forEach(function(pl){
+      var g=new T.Group();scene.add(g);placeG[pl.id]=g;
+      if(pl.kind==='rack'){
+        var h=mesh(B(1.099,1.139,.035),hitM,pl.x,pl.y+.34,pl.z+.55,rackG);
+        h.castShadow=false;h.userData.place=pl;picks.push(h);
+      }else{
+        // Keep the near row below sightlines to the far-row floor labels.
+        var h2=mesh(B(2.25,.33,1.6),hitM,pl.x,.16,pl.z,rackG);h2.castShadow=false;h2.userData.place=pl;picks.push(h2);
+      }
+    });
+    rackG.updateMatrixWorld(true);
+    sync();
+  }
+  var rackG=null;
+  // Geometry and carton maps are shared across steps. A pick changes one bay,
+  // so keep the other shelf groups and release only the transient labels.
+  var shapes={},papers={};
+  function shape(key,make){return shapes[key]||(shapes[key]=make())}
+  function clearStock(group){
+    while(group.children.length){
+      var m=group.children[group.children.length-1];group.remove(m);
+      if(!m.userData.sharedShape)m.geometry.dispose();
+      if(!m.userData.sharedMaterial)m.material.dispose()
+    }
+  }
+  function stockPart(geometry,material,x,y,z,parent){
+    var m=mesh(geometry,material,x,y,z,parent);
+    m.userData.sharedShape=true;m.userData.sharedMaterial=true;
+    return m
+  }
+  function cargo(it,parent,x,y,z){
+    var zone=Q.places[0].kind==='zone',s=zone?.8:1;
+    var seed=it.unreg?0:Array.from(it.code||'').reduce(function(n,c){return n+c.charCodeAt(0)},0);
+    var type=it.unreg?'grey':it.frozen?'crate':['paper','tall','crate'][seed%3];
+    if(!papers[type])papers[type]=M(0xffffff,{map:Hall.wrap(T,type)});
+    var pallet=stockPart(shape('base',function(){return TerminalArt.pallet(T,.86,.1,.72)}),wood,x,y+.05,z,parent);
+    pallet.scale.x=s;
+    var high=zone||parent===stage?.5:.53+(seed%4)*.06;
+    var body=stockPart(shape('carton',function(){return B(.8,1,.66)}),papers[type],x,y+.105+high/2,z,parent);
+    body.scale.set(s,high,1);
+    var txt=it.unreg?'无标签':it.code,bg=it.unreg?'#f4f4f1':(Q.colors[it.code]||'#f4f4f1');
+    var label=tex('stock|'+txt+bg,312,110,function(g,w,h){
+      g.fillStyle='#192330';g.fillRect(0,0,w,h);
+      g.fillStyle=bg;g.fillRect(5,5,w-10,h-10);
+      g.fillStyle=bg==='#8a55e6'?'#fff':'#111';
+      g.font='900 76px '+FONT;g.textAlign='center';g.textBaseline='middle';g.fillText(txt,w/2,h/2+3,w-22)
+    });
+    label.encoding=T.sRGBEncoding;
+    mesh(new T.PlaneGeometry(.66*s,.237),new T.MeshBasicMaterial({map:label}),x,y+.4,z+.337,parent);
+    if(zone||parent===stage){
+      var tp=mesh(new T.PlaneGeometry(.7*s,.3),new T.MeshBasicMaterial({map:label}),x,y+.62,z,parent);
+      tp.rotation.x=-Math.PI/2
+    }
+    if(it.frozen)mesh(new T.PlaneGeometry(.56,.158),new T.MeshBasicMaterial({map:plate('冻结 HOLD','#ce2921','#fff',160,50)}),x,y+.2,z+.338,parent);
+    if(it.n)mesh(new T.PlaneGeometry(.28*s,.122),new T.MeshBasicMaterial({map:plate(String(it.n),'#162130','#fff',64,30)}),x+.25*s,y+.565,z+.338,parent)
+  }
+  function sync(){
+    if(!Q)return;
+    Q.places.forEach(function(pl){
+      var g=placeG[pl.id];if(!g)return;
+      var key=JSON.stringify([!!pl.flag,pl.items.map(function(it){return [it.code,it.n,it.frozen,it.unreg]})]);
+      if(g.userData.stock===key)return;
+      g.userData.stock=key;clearStock(g);
+      pl.items.forEach(function(it,i){
+        if(pl.kind==='rack')cargo(it,g,pl.x,pl.y,pl.z);
+        else cargo(it,g,pl.x-.72+i*.72,.012,pl.z);
+      });
+
+      if(pl.flag){var f=mesh(new T.PlaneGeometry(.34,.34),new T.MeshBasicMaterial({map:plate('!','#ff5b4d','#fff',64,64)}),pl.x,(pl.y||0)+.75,(pl.z||0)+.45,g);}
+    });
+    clearStock(stage);
+    if(Q.cfg.mode==='put'){
+      Q.pals.slice(0,6).forEach(function(p,i){cargo({code:p.code,n:p.n},stage,-2.45+i*.98,0,3.5)});
+    }else{
+      Q.toks.forEach(function(t,i){
+        if(t.where!=='stage')return;
+        var k=stage.children.length/2,x=-3.2+(k%12)*.56,y=.02+Math.floor(k/12)*.42;
+        mesh(B(.48,.38,.42),M(WCOL[t.wt]),x,y+.2,3.5,stage);
+        mesh(new T.PlaneGeometry(.42,.16),new T.MeshBasicMaterial({map:plate(t.code,Q.colors[t.code]||'#ddd','#111',120,46)}),x,y+.25,3.715,stage);
+      });
+    }
+    syncTruck();
+  }
+  /* 工人 */
+  var figs=[0xff7a1a,0xb6e22e].map(function(c,i){
+    var g=new T.Group();
+    mesh(B(.3,.42,.2),M(0x2a2f36),0,.21,0,g);
+    mesh(new T.CylinderGeometry(.17,.2,.5,10),M(c),0,.67,0,g);
+    mesh(new T.SphereGeometry(.14,10,8),M(0xe0b48c),0,1.06,0,g);
+    mesh(new T.CylinderGeometry(.15,.15,.07,10),M(i?0x2f6fd0:0xd03a2f),0,1.17,0,g);
+    var cb=mesh(B(.4,.3,.3),M(0xc79a63),0,.72,.3,g);g.userData.cb=cb;cb.visible=false;
+    g.position.set(i?1.2:-1.2,0,1.6);scene.add(g);return g;
+  });charUp(figs);
+  /* 车厢 */
+  var TX=40,CW=.8,CH=.6,CD=.75,truck=new T.Group();truck.position.set(TX,0,0);scene.add(truck);
+  var tShell=null,tBoxes=new T.Group(),tHits=[],tFrame=null;truck.add(tBoxes);
+  function buildTruck(){
+    truck.traverse(function(o){
+      if(o.geometry)o.geometry.dispose();
+      if(o.material&&o.material!==hitM)o.material.dispose();
+      if(o.isInstancedMesh)o.dispose()
+    });
+    while(truck.children.length)truck.remove(truck.children[0]);
+    tBoxes=new T.Group();truck.add(tBoxes);tHits=[];
+    var v=Q.veh,dep=v.walls*CD+.2,w=3*CW+.12,h=4*CH+.25,sm=M(v.color);
+    Hall.trailer(T,truck,dep,Q.cfg.veh);
+    mesh(B(w+.2,.25,dep+.4),M(0x2a2d31),0,.0,-dep/2,truck);
+    mesh(B(.08,h,dep),sm,-w/2-.04,h/2+.12,-dep/2,truck);mesh(B(.08,h,dep),sm,w/2+.04,h/2+.12,-dep/2,truck);
+    mesh(B(w+.16,.08,dep),sm,0,h+.16,-dep/2,truck);mesh(B(w+.16,h,.08),M(new T.Color(v.color).multiplyScalar(.75)),0,h/2+.12,-dep-.04,truck);
+    mesh(B(w,.03,dep),M(0x6b5234),0,.14,-dep/2,truck);
+    var nameplate=tex('header|'+v.tag,640,94,function(g,w,h){
+      g.fillStyle='#192837';g.fillRect(0,0,w,h);
+      g.strokeStyle='#5e7789';g.lineWidth=7;g.strokeRect(4,4,w-8,h-8);
+      g.fillStyle='#ffb832';g.fillRect(8,8,17,h-16);
+      g.fillStyle='#f7f9ec';g.font='bold 49px Arial';g.textAlign='center';g.fillText(v.tag,330,64,565);
+    });
+    nameplate.encoding=T.sRGBEncoding;
+    mesh(new T.PlaneGeometry(2.32,.34),new T.MeshBasicMaterial({map:nameplate,toneMapped:false}),0,h+.45,.05,truck);
+    for(var c=0;c<3;c++){var hb=mesh(B(CW-.02,h,.7),hitM,(c-1)*CW,h/2,0,truck);hb.castShadow=false;hb.userData.col=c;tHits.push(hb)}
+    tFrame=new T.LineSegments(new T.EdgesGeometry(B(w-.04,h-.06,.02)),new T.LineBasicMaterial({color:0xffc21a}));truck.add(tFrame);
+    syncTruck();
+  }
+  function cartonTex(t){
+    return tex('c|'+t.code+t.stop+t.wt+(t.dmg?1:0),320,240,function(g){
+      var w=160,h=120;g.scale(2,2);
+      g.fillStyle=WCOL[t.wt];g.fillRect(0,0,w,h);
+      g.globalAlpha=.23;g.drawImage(Hall.wrap(T,'loose').image,0,0,w,h);g.globalAlpha=1;
+      g.fillStyle='#ffdea252';g.fillRect(68,0,23,h);g.strokeStyle='rgba(40,25,10,.6)';g.lineWidth=5;g.strokeRect(0,0,w,h);
+      g.fillStyle=Q.colors[t.code]||'#eee';g.fillRect(10,10,w-20,46);g.fillStyle='#111';g.textAlign='center';g.textBaseline='middle';
+      g.font='800 34px '+FONT;g.fillText(t.code,w/2,34);
+      g.fillStyle=t.wt==='h'?'#fff':'#111';g.font='800 36px '+FONT;
+      g.fillText((Q.cfg.stops>1?STOPN[t.stop-1]+' ':'')+WTX[t.wt],w/2,86);
+      if(t.dmg){g.strokeStyle='#d0342c';g.lineWidth=7;g.beginPath();g.moveTo(8,8);g.lineTo(w-8,h-8);g.moveTo(w-8,8);g.lineTo(8,h-8);g.stroke()}
+    });
+  }
+  function syncTruck(){
+    if(!Q||Q.cfg.mode!=='out'||!tBoxes)return;
+    while(tBoxes.children.length)tBoxes.remove(tBoxes.children[0]);
+    var dep=Q.veh.walls*CD;
+    Q.grid.forEach(function(wall,wi){wall.forEach(function(col,ci){col.forEach(function(t,li){
+      if(!t)return;var z=-dep+wi*CD+CD/2,mats=M(WCOL[t.wt]);
+      mesh(B(CW-.05,CH-.04,CD-.06),[mats,mats,mats,mats,new T.MeshLambertMaterial({map:cartonTex(t)}),mats],(ci-1)*CW,.16+li*CH+CH/2,z,tBoxes);
+    })})});
+    var cz=-dep+Math.min(Q.cw,Q.veh.walls-1)*CD+CD;
+    if(tFrame){tFrame.position.set(0,(4*CH+.25)/2+.12,cz);tFrame.visible=Q.cw<Q.veh.walls}
+    tHits.forEach(function(hb){hb.position.z=cz-.35;hb.updateWorldMatrix(true,false)});
+  }
+  var view='rack',half=0,lens=$('#rackLens');
+  function focus(side){
+    half=side;
+    lens.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(+b.dataset.side===half))});
+    figs.forEach(function(f){f.visible=!half});stage.visible=!half;stLab.visible=!half;
+    projectView(V.size())
+  }
+  lens.onclick=function(e){
+    var b=e.target.closest('button');
+    if(b&&Q&&Q.phase==='play')focus(+b.dataset.side)
+  };
+  function setView(v){
+    view=v;focus(0);
+    lens.hidden=!(view==='rack'&&Q&&Q.places[0].kind==='rack')
+  }
+  function fit(w,h,width,dist){var ar=w/h,need=2*Math.atan(width/2/dist/ar)*180/Math.PI;return Math.min(78,Math.max(42,need))}
+  // The user can tap between a view change and the next WebGL frame.
+  // Projection and hittable meshes must already describe the new view.
+  function projectView(s){
+    cam.aspect=s.w/s.h;
+    if(view==='truck'){cam.position.set(TX,1.88,3.5);cam.lookAt(TX,1.52,0);cam.fov=fit(s.w,s.h,3.96,3.5)}
+    else if(Q&&Q.places[0].kind==='zone'){cam.position.set(0,8.45,7.3);cam.lookAt(0,.24,.8);cam.fov=fit(s.w,s.h,11.75,10.45)}
+    else if(half)WarehouseDetail.focusCamera(cam,half,s.w,s.h);
+    else{cam.position.set(0,5.9,9.8);cam.lookAt(0,1.04,0);cam.fov=fit(s.w,s.h,11.55,10.65)}
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld(true)
+  }
+  function render(now,dt){
+    var s=V.size();
+    if(ren.domElement.width!==Math.floor(s.w*ren.getPixelRatio())||ren.domElement.height!==Math.floor(s.h*ren.getPixelRatio()))ren.setSize(s.w,s.h,false);
+    if(FX)FX.size(s.w,s.h);
+    projectView(s);
+    if(Q&&Q.crew){Q.crew.forEach(function(h,i){
+      var f=figs[i],gx=i?1.2:-1.2,gz=1.6,tg=h.target;
+      if(tg){gx=tg.x;gz=(tg.kind==='zone'?tg.z+.95:.85)}
+      if(h.back){gx=i?1.2:-1.2;gz=1.6}
+      var dx=gx-f.position.x,dz=gz-f.position.z,d=Math.sqrt(dx*dx+dz*dz),st=3.2*dt;
+      if(d>.02){var k=Math.min(1,st/d);f.position.x+=dx*k;f.position.z+=dz*k;f.rotation.y=Math.atan2(dx,dz);f.position.y=Math.abs(Math.sin(now/90))*.04}else f.position.y=0;
+      f.userData.cb.visible=!!h.carry;
+    })}
+    charAnim(figs);if(FX){if(fxN++%120===0)FX.tune();FX.render()}else ren.render(scene,cam);
+  }
+  var ray=new T.Raycaster(),v2=new T.Vector2();
+  function click(e){
+    if(!Q||Q.phase!=='play')return;
+    projectView(V.size());
+    var r=cv.getBoundingClientRect();
+    v2.set((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height*2-1));
+    ray.setFromCamera(v2,cam);
+    var hit=ray.intersectObjects(view==='truck'?tHits:picks,false);
+    if(!hit.length)return;
+    var o=hit[0].object;
+    if(half&&o.userData.place&&Math.sign(o.userData.place.x)!==half)return;
+    if(o.userData.place)whTapPlace(o.userData.place);
+    else if(o.userData.col!==undefined)whTapCol(o.userData.col);
+  }
+  function xy(x,y,z){
+    projectView(V.size());
+    var v=new T.Vector3(x,y,z);v.project(cam);var r=cv.getBoundingClientRect();
+    return {x:r.left+(v.x+1)/2*r.width,y:r.top+(1-v.y)/2*r.height};
+  }
+  return {build:build,buildTruck:buildTruck,sync:sync,render:render,click:click,view:setView,getView:function(){return view},xy:xy};
+}
+
+/* ---------- 界面 ---------- */
+function whHud(){
+  $('#hudName').textContent='第 '+(levelIdx+1)+' 关 · '+Q.cfg.name;
+  $('#hudCtn').textContent=Q.cfg.mode==='put'?{wms:'上架 · PDA 指定库位',zone:'上架 · 按目的地分区',sku:'上架 · SKU 固定库位'}[Q.cfg.rule]:('出库 · '+Q.veh.t+' · '+{paper:'纸质拣货单',pda:'PDA 任务',wechat:'微信指令'}[Q.cfg.instr]);
+  var el=$('#hudTime'),m=Math.abs(Q.time)/Q.time0*120,txt=Math.floor(m/60)+':'+('0'+Math.floor(m%60)).slice(-2);
+  if(Q.time>=0){el.textContent=txt;el.classList.remove('over')}else{el.textContent='+'+txt;el.classList.add('over')}
+  $('#hudCombo').textContent=Q.combo;$('#hudScore').textContent=Q.score;
+}
+function whHint(msg,cls,ms){
+  var el=$('#hint');clearTimeout(hintT);
+  if(msg){el.className=cls||'';el.innerHTML=msg;hintT=setTimeout(function(){whHint()},ms||2000);return}
+  el.className='';if(!Q||Q.phase!=='play'){el.innerHTML='';return}
+  if(Q.cfg.mode==='put'){
+    var p=Q.hand;
+    if(!p){el.innerHTML='点下面一托货<small>空手点库位可以巡查，核对系统记录</small>';return}
+    var tip=Q.cfg.rule==='wms'?'PDA 指定库位 <b>'+p.loc+'</b>':Q.cfg.rule==='zone'?'查分区表，放到 '+p.code+' 对应的区':'查库位表，放到 '+p.code+' 的库位';
+    el.innerHTML=tip+'<small>'+p.id+' · '+p.code+' · '+p.n+' 箱</small>';
+  }else{
+    if(Q.hand){el.innerHTML='点车厢里的一列装进去<small>当前第 '+(Q.cw+1)+'/'+Q.veh.walls+' 面墙，最里面先装</small>';return}
+    if(Q.sel!==null&&Q.sel!==undefined){var L=Q.lines[Q.sel];el.innerHTML='在货架区找 '+L.code+' 的库位，点一下派工人去拿<small>冻结的货不能出</small>';return}
+    el.innerHTML='点指令派工人拣货，拣到待装区后点货装车<small>车厢 / 库区按钮切换画面</small>';
+  }
+}
+function whCrewStr(){
+  var s=Q.crew.map(function(h){return '<span'+(h.st.indexOf('等')===0?' class="w"':'')+'>'+h.name+' · '+h.st+'</span>'}).join('');
+  if(s!==crewStr){crewStr=s;$('#crew').innerHTML=s}
+}
+function whHeld(){
+  var h=$('#held');
+  if(!Q.hand){h.className='';h.textContent='空手';return}
+  var it=Q.hand,c=Q.colors[it.code]||'#ddd';
+  h.className='has';
+  h.innerHTML='<span class="wbox" style="background:'+(Q.cfg.mode==='out'?WCOL[it.wt]:'#c79a63')+'"><b style="background:'+c+'">'+it.code+'</b><i>'+(Q.cfg.mode==='out'?((Q.cfg.stops>1?STOPN[it.stop-1]+' ':'')+WTX[it.wt]):it.n+' 箱')+'</i></span>';
+}
+function whPanel(){
+  var el=$('#slots');el.style.gridTemplateColumns='1fr';
+  var h='<div class="wpanel">';
+  if(Q.cfg.mode==='put'){
+    h+='<div class="wrow">';
+    Q.pals.forEach(function(p,i){if(i>=8)return;h+='<button class="ptile'+(Q.hand===p?' on':'')+'" data-p="'+p.id+'"><b style="background:'+ePal(p.code)+'">'+p.code+'</b><i>'+p.id+' · '+p.n+' 箱</i></button>'});
+    if(!Q.pals.length)h+='<span class="muted">待上架区空了</span>';
+    h+='</div><div class="wrow">';
+    if(Q.cfg.rule==='wms')h+='<button class="wbtn" id="wBad">PDA：库位有货，申请换位</button>';
+    else h+='<button class="wbtn" id="wTab">'+(Q.cfg.rule==='sku'?'看库位表':'看分区表')+'</button>';
+    h+='<span class="wmeta">已上架 '+Q.done+'/'+Q.total+'</span></div>';
+  }else{
+    h+='<div class="wrow">';
+    h+='<button class="wbtn" id="wView">'+(WV.getView()==='truck'?'回库区':'去车厢')+'</button>';
+    h+='<button class="wbtn" id="wIns">'+{paper:'看拣货单',pda:'看 PDA',wechat:'看微信'}[Q.cfg.instr]+'</button>';
+    if(Q.cw<Q.veh.walls)h+='<button class="wbtn" id="wWall">封墙，装下一面</button>';
+    h+='<button class="wbtn hz" id="wDone">装完了，关门</button></div>';
+    h+='<div class="wrow">';
+    var vis=whVisibleLines();
+    vis.forEach(function(L){
+      var need=L.cancel?0:L.n,st=L.cancel?'已取消':(L.picked>=need?'已拣齐':'还差 '+(need-L.picked));
+      h+='<button class="ltile'+(Q.sel===L.id?' on':'')+(L.cancel?' x':'')+(L.picked>=need?' ok':'')+'" data-l="'+L.id+'"><b style="background:'+ePal(L.code)+'">'+L.code+'</b><i>'+(Q.cfg.stops>1?STOPN[L.stop-1]+' ':'')+WTX[L.wt]+' · '+L.n+' 件 · '+st+'</i></button>';
+    });
+    h+='</div><div class="wrow toks">';
+    var stg=Q.toks.filter(function(t){return t.where==='stage'}),grp={},ord=[];
+    stg.forEach(function(t){var k=tkey(t);if(!grp[k]){grp[k]=[];ord.push(k)}grp[k].push(t)});
+    ord.forEach(function(k){var t=grp[k][0],on=Q.hand&&tkey(Q.hand)===k;h+='<button class="tok'+(on?' on':'')+'" data-t="'+t.id+'" style="background:'+WCOL[t.wt]+'"><b style="background:'+ePal(t.code)+'">'+t.code+'</b><i>'+(Q.cfg.stops>1?STOPN[t.stop-1]:'')+WTX[t.wt]+' ×'+grp[k].length+'</i></button>'});
+    if(!stg.length)h+='<span class="wmeta">待装区没货。车上 '+Q.toks.filter(function(t){return t.where==='truck'}).length+' 件</span>';
+    else h+='<button class="wbtn" id="wRet">退回库位</button>';
+    h+='</div>';
+  }
+  h+='</div>';
+  el.innerHTML=h;
+}
+function tkey(t){return t.code+'|'+t.stop+'|'+t.wt+'|'+t.line+'|'+(t.wrong?1:0)}
+function whVisibleLines(){
+  if(Q.cfg.instr!=='pda')return Q.lines;
+  var out=[];for(var i=0;i<Q.lines.length;i++){var L=Q.lines[i];out.push(L);if(!L.cancel&&L.picked<L.n)break}
+  return out;
+}
+$('#slots').addEventListener('click',function(e){
+  if(!Q||Q.phase!=='play')return;
+  var b=e.target.closest('button');if(!b)return;
+  if(b.dataset.p){var p=Q.pals.filter(function(x){return x.id===b.dataset.p})[0];Q.hand=Q.hand===p?null:p;if(Q.hand&&Q.cfg.rule==='wms'&&!p.loc)assignWms(p);whHeld();whPanel();whHint();beep(420,.05,'triangle');return}
+  if(b.id==='wBad'){whReport();return}
+  if(b.id==='wTab'){whTable();return}
+  if(b.id==='wView'){WV.view(WV.getView()==='truck'?'rack':'truck');whPanel();return}
+  if(b.id==='wIns'){whInstr(true);return}
+  if(b.id==='wWall'){whSealWall();return}
+  if(b.id==='wDone'){whFinishOut();return}
+  if(b.id==='wRet'){whReturn();return}
+  if(b.dataset.l!==undefined){whTapLine(Q.lines.filter(function(L){return L.id===+b.dataset.l})[0]);return}
+  if(b.dataset.t){var t=Q.toks.filter(function(x){return x.id===+b.dataset.t})[0];Q.hand=(Q.hand&&tkey(Q.hand)===tkey(t))?null:t;if(Q.hand&&WV.getView()!=='truck'){WV.view('truck')}whHeld();whPanel();whHint();beep(420,.05,'triangle');return}
+});
+function whFloat(x,y,z,txt,neg){
+  var p=WV.xy(x,y,z);if(!p)return;var a=$('#app').getBoundingClientRect();
+  var f=document.createElement('span');f.className='float '+(neg?'n':'p');f.textContent=txt;
+  f.style.left=(p.x-a.left-14)+'px';f.style.top=(p.y-a.top-10)+'px';$('#app').appendChild(f);setTimeout(function(){f.remove()},720);
+}
+function whAdd(n,pl,txt){Q.score+=n;if(pl)whFloat(pl.x,(pl.y||0)+.9,(pl.z||0)+.4,txt||((n>0?'+':'')+n),n<0);whHud()}
+
+/* ---------- 上架 ---------- */
+function whTapPlace(pl){
+  if(Q.cfg.mode==='out'){whPickAt(pl);return}
+  var p=Q.hand;
+  if(!p){whInspect(pl);return}
+  var it=pl.items[0];
+  if(pl.items.length>=pl.cap){
+    if(it&&it.unreg&&Q.cfg.rule==='wms'&&p.loc===pl.id){whAdd(-10,pl);whHint('库位上有一托没登记的货，叠不上去。用「申请换位」','bad',2600);beep(140,.15,'sawtooth');return}
+    whAdd(-10,pl);Q.combo=0;whHint(pl.id+' 已经有货了','bad');beep(140,.15,'sawtooth');return;
+  }
+  var right=correctLoc(p);
+  if(right!==pl.id){
+    Q.wrong++;Q.combo=0;whAdd(-15,pl);
+    var why=Q.cfg.rule==='wms'?'系统给的是 '+p.loc+'，放别处以后拣货找不到':Q.cfg.rule==='sku'?p.code+' 的库位是 '+Q.table[p.code].join(' / ')+(Q.table[p.code].length&&plById(Q.table[p.code][0]).items.length?'，主库位满了放副库位':''):p.code+' 在 '+Q.zmap[p.code]+(right==='溢出'?'，那个区满了放溢出区':'');
+    whHint(why,'bad',2800);beep(130,.18,'sawtooth',.05);return;
+  }
+  p.loc=pl.id;pl.resv=null;pl.items.push(p);Q.pals.splice(Q.pals.indexOf(p),1);Q.hand=null;Q.done++;Q.mine++;Q.combo++;if(Q.combo>Q.maxCombo)Q.maxCombo=Q.combo;
+  var pts=Q.combo>=5?15:10;whAdd(pts,pl);beep(660+Math.min(Q.combo,12)*30,.07,'triangle',.05);
+  WV.sync();whHeld();whPanel();whHint();whCheckPut();
+}
+function whInspect(pl){
+  var bad=pl.items.filter(function(it){return it.loc&&it.loc!==pl.id});
+  if(Q.cfg.rule==='wms'&&pl.resv&&!pl.items.length){}
+  if(!bad.length){
+    var it=pl.items[0];
+    whHint(pl.id+'：'+(it?(it.unreg?'一托没登记的货':'系统记录和实物一致'):'空库位'),'',1600);beep(300,.05);return;
+  }
+  bad.forEach(function(it){
+    pl.items.splice(pl.items.indexOf(it),1);
+    var t=plById(it.loc);
+    if(t&&t.items.length<t.cap)t.items.push(it);else{it.loc=pl.id;pl.items.push(it)}
+  });
+  Q.fixed+=bad.length;whAdd(15*bad.length,pl);WV.sync();
+  whHint('巡查到位：'+bad.map(function(it){return it.code+' 应在 '+it.loc}).join('，')+'，已挪回','good',2600);beep(880,.1,'triangle');
+}
+function whReport(){
+  var p=Q.hand;
+  if(!p){whHint('先点一托货，看 PDA 给的库位','bad');return}
+  var pl=plById(p.loc);
+  if(pl&&pl.items.length&&pl.items[0].unreg){
+    pl.reported=true;pl.resv=null;pl.flag=true;assignWms(p,pl.id);Q.phFound++;whAdd(20,pl);WV.sync();
+    whHint('已报库位异常，'+pl.id+' 挂牌待查。新库位 '+p.loc,'good',2600);beep(880,.1,'triangle');
+  }else{whAdd(-10,pl);whHint(p.loc+' 是空的，不用换位','bad');beep(140,.15,'sawtooth')}
+  whHint();whPanel();
+}
+function whTable(){
+  var rows='';
+  if(Q.cfg.rule==='sku')Q.codes.forEach(function(k){rows+='<tr><td>'+k+'</td><td>'+Q.table[k][0]+'</td><td>'+Q.table[k][1]+'</td></tr>'});
+  else Q.codes.forEach(function(k){rows+='<tr><td>'+k+'</td><td>'+Q.zmap[k]+'</td></tr>'});
+  show('<h2>'+(Q.cfg.rule==='sku'?'固定库位表':'今日分区表')+'</h2><div class="paper"><table><tr><th>'+(Q.cfg.rule==='sku'?'SKU':'目的仓')+'</th><th>'+(Q.cfg.rule==='sku'?'主库位':'区')+'</th>'+(Q.cfg.rule==='sku'?'<th>副库位</th>':'')+'</tr>'+rows+'</table></div>'+
+    '<p class="tip">'+(Q.cfg.rule==='sku'?'主库位满了放副库位。':'区满了（3 托）放溢出区。')+'看表的时候时间照走。</p><button class="btn" id="wBack">回去干活</button>');
+  $('#wBack').addEventListener('click',hide);
+}
+function whCheckPut(){
+  if(Q.phase==='play'&&!Q.pals.length&&!Q.hand&&Q.crew.every(function(h){return !h.carry}))whEndPut();
+}
+function crewPut(h,dt){
+  h.t-=dt;if(h.t>0)return;
+  if(!h.carry){
+    var p=Q.pals.filter(function(x){return x!==Q.hand})[0];
+    if(!p){h.st='待命';h.t=.5;h.target=null;h.back=false;whCheckPut();return}
+    Q.pals.splice(Q.pals.indexOf(p),1);
+    var loc=Q.cfg.rule==='wms'?(p.loc||assignWms(p)):correctLoc(p);
+    if(Q.cfg.rule==='wms'&&loc&&plById(loc).items.length){plById(loc).resv=null;loc=assignWms(p,loc)}
+    if(!loc){Q.pals.push(p);h.t=.5;return}
+    p.loc=loc;var tg=plById(loc);
+    if(Math.random()<Q.cfg.err){var nb=Q.places.filter(function(x){return x!==tg&&x.items.length<x.cap&&!x.resv&&Math.abs(Q.places.indexOf(x)-Q.places.indexOf(tg))<=3});if(nb.length)tg=pick(nb)}
+    h.carry=p;h.target=tg;h.back=false;h.t=Q.cfg.hp*(.8+Math.random()*.3);h.st='上架 '+p.code;WV.sync();whPanel();
+  }else{
+    var tg2=h.target,p2=h.carry;
+    if(tg2.items.length>=tg2.cap){var alt=Q.places.filter(function(x){return x.items.length<x.cap&&!x.resv});tg2=alt.length?pick(alt):tg2}
+    plById(p2.loc).resv=null;tg2.items.push(p2);Q.done++;Q.score+=3;
+    h.carry=null;h.back=true;h.t=Q.cfg.hp*(.5+Math.random()*.2);h.st='回待上架区';WV.sync();whPanel();whHud();
+  }
+}
+function whEndPut(){
+  Q.phase='done';
+  var bad=0;Q.places.forEach(function(pl){pl.items.forEach(function(it){if(it.loc&&it.loc!==pl.id)bad++})});
+  var miss=Q.cfg.rule==='wms'?Q.places.filter(function(pl){return pl.items.length&&pl.items[0].unreg&&!pl.reported}).length:0;
+  Q.log={bad:-40*bad,timeBonus:Q.time>0?Math.round(Q.time)*2:0};Q.score+=Q.log.bad+Q.log.timeBonus;
+  var rows=[['全组上架（你亲手 '+Q.mine+'）',Q.total+' 托'],['你放错 / 最高连击',Q.wrong+' / '+Q.maxCombo],['巡查挑出放错库位',Q.fixed+' 托 +'+Q.fixed*15],
+    ['库存差异（没查出来）',bad+' 托 '+(bad?Q.log.bad:0)]];
+  if(Q.cfg.rule==='wms')rows.push(['没登记的托盘报异常',Q.phFound+' 个 +'+Q.phFound*20+(miss?'，漏报 '+miss:'')]);
+  rows.push([Q.over?'超出时限':'时限内完成',Q.over?'-'+Q.over*3:'+'+Q.log.timeBonus]);
+  whResult(rows,bad?'有 '+bad+' 托货实物和系统库位对不上，出库时会找不到货、发错货。':'系统库位和实物全部一致，出库可以直接按单拣。');
+}
+
+/* ---------- 拣货 ---------- */
+function whTapLine(L){
+  if(!L||L.cancel)return;
+  if(L.picked>=L.n){whHint(L.code+' 已经拣齐','',1200);return}
+  if(Q.cfg.instr==='wechat'){Q.sel=Q.sel===L.id?null:L.id;whPanel();whHint();if(Q.sel!==null)WV.view('rack');return}
+  var h=Q.crew.filter(function(x){return !x.job})[0];
+  if(!h){whHint('两个人都在拣货，等一下','bad',1400);return}
+  var rest=L.n-L.picked-L.inflight;if(rest<=0){whHint(L.code+' 已经派人去拿了','',1200);return}
+  var loc=null;for(var i=0;i<L.locs.length;i++){var pl=plById(L.locs[i][0]);if(pl.items.length&&pl.items[0].n>0&&pl.items[0].code===L.code){loc=pl;break}}
+  if(!loc){whHint('库位上没货了','bad');return}
+  whDispatch(h,L,loc,rest);beep(500,.05,'triangle');
+}
+function whPickAt(pl){
+  if(Q.sel===null||Q.sel===undefined){var it=pl.items[0];whHint(pl.id+'：'+(it?it.code+(it.frozen?'（冻结）':'')+' 剩 '+it.n+' 件':'空库位'),'',1500);return}
+  var L=Q.lines.filter(function(x){return x.id===Q.sel})[0],it2=pl.items[0];
+  if(!it2){whAdd(-5,pl);whHint(pl.id+' 是空库位','bad');return}
+  if(it2.code!==L.code){whAdd(-10,pl);Q.combo=0;whHint(pl.id+' 是 '+it2.code+'，不是 '+L.code,'bad');beep(140,.15,'sawtooth');return}
+  if(it2.frozen){whAdd(-15,pl);Q.combo=0;whHint(pl.id+' 挂着冻结牌，这批货不能出。找另一个库位','bad',2600);beep(140,.15,'sawtooth');return}
+  var h=Q.crew.filter(function(x){return !x.job})[0];
+  if(!h){whHint('两个人都在拣货，等一下','bad',1400);return}
+  var rest=L.n-L.picked-L.inflight;if(rest<=0){whHint(L.code+' 已经派人去拿了','',1200);return}
+  whDispatch(h,L,pl,rest);Q.sel=null;whAdd(5,pl);whPanel();whHint();beep(500,.05,'triangle');
+}
+function whDispatch(h,L,pl,rest){
+  var take=Math.min(rest,pl.items[0].n);
+  var wrong=null;
+  if(Math.random()<Q.cfg.err){var nb=Q.places.filter(function(x){return x!==pl&&x.items.length&&x.items[0].code!==L.code&&!x.items[0].unreg&&Math.abs(Q.places.indexOf(x)-Q.places.indexOf(pl))===1});if(nb.length)wrong=pick(nb)}
+  h.job={L:L,pl:pl,n:take,wpl:wrong,wn:wrong?Math.min(take,R(1,2)):0,wcode:wrong?wrong.items[0].code:null};L.inflight+=take;h.target=pl;h.back=false;h.carry=null;h.t=Q.cfg.hp*(.8+Math.random()*.3);h.st='去 '+pl.id+' 拿 '+L.code;
+  whCrewStr();whPanel();
+}
+function crewOut(h,dt){
+  if(!h.job){h.st=h.st==='待命'?h.st:'待命';return}
+  h.t-=dt;if(h.t>0)return;
+  var j=h.job;
+  if(!h.carry){
+    var it=j.pl.items[0];var n=it&&it.code===j.L.code?Math.min(j.n-j.wn,it.n):0;
+    if(it&&n){it.n-=n;if(it.n<=0)j.pl.items.splice(0,1)}
+    if(j.wn&&j.wpl.items[0]){var wi=j.wpl.items[0];j.wn=Math.min(j.wn,wi.n);wi.n-=j.wn;if(wi.n<=0)j.wpl.items.splice(0,1)}else j.wn=0;
+    j.got=n;h.carry=true;h.back=true;h.t=Q.cfg.hp*(.6+Math.random()*.2);h.st='搬回待装区';WV.sync();
+  }else{
+    var L=j.L;
+    for(var i=0;i<j.got;i++)Q.toks.push({id:++Q.tid,code:L.code,stop:L.stop,wt:L.wt,line:L.id,wrong:false,where:'stage'});
+    for(i=0;i<j.wn;i++)Q.toks.push({id:++Q.tid,code:j.wcode,stop:L.stop,wt:Q.wt[j.wcode]||'m',line:L.id,wrong:true,where:'stage'});
+    L.inflight-=j.n;L.picked+=j.got;
+    if(j.got+j.wn<j.n){whHint(j.pl.id+' 上只有 '+j.got+' 件，'+L.code+' 还差 '+(L.n-L.picked)+'，换个库位','bad',2600)}
+    h.job=null;h.carry=null;h.target=null;h.back=true;h.st='待命';WV.sync();whPanel();
+  }
+}
+function whReturn(){
+  var t=Q.hand;
+  if(!t||t.where!=='stage'){whHint('先点待装区里要退的那件','bad');return}
+  var L=Q.lines.filter(function(x){return x.id===t.line})[0];
+  var extra=t.wrong||L.cancel||Q.toks.filter(function(x){return x.line===t.line&&!x.wrong&&x.where!=='gone'}).length>L.n;
+  t.where='gone';Q.hand=null;
+  if(!t.wrong)L.picked=Math.max(0,L.picked-1)
+  if(extra){Q.fixed++;Q.score+=15;whHint(t.code+' 退回库位，没装错车','good')}else{Q.score-=5;whHint('这件是单子上要的，退回去还得重新拣','bad')}
+  whHud();whHeld();whPanel();WV.sync();beep(extra?880:140,.1,extra?'triangle':'sawtooth');
+}
+
+/* ---------- 装车 ---------- */
+function whTapCol(c){
+  var t=Q.hand;
+  if(!t){whHint('先点待装区的一件货','bad');return}
+  if(Q.cw>=Q.veh.walls){whHint('车装满了','bad');return}
+  var wall=Q.grid[Q.cw],col=wall[c],lev=col.indexOf(null);
+  if(lev<0){whHint('这一列满了，换一列','bad');return}
+  var pts=10,msgs=[];
+  if(lev>0){var under=col[lev-1];if(WRK[under.wt]<WRK[t.wt]){under.dmg=true;pts-=30;Q.crush++;msgs.push('重压轻：'+WTX[t.wt]+'货压在'+WTX[under.wt]+'货上，下面的箱子压坏了')}}
+  if(Q.cfg.stops>1){
+    var buried=null;
+    for(var w=0;w<Q.cw;w++)Q.grid[w].forEach(function(cc){cc.forEach(function(x){if(x&&x.stop<t.stop&&(!buried||x.stop<buried))buried=x.stop})});
+    if(buried){pts-=25;Q.order++;msgs.push('第 '+buried+' 站的货在里面，被第 '+t.stop+' 站的货挡住，到站卸不出来')}
+  }
+  col[lev]=t;t.where='truck';Q.loaded++;
+  Q.hand=Q.toks.filter(function(x){return x.where==='stage'&&tkey(x)===tkey(t)})[0]||null;
+  if(pts>0){Q.combo++;if(Q.combo>Q.maxCombo)Q.maxCombo=Q.combo}else Q.combo=0;
+  Q.score+=pts;
+  whFloat(40+(c-1)*.8,.3+lev*.6+.4,-(Q.veh.walls-Q.cw)*.75+.6,(pts>0?'+':'')+pts,pts<0);
+  if(msgs.length){whHint(msgs.join('；'),'bad',3000);beep(130,.18,'sawtooth',.05)}else{beep(660+Math.min(Q.combo,12)*30,.07,'triangle',.05)}
+  if(wall.every(function(cc){return cc.every(function(x){return x})})){Q.cw++;if(Q.cw<Q.veh.walls&&!msgs.length)whHint('这面墙满了，下一面','good',1500)}
+  WV.sync();whHud();whHeld();whPanel();if(!msgs.length)whHint();
+}
+function whSealWall(){
+  if(Q.cw>=Q.veh.walls)return;
+  var empty=0;Q.grid[Q.cw].forEach(function(cc){cc.forEach(function(x){if(!x)empty++})});
+  if(Q.cw<Q.veh.walls-1&&empty){Q.score-=8*empty;Q.gaps+=empty;whHint('这面墙还空 '+empty+' 格就封了，路上会倒垛，-'+8*empty,'bad',2600);beep(140,.15,'sawtooth')}
+  Q.cw++;WV.sync();whHud();whPanel();
+}
+function whInstr(manual){
+  var h='';
+  if(Q.cfg.instr==='paper'){
+    var rows='';Q.lines.forEach(function(L){rows+='<tr'+(L.cancel?' class="diff"':'')+'><td>'+L.locs.map(function(x){return x[0]+(L.locs.length>1?'（'+x[1]+'）':'')}).join('<br>')+'</td><td>'+L.code+'</td><td class="n">'+L.n+'</td><td>'+WTX[L.wt]+'</td>'+(Q.cfg.stops>1?'<td>'+STOPN[L.stop-1]+'</td>':'')+'</tr>'});
+    h='<h2>拣货单 · '+Q.veh.t+'</h2><div class="paper"><div class="hd">出库单 OUT-'+Q.no+' ｜ '+Q.dest+' ｜ 共 '+Q.total+' 件</div><table><tr><th>库位</th><th>代码</th><th class="n">件数</th><th>重量</th>'+(Q.cfg.stops>1?'<th>卸货站</th>':'')+'</tr>'+rows+'</table></div>';
+  }else if(Q.cfg.instr==='pda'){
+    var L=whVisibleLines().filter(function(x){return !x.cancel&&x.picked<x.n}).slice(-1)[0];
+    h='<h2>PDA 任务</h2><div class="pda"><div class="pdah">出库 OUT-'+Q.no+' · '+Q.veh.t+'</div>'+(L?'<div class="pdal">库位 <b>'+L.locs.map(function(x){return x[0]}).join(' / ')+'</b></div><div class="pdal">'+L.code+' × '+(L.n-L.picked)+' 件 · '+WTX[L.wt]+(Q.cfg.stops>1?' · 卸货站 '+STOPN[L.stop-1]:'')+'</div><div class="pdas">完成这一条，下一条才会出来</div>':'<div class="pdal">任务都拣完了，去装车</div>')+'</div>';
+  }else{
+    h='<h2>微信 · 仓库群</h2><div class="chat">'+Q.msgs.map(function(m){return '<div class="msg'+(m.me?' me':'')+'"><span>'+m.who+'</span><p>'+m.t+'</p></div>'}).join('')+'</div>';
+  }
+  h+=(Q.cfg.stops>1?'<p class="tip">多点配送：最后一站的货先装、装最里面；第一站的货最后装、靠车门。重的在下，轻的在上。</p>':'<p class="tip">散货装：一面墙一面墙往外装，墙要码满码平；重的在下，轻的在上。</p>');
+  h+='<button class="btn" id="wBack">'+(manual?'回去干活':'开始')+'</button>';
+  show(h);$('#wBack').addEventListener('click',function(){hide();if(!manual){Q.phase='play';whHint()}});
+}
+function whWechatAmend(){
+  var cand=Q.lines.filter(function(L){return !L.cancel&&L.picked===0&&L.inflight===0});
+  var L=cand.length?pick(cand):pick(Q.lines.filter(function(x){return !x.cancel}));
+  if(!L)return;
+  var type=Math.random()<.5&&L.n>3?'qty':'cancel',txt;
+  if(type==='qty'){var nn=L.n-2;txt=L.code+' 改成 '+nn+' 件，客户那边少订了';L.n=nn}
+  else{txt=L.code+' 这票不装了，客户取消。已经拿出来的退回库位';L.cancel=true}
+  Q.msgs.push({who:'仓管 Lisa',t:'@领班 '+txt});Q.amend=L.id;
+  whHint('微信新消息：'+txt,'bad',4200);beep(880,.08,'square');beep(990,.08,'square');whPanel();
+}
+function whFinishOut(){
+  Q.phase='close';
+  var byCode={};Q.lines.forEach(function(L){byCode[L.code]={need:L.cancel?0:L.n,got:0}});
+  var wrongIn=0;
+  Q.toks.forEach(function(t){if(t.where!=='truck')return;if(t.wrong||!byCode[t.code]){wrongIn++;return}byCode[t.code].got++});
+  var miss=0,over=0;for(var k in byCode){var d=byCode[k].got-byCode[k].need;if(d<0)miss-=d;else over+=d}
+  var empty=0;for(var w=0;w<Q.veh.walls-1;w++)Q.grid[w].forEach(function(cc){cc.forEach(function(x){if(!x)empty++})});
+  Q.res={byCode:byCode,wrongIn:wrongIn,miss:miss,over:over,empty:empty};
+  whCloseSteps();
+}
+var CLOSE=[
+ {id:'full',t:'拍满车照',d:'每面墙、车门口都要拍到'},
+ {id:'count',t:'对装车单点数',d:''},
+ {id:'strap',t:'最后一面墙上拉紧带 / 挡板',d:''},
+ {id:'seal',t:'关门，上铅封',d:''},
+ {id:'cmr',t:'封号、件数写进 CMR，司机签字',d:''},
+ {id:'go',t:'放车',d:''},
+ {id:'skip',t:'先放车，照片回头补',d:'',trap:1},
+ {id:'nonum',t:'铅封号不用记',d:'',trap:1}
+];
+function whCloseSteps(msg,cls){
+  if(!Q.cs)Q.cs={done:[],order:shuffle(CLOSE.filter(function(c){return Q.veh.seal||c.id!=='seal'}).map(function(c){return c.id})),gone:{}};
+  var cs=Q.cs,dh='',bt='';
+  cs.done.forEach(function(id,i){var c=CLOSE.filter(function(x){return x.id===id})[0];dh+='<li>'+(i+1)+'. '+c.t+'</li>'});
+  cs.order.forEach(function(id){if(cs.done.indexOf(id)>=0||cs.gone[id])return;var c=CLOSE.filter(function(x){return x.id===id})[0];bt+='<button class="btn alt step" data-id="'+id+'">'+c.t+(c.d?'<small>'+c.d+'</small>':'')+'</button>'});
+  show('<h2>装完关门</h2><p>按顺序做，一步点一下。</p>'+(dh?'<ol class="donelist">'+dh+'</ol>':'')+(msg?'<p class="verdict '+cls+'">'+msg+'</p>':'')+'<div class="steps">'+bt+'</div>');
+  Array.prototype.forEach.call(document.querySelectorAll('.step'),function(b){b.addEventListener('click',function(){whCloseTap(b.getAttribute('data-id'))})});
+}
+function whCloseTap(id){
+  var cs=Q.cs,seq=['full','count','strap'].concat(Q.veh.seal?['seal']:[]).concat(['cmr','go']);
+  function bad(n,m){Q.score-=n;Q.log.close-=n;whHud();beep(140,.15,'sawtooth');whCloseSteps('-'+n+'　'+m,'bad')}
+  if(id==='skip'){cs.gone[id]=1;bad(30,'车一走，装车照就是唯一的证据。少货、压坏都说不清。');return}
+  if(id==='nonum'){cs.gone[id]=1;bad(30,'铅封号要写进 CMR，到仓开柜时对封条，对不上就是途中被开过。');return}
+  if(seq[cs.done.length]!==id){bad(10,'顺序不对：'+{full:'先拍照，再点数',count:'拍完照点数',strap:'点完数上拉紧带再关门',seal:'关门上封，再写 CMR',cmr:'CMR 签完才能放车',go:'前面几步还没做完'}[id]);return}
+  cs.done.push(id);Q.score+=10;Q.log.close+=10;whHud();beep(620,.06,'triangle');
+  if(id==='count'){whCount();return}
+  if(id==='go'){whEndOut();return}
+  whCloseSteps();
+}
+function whCount(){
+  var rows='',r=Q.res,diff=null;
+  Q.lines.forEach(function(L){var b=r.byCode[L.code];if(b.got!==b.need&&!diff)diff=L.code;rows+='<tr data-k="'+L.code+'"><td>'+L.code+(L.cancel?'（已取消）':'')+'</td><td class="n">'+b.need+'</td><td class="n">'+b.got+'</td><td class="n"><span class="pk">这行不对</span></td></tr>'});
+  if(r.wrongIn&&!diff)diff='WRONG';
+  rows+='<tr data-k="WRONG"><td>单子上没有的货</td><td class="n">0</td><td class="n">'+r.wrongIn+'</td><td class="n"><span class="pk">这行不对</span></td></tr>';
+  Q.diff=diff;
+  show('<h2>对装车单点数</h2><p>车上实装和装车单对一下。哪行对不上点哪行，都对就签字。</p><div class="paper"><table id="cnt"><tr><th>代码</th><th class="n">装车单</th><th class="n">车上</th><th></th></tr>'+rows+'</table></div><button class="btn" id="allOk">全部相符</button>');
+  Array.prototype.forEach.call(document.querySelectorAll('#cnt tr[data-k]'),function(tr){tr.classList.add('pickable');tr.addEventListener('click',function(){whCountAns(tr.getAttribute('data-k'))})});
+  $('#allOk').addEventListener('click',function(){whCountAns(null)});
+}
+function whCountAns(k){
+  var right=Q.diff===k;Q.log.count=right?60:-40;Q.score+=Q.log.count;whHud();
+  beep(right?760:140,.15,right?'triangle':'sawtooth');
+  whCloseSteps((right?'+60　':'-40　')+(Q.diff?'有差异就要当场改单或补货，不能签错的数。':'数量一致。'),right?'good':'bad');
+}
+function whEndOut(){
+  Q.phase='done';var r=Q.res;
+  Q.log.wrong=-40*r.wrongIn;Q.log.miss=-30*(r.miss+r.over);Q.log.timeBonus=Q.time>0?Math.round(Q.time)*2:0;
+  Q.score+=Q.log.wrong+Q.log.miss+Q.log.timeBonus;
+  var rows=[['装车件数',Q.loaded+' 件'],['退回拣错 / 取消的货',Q.fixed+' 件 +'+Q.fixed*15],['重压轻压坏',Q.crush+' 次 -'+Q.crush*30]];
+  if(Q.cfg.stops>1)rows.push(['卸货顺序装反',Q.order+' 次 -'+Q.order*25]);
+  rows.push(['装错货上车',r.wrongIn+' 件 '+(Q.log.wrong||0)],['少装 / 多装',(r.miss+r.over)+' 件 '+(Q.log.miss||0)],['墙没码满就封',Q.gaps+' 格 -'+Q.gaps*8],['关门流程 / 点数',(Q.log.close>0?'+':'')+Q.log.close+' / '+(Q.log.count>0?'+':'')+Q.log.count],[Q.over?'超出时限':'时限内完成',Q.over?'-'+Q.over*3:'+'+Q.log.timeBonus]);
+  var tip=r.wrongIn||r.miss||r.over?'车上的货和装车单对不上：到仓会被拒收或者索赔。':(Q.crush?'数对上了，但有压坏的箱子，到仓开箱会被记破损。':'车装得又满又稳，数量对，单据齐，司机可以走了。');
+  whResult(rows,tip);
+}
+function whResult(rows,tip){
+  hint();
+  var ratio=Q.score/(Q.total*(Q.cfg.mode==='put'?14:10));
+  var stars=ratio>=1.35?3:(ratio>=1.0?2:(ratio>=0.6?1:0));
+  var st='';for(var i=0;i<3;i++)st+=i<stars?'★':'<s>★</s>';
+  var isBest=!best[levelIdx]||Q.score>best[levelIdx];if(isBest){best[levelIdx]=Q.score;saveBest()}
+  window.__whLast={mode:Q.cfg.mode,score:Q.score,stars:stars,res:Q.res||null,fixed:Q.fixed,wrong:Q.wrong||0,crush:Q.crush||0};
+  show('<h2>第 '+(levelIdx+1)+' 关完成</h2><div class="stars">'+st+'</div><dl class="tally">'+rows.map(function(r){return '<dt>'+r[0]+'</dt><dd>'+r[1]+'</dd>'}).join('')+
+    '<dt class="tot">本关得分'+(isBest?'（新纪录）':'')+'</dt><dd class="tot">'+Q.score+'</dd></dl><p class="tip">'+tip+'</p>'+
+    '<div class="row"><button class="btn alt" id="again">重来</button><button class="btn" id="next">下一关</button></div>'+(EMB?'<button class="btn alt" id="hubR">回生涯大厅</button>':''));
+  $('#again').addEventListener('click',function(){startLevel(levelIdx)});
+  $('#next').addEventListener('click',function(){startLevel(levelIdx+1)});
+  if($('#hubR'))$('#hubR').addEventListener('click',function(){goHub()});
+}
+
+/* ---------- 开局 ---------- */
+function whStart(n,cfg){
+  levelIdx=n;S=null;crewStr='';document.body.classList.add('wh');
+  if(!WV)WV=initW();
+  if(cfg.mode==='put')genPut(cfg);else genOut(cfg);
+  var q=Q;
+  q.phase='intro';q.score=0;q.combo=0;q.maxCombo=0;q.done=0;q.mine=0;q.wrong=0;q.fixed=0;q.over=0;q.hand=null;q.sel=null;q.tid=0;
+  q.phTodo=cfg.phantom||0;q.phFound=0;q.loaded=0;q.crush=0;q.order=0;q.gaps=0;q.cw=0;q.log={close:0,count:0};
+  q.no=R(40000,49999);q.dest=cfg.veh==='box'?'Köln 市内 '+cfg.stops+' 个卸货点':cfg.veh==='ctn'?'回装出口 Hamburg':'Amazon '+pick(['DTM2','CGN1','DUS2']);
+  var units=cfg.mode==='put'?q.total:q.total;
+  q.time0=q.time=Math.round(units*(cfg.mode==='put'?cfg.spb*2.2:cfg.spb)+10);
+  q.crew=[{name:'小李',t:1,st:'待命'},{name:'老周',t:1.6,st:'待命'}];
+  if(cfg.mode==='out'){
+    q.lines.forEach(function(L){L.inflight=0});
+    q.grid=[];for(var w=0;w<q.veh.walls;w++){var wall=[];for(var c=0;c<3;c++)wall.push([null,null,null,null]);q.grid.push(wall)}
+    q.msgs=[];
+    if(cfg.instr==='wechat'){
+      q.msgs.push({who:'仓管 Lisa',t:'领班，7 号门 '+q.veh.t+'到了，装下面这些：'});
+      q.lines.forEach(function(L){q.msgs.push({who:'仓管 Lisa',t:L.code+' '+L.n+' 件'+(cfg.stops>1?'，第 '+L.stop+' 站':'')+(L.wt==='h'?'，这个很重':L.wt==='l'?'，这个轻，别压':'')})});
+      q.msgs.push({who:'仓管 Lisa',t:'库位你们自己在系统里查一下，有冻结牌的别动'});
+      q.amendAt=q.time0*.55;
+    }
+  }
+  document.documentElement.style.setProperty('--ctn',cfg.mode==='put'?'#2c5fa8':'#8d949c');
+  $('#strap').classList.remove('on');
+  WV.build();if(cfg.mode==='out'){WV.buildTruck();WV.view('rack')}else WV.view('rack');
+  V.setAlt(function(now,dt){WV.render(now,dt)},function(e){WV.click(e)});
+  whHud();whHeld();whPanel();whCrewStr();hint();
+  var intro={
+    wms:'刚拆完的柜，托盘要上架。扫托盘，PDA 给库位，照着放。系统偶尔会把库位分到一个实际上有货的位置（有人放了没登记的托盘）：发现了点「申请换位」，别硬塞。工人也会放错位，空手点库位巡查。',
+    zone:'快转仓按目的仓分区堆放，分区每天按出库计划变，先看分区表。一个区最多 3 托，满了放溢出区。工人会放错区，空手点区巡查。',
+    sku:'海外仓入仓，每个 SKU 有固定的主库位和副库位。主库位上还有老库存就放副库位。先看库位表。',
+    paper:'库方打印了拣货单：库位、代码、件数都写好了。点一条派工人去拿，拿回待装区，你来装车。有一条的货分在两个库位。',
+    pda:'PDA 一次只出一条任务，做完才出下一条，事先看不到整车有哪些货。多点配送要按卸货顺序装：最后一站最先装、放最里面。',
+    wechat:'仓管在微信群里说要装什么，不给库位，自己在货架区找（点库位能看是什么货）。有一批挂着冻结牌，不能出。中途可能会改单。'
+  }[cfg.mode==='put'?cfg.rule:cfg.instr];
+  var b=best[n];
+  show('<h2>第 '+(n+1)+' 关 · '+cfg.name+'</h2><p class="tip">'+intro+'</p>'+
+    (cfg.mode==='out'?'<p>车型：'+q.veh.t+'，'+q.veh.walls+' 面墙，每面墙 3 列 × 4 层。共 '+q.total+' 件。</p>':'<p>待上架 '+q.total+' 托。</p>')+
+    (b?'<p>这关最高分 '+b+'</p>':'')+'<button class="btn" id="go">'+(cfg.mode==='out'?'看指令':'开始上架')+'</button>');
+  $('#go').addEventListener('click',function(){
+    beep(500,.05,'triangle');
+    if(cfg.mode==='out')whInstr(false);
+    else{hide();q.phase='play';whHint()}
+    if(cfg.mode==='put'&&cfg.rule!=='wms')setTimeout(whTable,50),q.phase='play';
+  });
+}
+setInterval(function(){
+  if(Hall.open())return;
+  if(!Q||Q.phase!=='play'||S)return;
+  var dt=.1,before=Q.time;Q.time-=dt;
+  if(Q.time<0){var a=Math.floor(-Math.min(before,0)),b=Math.floor(-Q.time);if(b>a){Q.score-=3*(b-a);Q.over+=(b-a);if(a===0&&before>=0)whHint('超时了，司机开始算等待费','bad',2600)}}
+  if(Q.cfg.mode==='put')Q.crew.forEach(function(h){crewPut(h,dt)});
+  else{
+    Q.crew.forEach(function(h){crewOut(h,dt)});
+    if(Q.amendAt&&Q.time0-Q.time>=Q.amendAt){Q.amendAt=0;whWechatAmend()}
+  }
+  whCrewStr();whHud();
+},100);
+
+V=initV();
+window.__wh={start:function(n){startLevel(n)},Q:function(){return Q},correct:function(p){return correctLoc(p)},pl:function(id){return plById(id)},tapPlace:function(id){whTapPlace(plById(id))},tapCol:function(c){whTapCol(c)}};
+window.__kz={S:function(){return S},take:takeBox,tap:tapSlot,pt:function(b){return V.pt(b)}};
+startLevel(0);
+})();
+
+</script>
+</body>
+</html>

@@ -134,12 +134,15 @@ def create_return(body: ReturnIn, user: User = Depends(require_roles("admin", "c
 
 
 @router.get("/returns")
-def list_returns(status: str = "", user: User = Depends(current_user), db: Session = Depends(db_session)):
+def list_returns(status: str = "", user: User = Depends(current_user), db: Session = Depends(db_session),
+                 source: str = ""):
     stmt = select(ReturnOrder).where(ReturnOrder.tenant_id == user.tenant_id)
     if user.role == "client":
         stmt = stmt.where(ReturnOrder.client_code == user.client_code)
     if status:
         stmt = stmt.where(ReturnOrder.status == status)
+    if source:
+        stmt = stmt.where(ReturnOrder.source == source)
     return [return_dict(db, x) for x in db.scalars(stmt.order_by(ReturnOrder.created_at.desc()).limit(1000)).all()]
 
 

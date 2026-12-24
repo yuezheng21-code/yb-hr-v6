@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePolling } from '../context/PageTabContext.jsx';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { IdCard, Printer, QrCode, UserPlus, X } from 'lucide-react';
@@ -20,6 +20,12 @@ const limitNote = p => (p.rest_ok_at ? `休息不足，${p.rest_ok_at} 后才能
   : p.shift_level === 'limit' ? '已到上限，必须下班'
     : p.shift_level && p.must_leave_at ? `最晚 ${p.must_leave_at} 下班` : '');
 
+// Use the site's operation taxonomy, never infer freight details from free-form job titles.
+const STAGES = { container:'卸柜', inbound:'入库', putaway:'上架', inventory:'库存', picking:'拣货',
+  packing:'打包', outbound:'出库', returns:'退货', labeling:'贴标', project:'项目', other:'其他' };
+const NO_FILTER = { stage:'', operation:'', source:'', mode:'', alert:'' };
+const sourceText = { wms:'甲方 / WMS 推单', manual:'HR 手工建单' };
+
 export default function SiteDispatch({ token }) {
   const toast = useToast();
   const location = useLocation();
@@ -31,7 +37,9 @@ export default function SiteDispatch({ token }) {
   const [types, setTypes] = useState([]);
   const [packages, setPackages] = useState([]);
   const [people, setPeople] = useState([]);
-  const [jobs, setJobs] = useState([]);
+  const [queue, setQueue] = useState(null);
+  const [filters, setFilters] = useState(NO_FILTER);
+  const request = useRef(0);
   const [form, setForm] = useState(EMPTY);
   const [qrs, setQrs] = useState([]);
   const [showQr, setShowQr] = useState(false);
@@ -46,9 +54,13 @@ export default function SiteDispatch({ token }) {
     api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));
     api('/api/v1/ops/types?active_only=true', { token }).then(setTypes).catch(() => {});
   }, [token]);
+  useEffect(() => { setFilters(NO_FILTER); }, [wh, showDone]);
   const load = useCallback(() => {
+    const id = ++request.current;
     if (!wh) return;
-    api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}${showDone ? '&status=done&days=14' : ''}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
+    api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}${showDone ? '&status=done&days=14' : ''}`, { token }).then(rows => {
+      if (request.current === id) setQueue({ wh, showDone, rows });
+    }).catch(e => toast(e.message, 'err'));
   }, [wh, token, showDone]);
   usePolling(load, 20000);
   useEffect(() => {
@@ -129,6 +141,27 @@ export default function SiteDispatch({ token }) {
     } catch (e) { w.close(); toast(e.message, 'err'); }
   };
 
+  const allJobs = queue?.wh === wh && queue.showDone === showDone ? queue.rows : [];
+  const category = new Map(siteTypes.map(t => [t.id, t.category]));
+  const stageOf = j => category.get(j.operation_type_id) || 'unmapped';
+  const jobs = allJobs.filter(j =>
+    (!filters.stage || stageOf(j) === filters.stage) &&
+    (!filters.operation || j.op_label === filters.operation) &&
+    (!filters.source || j.source === filters.source) &&
+    (!filters.mode || (j.self_pick ? 'self' : 'assigned') === filters.mode) &&
+    (!filters.alert || (filters.alert === 'freight' ? j.ingest_note?.includes('【物流提示】')
+      : ['overdue', 'risk', 'stalled', 'late'].includes(j.risk))));
+  const field = (key, label, options) => (
+    <label className="tm">{label}
+      <select className="mz-select" value={filters[key]} style={{ maxWidth:'100%' }}
+        onChange={e => setFilters({ ...filters, [key]:e.target.value, ...(key === 'stage' ? { operation:'' } : {}) })}>
+        <option value="">全部</option>
+        {options.map(([k, title]) => <option key={k} value={k}>{title}</option>)}
+      </select>
+    </label>
+  );
+  const stages = new Set(allJobs.map(stageOf));
+  const orderedStages = [...new Set([...Object.keys(STAGES), ...stages])].filter(k => stages.has(k));
   const selectedType = types.find(t => String(t.id) === String(form.operation_type_id));
   return (
     <div className="mz">
@@ -213,6 +246,30 @@ export default function SiteDispatch({ token }) {
         </div>
       </div>
 
+      <div className="vz-switch" style={{ marginBottom: 10 }}>
+        <button className={!showDone ? 'on' : ''} onClick={() => setShowDone(false)}>进行中</button>
+        <button className={showDone ? 'on' : ''} onClick={() => setShowDone(true)}>已完成（近 14 天，可更正）</button>
+      </div>
+      <section className="mz-card" aria-label="按作业流程筛选" style={{marginBottom:14}}>
+        <div className="ab" style={{flexWrap:'wrap',gap:8}}>
+          <b>作业流程</b>
+          {orderedStages.map(k => <button key={k} className={filters.stage === k ? 'mz-btn mz-btn-p' : 'mz-btn'}
+            aria-pressed={filters.stage === k}
+            onClick={() => setFilters({ ...filters, operation:'', stage:filters.stage === k ? '' : k })}>
+            {k === 'unmapped' ? '未归类' : STAGES[k] || k} · {allJobs.filter(j => stageOf(j) === k).length}
+          </button>)}
+        </div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(150px,100%),1fr))',gap:10,margin:'12px 0'}}>
+          {field('operation', '作业类型', [...new Set(allJobs.filter(j => !filters.stage || filters.stage === stageOf(j))
+            .map(j => j.op_label).filter(Boolean))].map(k => [k,k]))}
+          {field('source', '接单渠道', Object.entries(sourceText))}
+          {field('mode', '派工模式', [['self','允许自领'],['assigned','指定派工']])}
+          {field('alert', '风险提示', [['freight','物流提示'],['time','超时 / 停滞风险']])}
+        </div>
+        <button className="mz-btn mz-btn-s" onClick={() => setFilters(NO_FILTER)}>清空筛选</button>
+        <span className="tm"> 显示 {jobs.length} / {allJobs.length} 条{allJobs.length === 300 ? '（仅筛选最近 300 条）' : ''} · 物流提示不影响派工</span>
+      </section>
+
       {jobs.length > 0 && !showDone && <section className="vz-card" style={{ marginBottom: 14 }}>
         <h3>并联图 · 今天的人分在哪些任务上</h3>
         <div className="vz-note">左边是今天到岗的人，中间同时进行的任务（条 = 完成进度，红 = 超时，黄 = 有风险 / 停滞，虚线 = 没开工），右边是已完成。点任务跳到它的卡片。</div>
@@ -224,15 +281,11 @@ export default function SiteDispatch({ token }) {
           onPick={b => document.getElementById(`sd-job-${b.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
       </section>}
 
-      <div className="vz-switch" style={{ marginBottom: 10 }}>
-        <button className={!showDone ? 'on' : ''} onClick={() => setShowDone(false)}>进行中</button>
-        <button className={showDone ? 'on' : ''} onClick={() => setShowDone(true)}>已完成（近 14 天，可更正）</button>
-      </div>
       <div className="sd-jobs">
         {jobs.map(j => (
           <div key={j.id} id={`sd-job-${j.id}`} className={`mz-card sd-job risk-${j.risk}`}>
             <div className="ab" style={{ justifyContent: 'space-between', gap: 8 }}>
-              <div><b>{j.title}</b><div className="tm">{[j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div>
+              <div><b>{j.title}</b><div className="tm">{[sourceText[j.source], j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div>
                 {j.sop_revision && <div className="tm" title={`内容哈希 ${j.sop_revision.sha256 || '—'}`}>
                   {`SOP：${j.sop_revision.code || 'SOP'} · 第 ${j.sop_revision.no ?? '?'} 版 · ${j.sop_revision.matched === false ? '派工时冻结；HR 里对不上，只记了 WMS 的引用' : '派工时冻结'}`}</div>}
                 {j.ingest_note && <div className="tm" style={{ color: 'var(--og)' }}>⚠ {j.ingest_note}</div>}</div>
@@ -263,7 +316,7 @@ export default function SiteDispatch({ token }) {
             </div>
           </div>
         ))}
-        {!jobs.length && <div className="mz-empty">{showDone ? '近 14 天没有完成的任务' : '该仓库没有进行中的任务'}</div>}
+        {!jobs.length && <div className="mz-empty">{allJobs.length ? '没有符合筛选条件的任务' : showDone ? '近 14 天没有完成的任务' : '该仓库没有进行中的任务'}</div>}
       </div>
       {showBadges && <BadgeCards token={token} warehouse={wh} onClose={() => setShowBadges(false)} />}
       {fixJob && <JobCorrection token={token} job={fixJob} onClose={() => setFixJob(null)} onDone={load} />}

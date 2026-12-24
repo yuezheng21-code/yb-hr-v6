@@ -789,6 +789,8 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     today = datetime.now(OPERATIONAL_TIMEZONE).date()
     created = updated = closed = 0
     errors: list[dict] = []
+    from backend.routers import freight_training as ft
+    manuals = None
     notes_out: list[dict] = []
     for index, raw in enumerate(rows):
         try:
@@ -872,6 +874,16 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         notes += [n for n in (note, ingest.skills_note(db, ingest.skills_in(item.required_skills), job.operation_type_id,
                                                        job.work_package_id)) if n]
         # what is still to report on this push (None when nothing is: a fixed mapping clears the note)
+        # Advisory only, after the existing staffing/qualification decisions. Preserve the last
+        # warning on quantity-only updates, never store the optional payload or its field values.
+        if "freight" in raw:
+            if manuals is None:
+                manuals = ft.load_manuals(db, src.id, code)
+            warning = ft.risk(raw["freight"], manuals, today)
+        else:
+            warning = (job.ingest_note or "").partition(ft.MARKER)[2]
+        if warning:
+            notes.append(ft.MARKER + warning)
         job.ingest_note = "；".join(notes)[:500] or None
         if notes:
             notes_out.append({"external_ref": item.external_ref, "job_no": job.job_no, "notes": notes})

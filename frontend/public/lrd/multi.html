@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>多仓经营</title>
+<style>
+:root{color-scheme:dark;--gold:#f7cc3d;--ink:#eff0f1;--muted:#b0b5bb;--ok:#45e06a;--bad:#ff5a4a;--hz:#ffd13a;--body:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;--display:"Saira Condensed","DIN Condensed","Arial Narrow",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#141517;color:var(--ink);font-family:var(--body);font-size:13px;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
+#app{height:100%;max-width:520px;margin:0 auto;display:flex;flex-direction:column;background:radial-gradient(ellipse at 50% -20%,#41454a,#1b1d20 55%,#141517)}
+#top{display:flex;align-items:center;gap:6px;padding:6px 8px 4px}
+#turn{font-family:var(--display);font-weight:800;font-size:17px;color:#ffe48a;background:linear-gradient(#35393e,#1e2022);border:2px solid var(--gold);border-radius:8px;padding:2px 9px;white-space:nowrap}
+.st{flex:1;display:flex;gap:4px;min-width:0}
+.st div{flex:1;background:rgba(23,25,27,.8);border:1px solid rgba(247,204,61,.5);border-radius:7px;padding:2px 6px;min-width:0}
+.st span{display:block;font-size:9.5px;color:var(--muted)}.st b{font-family:var(--display);font-size:16px;white-space:nowrap}
+#hubB{width:38px;height:38px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#5e656c,#2b2e32);border:2px solid var(--gold);color:#ffe48a;font-weight:800;font-size:11px;flex:0 0 auto}
+#mapW{position:relative;margin:2px 8px;border-radius:10px;overflow:hidden;border:2px solid #4b5056;background:radial-gradient(ellipse at 40% 40%,#33373b,#1d1f22)}
+#map{display:block;width:100%;height:auto}
+#mapW{border:2px solid #7699ab!important;box-shadow:0 0 0 2px #2a1f08,inset 0 0 30px rgba(0,0,0,.6),0 6px 18px rgba(0,0,0,.5);background:#2b3a28!important}
+.node polygon{transition:opacity .2s}
+#endT{background:radial-gradient(circle at 40% 30%,#fff2b0,#f5c115 55%,#8a5a08)!important;color:#2a1700!important;border:2px solid #fff3c4!important;box-shadow:0 0 0 3px #3a2a08,0 0 18px rgba(245,193,21,.55)!important;font-weight:900!important}
+.node{cursor:pointer}
+#feed{margin:3px 8px 0;height:34px;overflow:hidden;display:flex;flex-direction:column;gap:2px;pointer-events:none}
+#feed div{font-size:11px;padding:1px 8px;border-radius:4px;background:linear-gradient(90deg,rgba(37,40,43,.92),transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#feed div.n{background:linear-gradient(90deg,rgba(110,15,15,.92),transparent);color:#ffd6d0}
+#panel{flex:1;min-height:0;overflow-y:auto;margin:4px 8px;padding:8px;border-radius:10px;background:linear-gradient(100deg,#3a3e42,#25282b);border:1px solid #60676f;display:flex;flex-direction:column;gap:6px}
+#panel h3{font-size:15px;color:#ffe9b0;display:flex;justify-content:space-between;align-items:center;gap:6px}
+#panel h3 small{font-size:11px;color:var(--muted);font-weight:500}
+.meter{display:flex;gap:6px;font-size:12px;flex-wrap:wrap}
+.meter span{padding:2px 7px;border-radius:10px;background:rgba(0,0,0,.35)}
+.meter .bad{background:#7a1a12;color:#ffd6d0}.meter .ok{background:#145a30}
+.toks{display:flex;gap:5px;flex-wrap:wrap}
+.tok{position:relative;display:flex;align-items:center;gap:5px;padding:3px 8px 3px 3px;border-radius:16px;background:linear-gradient(#646b73,#3c4044);border:1px solid #c3c7cb;font-size:11.5px;font-weight:700}
+.tok .av{width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--display);font-size:14px;font-weight:800;color:#2a1700;background:radial-gradient(circle at 40% 35%,#fff2b0,#f5c115 60%,#8a5a08)}
+.tok small{font-size:9.5px;font-weight:500;color:#d6d8db;display:block;line-height:1.1}
+.tok.aug .av{background:radial-gradient(circle at 40% 35%,#d0f0ff,#3ab0ff 60%,#0a4a8a);color:#fff}
+.tok.me{background:linear-gradient(#f5bf0d,#8a5a08);border-color:#fff1c0;color:#2a1700}.tok.me .av{background:radial-gradient(circle at 40% 35%,#cfe6ff,#4f86c9 60%,#1b3a6b);color:#fff}.tok.me small{color:#3a2400}
+.tok.sel{outline:3px solid var(--hz);outline-offset:1px}
+.tok.off{opacity:.5}
+.tok .ft{position:absolute;right:-3px;top:-4px;font-size:9px;padding:0 4px;border-radius:6px;background:#1f8a4a;color:#fff}.tok .ft.w{background:#9a6a08}.tok .ft.b{background:#a0241a}
+.acts{display:flex;gap:5px;flex-wrap:wrap}
+.acts button{flex:1;min-width:90px;padding:7px 6px;border-radius:8px;background:linear-gradient(#5e656c,#3b3f43);border:1px solid #9299a1;font-weight:700;font-size:12px;line-height:1.25}
+.acts button small{display:block;font-weight:500;font-size:10px;opacity:.85}
+.acts button.on{background:linear-gradient(#ffe48a,#f5bf0d);color:#2a1700;border-color:#fff1c0}
+.note{font-size:11.5px;color:#d6d8db;line-height:1.45}
+.note.bad{color:#ff9a8a}
+#bot{display:flex;gap:6px;padding:4px 8px 10px;align-items:center}
+#hint{flex:1;font-size:11.5px;color:#d6d8db;line-height:1.35}
+#endT{padding:12px 16px;border-radius:10px;background:radial-gradient(circle at 40% 35%,#fff0b0,#f6c524 55%,#9a5c05);color:#2a1700;font-weight:800;font-size:15px;border:2px solid #fff1c0;box-shadow:0 0 0 2px #6b4300,0 0 14px rgba(255,205,40,.5);white-space:nowrap}
+#banner{position:fixed;left:0;right:0;top:34%;z-index:8;text-align:center;pointer-events:none;opacity:0}
+#banner.on{animation:bn 1.8s ease-out forwards}
+#banner span{display:inline-block;font-family:var(--display);font-weight:800;font-size:30px;color:#fff4c2;padding:4px 30px;background:linear-gradient(90deg,transparent,rgba(160,90,10,.88),transparent);text-shadow:0 0 10px #ffca1a}
+#banner.n span{color:#ffe0dc;background:linear-gradient(90deg,transparent,rgba(170,20,20,.88),transparent)}
+@keyframes bn{0%{opacity:0;transform:scale(1.7)}15%{opacity:1;transform:scale(1)}75%{opacity:1}100%{opacity:0}}
+#screen{position:fixed;inset:0;z-index:30;background:rgba(12,12,13,.78);display:none;align-items:center;justify-content:center;padding:12px}
+#screen.on{display:flex}
+#sheet{width:100%;max-width:500px;max-height:100%;overflow-y:auto;background:linear-gradient(#2f3236,#1d1f21);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px;border:2px solid var(--gold);box-shadow:0 0 0 3px #2a1f08}
+#sheet h1,#sheet h2{color:#ffe48a;text-shadow:0 2px 0 #5a3a00}#sheet h1{font-size:24px}#sheet h2{font-size:18px}
+#sheet p{font-size:13.5px;line-height:1.55;color:#e2e3e5}
+.tip{border-left:3px solid var(--hz);padding-left:9px}
+.btn{display:block;width:100%;padding:12px;border-radius:8px;background:linear-gradient(#ffe48a,#f5bf0d);color:#2a1700;font-weight:800;font-size:15px;border:1px solid #fff1c0;box-shadow:0 3px 0 #7a4a00}
+.btn.alt{background:linear-gradient(#5e656c,#3b3f43);color:#eff0f1;border-color:#9299a1;box-shadow:0 3px 0 #1b1d20}
+.btn small{display:block;font-weight:500;font-size:11.5px;opacity:.85}
+.kv{display:grid;grid-template-columns:1fr auto;gap:5px 10px;font-size:13px}
+.kv dt{color:var(--muted)}.kv dd{text-align:right;font-weight:700}
+.good{color:var(--ok)}.badc{color:var(--bad)}
+.chk div{font-size:13px}.chk div::before{content:"○ ";color:var(--muted)}.chk div.ok::before{content:"● ";color:var(--ok)}
+.lbl{font-size:11.5px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:4px 6px;border-bottom:1px solid #4b5056;text-align:left}th{color:var(--muted);font-weight:600}td.n,th.n{text-align:right}
+</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="hall.css">
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <div id="turn">第 1 周 · 周一上午</div>
+    <div class="st"><div><span>本周利润</span><b id="pV">€0</b></div><div><span>完成率</span><b id="fV">—</b></div><div><span>客户满意</span><b id="sV">75</b></div></div>
+    <button id="hubB" aria-label="回生涯大厅">大厅</button>
+  </div>
+  <div id="mapW"><svg id="map" viewBox="0 0 360 260" aria-label="北威州仓库地图"></svg></div>
+  <div id="feed"></div>
+  <div id="panel"></div>
+  <div id="bot"><div id="hint">点地图上的仓看详情。点组的令牌，再点地图上另一个仓，就把组调过去。</div><button id="endT">结束半天 ▶</button></div>
+</div>
+<div id="banner"></div>
+<div id="screen"><div id="sheet"></div></div>
+<script src="leg.js"></script>
+<script>
+(function(){
+"use strict";
+var $=function(s){return document.querySelector(s)};
+var EMB=window.parent!==window;function goHub(w){try{window.parent.postMessage({go:w||'hub'},'*')}catch(e){}}
+function R(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+function pick(a){return a[R(0,a.length-1)]}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function eur(n){return (n<0?'−':'')+'€'+Math.abs(Math.round(n)).toLocaleString('de-DE')}
+function rk(g){return +String(g).slice(1)}
+
+
+/* ===== 文明式地图：六边形地形 ===== */
+function HEX(x,y,r){var p=[];for(var i=0;i<6;i++){var a=Math.PI/180*(60*i-30);p.push((x+r*Math.cos(a)).toFixed(1)+','+(y+r*Math.sin(a)).toFixed(1))}return p.join(' ')}
+function UNIT(x,y,id,c,mv){return '<g transform="translate('+x+','+y+')" filter="url(#sh)"'+(mv?' opacity=".85"':'')+'><path d="M-6.5,-7 h13 v6 q0,6 -6.5,9 q-6.5,-3 -6.5,-9 Z" fill="'+c+'" stroke="#fff" stroke-width="1"/><path d="M-6.5,-7 h13 v2.5 h-13 Z" fill="rgba(255,255,255,.35)"/><text y="1.8" font-size="6.5" font-weight="900" fill="#141414" text-anchor="middle">'+id+'</text></g>'}
+var TERR_C=null;
+function TERR(){
+  if(TERR_C)return TERR_C;
+  var seed=7;function rnd(){seed=(seed*16807)%2147483647;return seed/2147483647}
+  var r=11,w=Math.sqrt(3)*r,h='<defs>'+
+   '<filter id="sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.2" stdDeviation="1" flood-color="#000" flood-opacity=".6"/></filter>'+
+   '<linearGradient id="bng" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f8f4e"/><stop offset="1" stop-color="#16502a"/></linearGradient>'+
+   '<linearGradient id="bnr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c8372b"/><stop offset="1" stop-color="#6e140c"/></linearGradient>'+
+   '<radialGradient id="gold" cx=".4" cy=".35"><stop offset="0" stop-color="#fff2b0"/><stop offset=".6" stop-color="#f5c115"/><stop offset="1" stop-color="#8a5a08"/></radialGradient>'+
+   '<radialGradient id="vig" cx=".5" cy=".5" r=".72"><stop offset=".62" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#05070a" stop-opacity=".85"/></radialGradient>'+
+   '<linearGradient id="sun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff4d0" stop-opacity=".16"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#001" stop-opacity=".25"/></linearGradient>'+
+   '</defs><rect width="360" height="260" fill="#2b3a28"/>';
+  var cities=SITES0.map(function(s){return [s.x,s.y]}).concat([[130,150],[205,128],[175,95],[85,105]]);
+  function riv(x,y){var rx=150-((260-y)/260)*55+Math.sin(y/30)*10;return Math.abs(x-rx)}
+  for(var row=-1;row<17;row++)for(var col=-1;col<19;col++){
+    var x=col*w+(row%2?w/2:0),y=row*r*1.5,v=rnd(),dc=1e9;cities.forEach(function(c){dc=Math.min(dc,Math.hypot(x-c[0],y-c[1]))});
+    var f,deco='';
+    if(riv(x,y)<7&&y>20){f='#2f6f8f'}
+    else if(dc<20){f=v<.5?'#6d6a62':'#5e5b55';deco='<rect x="'+(x-3)+'" y="'+(y-3)+'" width="3" height="4" fill="#8f8a80"/><rect x="'+(x+1)+'" y="'+(y-5)+'" width="3" height="6" fill="#7d786f"/>'}
+    else if(v<.28){f='#203f45';for(var k=0;k<3;k++){var tx=x-4+k*4,ty=y+(k%2?-2:1);deco+='<path d="M'+tx+','+(ty-4)+' l2.6,5 h-5.2 Z" fill="#132d34"/>'}}
+    else if(v<.40){f='#3a4855';deco='<path d="M'+(x-5)+','+(y+3)+' q5,-8 10,0" fill="none" stroke="#273446" stroke-width="1.2"/>'}
+    else if(v<.75){f=v<.58?'#32495c':'#304655';deco=v<.5?'<path d="M'+(x-4)+','+y+' h8 M'+(x-3)+','+(y+2.5)+' h6" stroke="#4d6876" stroke-width=".7"/>':''}
+    else{f='#435564';deco='<path d="M'+(x-4)+','+(y-1)+' h8 M'+(x-4)+','+(y+1.5)+' h8" stroke="#627887" stroke-width=".7"/>'}
+    h+='<polygon points="'+HEX(x,y,r-.3)+'" fill="'+f+'" stroke="rgba(0,0,0,.28)" stroke-width=".6"/>'+deco;
+  }
+  // 莱茵河 + 鲁尔河
+  var pts=[];for(var yy=262;yy>=-2;yy-=6){pts.push((150-((260-yy)/260)*55+Math.sin(yy/30)*10).toFixed(1)+','+yy)}
+  h+='<polyline points="'+pts.join(' ')+'" fill="none" stroke="#1b4a66" stroke-width="9" stroke-linejoin="round" opacity=".9"/><polyline points="'+pts.join(' ')+'" fill="none" stroke="#4fa3c9" stroke-width="5" stroke-linejoin="round"/><polyline points="'+pts.join(' ')+'" fill="none" stroke="#bfe9ff" stroke-width=".8" stroke-dasharray="6 9" opacity=".7"/>';
+  h+='<path d="M108,92 C140,100 170,92 200,104 S250,96 300,70" fill="none" stroke="#1b4a66" stroke-width="5" opacity=".85"/><path d="M108,92 C140,100 170,92 200,104 S250,96 300,70" fill="none" stroke="#4fa3c9" stroke-width="2.6"/>';
+  h+='<text x="104" y="186" font-size="7" fill="#bfe9ff" font-style="italic" transform="rotate(-70 104 186)" opacity=".8">Rhein</text><text x="230" y="96" font-size="6.5" fill="#bfe9ff" font-style="italic" opacity=".8">Ruhr</text>';
+  h+='<rect width="360" height="260" fill="url(#sun)"/>';
+  // 罗盘
+  h+='<g transform="translate(336,236)" opacity=".85"><circle r="11" fill="rgba(20,16,8,.6)" stroke="#7699ab" stroke-width=".7"/><path d="M0,-9 L2.5,0 L0,9 L-2.5,0 Z" fill="#f2dfa8"/><path d="M0,-9 L2.5,0 L-2.5,0 Z" fill="#c8372b"/><text y="-12.5" font-size="5.5" fill="#f2dfa8" text-anchor="middle">N</text></g>';
+  TERR_C=h;return h;
+}
+/* ================= 生涯 ================= */
+var C=null;try{C=JSON.parse(localStorage.getItem('lrd_run1')||'null')}catch(e){}
+var TRIAL=/trial=1/.test(location.search)||!C||rk(C.g)<6;
+if(TRIAL)C={g:'P6',ten:160,gten:0,kpi:['A','A'],tier:0,q:{fork:1,lead:1,sop:1},rep:70,save:0,month:40,exc:0,log:[],lastExcM:-9,start:Date.now(),trial:1};
+C.multi=C.multi||{weeks:0,inst:0};
+function save(){if(TRIAL)return;try{localStorage.setItem('lrd_run1',JSON.stringify(C))}catch(e){}}
+var PROMO={P6:{to:'P7',ten:208,gten:104,kpi:['A','A'],rep:75},P7:{to:'P8',ten:260,gten:104,kpi:['A','A'],rep:80}};
+var TT={P6:'区域主管',P7:'区域经理',P8:'部门经理'};
+
+/* ================= 地图与仓 ================= */
+var CITIES=[['Duisburg',85,95],['Dortmund',245,90],['Hamm',320,75],['Köln',150,215],['Düsseldorf',105,150],['Essen',150,85]];
+var SITES0=[
+  {id:'nh',name:'北港快转仓',city:'Duisburg',x:110,y:80,type:'WV',rate:230,unit:'柜',lo:3,hi:5},
+  {id:'dx',name:'出口回装仓',city:'Duisburg',x:50,y:145,type:'WV',rate:260,unit:'柜',lo:1,hi:3},
+  {id:'kw',name:'科隆海外仓',city:'Köln',x:160,y:212,type:'WV',rate:225,unit:'柜',lo:2,hi:4},
+  {id:'dt',name:'多特蒙德电商仓',city:'Dortmund',x:235,y:110,type:'WV',rate:200,unit:'车',lo:2,hi:5},
+  {id:'hm',name:'哈姆电商仓',city:'Hamm',x:300,y:62,type:'AUG',rate:420,unit:'岗',lo:1,hi:2}
+];
+var CREWS0=[
+  {id:'A',lead:'周建国',home:'nh',sk:1.1,c:'wv'},{id:'B',lead:'Mehmet',home:'nh',sk:1.0,c:'wv'},
+  {id:'C',lead:'Ana',home:'kw',sk:1.0,c:'wv'},{id:'D',lead:'Karim',home:'dt',sk:.95,c:'wv'},
+  {id:'E',lead:'李小川',home:'dt',sk:.85,c:'wv'},{id:'F',lead:'Tömör',home:'hm',sk:1.0,c:'aug'},
+  {id:'G',lead:'Aziz',home:'dx',sk:1.0,c:'wv'}
+];
+function km(a,b){var dx=a.x-b.x,dy=a.y-b.y;return Math.round(Math.sqrt(dx*dx+dy*dy)*.43)}
+var DAYS=['周一','周二','周三','周四','周五'];
+var G=null,sel=null,cur='nh',LP=null;
+function P7(){return C.g==='P7'}
+function newWeek(inst){
+  LP=TRIAL||!window.LEG?{multiSk:1,multiSat:75,multiVan:0}:LEG(C).p;
+  var g={turn:0,sites:SITES0.map(function(s){return {id:s.id,name:s.name,city:s.city,x:s.x,y:s.y,type:s.type,rate:s.rate,unit:s.unit,lo:s.lo,hi:s.hi,q:0,dem:0,demT:0,done:0,ot:false,temp:0,sat:LP.multiSat,lost:0}}),
+    crews:CREWS0.map(function(c){return {id:c.id,lead:c.lead,home:c.home,sk:c.sk*LP.multiSk,c:c.c,at:c.home,to:null,eta:0,fat:R(0,10),hrs:0,day:[0,0,0,0,0],sick:false,ot:0}}),
+    me:{at:'nh',to:null,eta:0},vans:3+LP.multiVan,vansUsed:0,rentVan:0,rentVanNow:function(){return this.rentVan},rev:0,cost:0,dem:0,done:0,err:0,viol:0,log:[],inst:inst||null,phase:'brief',reg:{}};
+  if(inst&&inst.id==='permit')g.permitOff=true;
+  G=g;sel=null;cur='nh';newTurn();
+}
+function site(id){for(var i=0;i<G.sites.length;i++)if(G.sites[i].id===id)return G.sites[i]}
+function crewsAt(id){return G.crews.filter(function(c){return c.at===id&&!c.to&&!c.sick})}
+function newTurn(){
+  var g=G;g.vansUsed=0;
+  var mult=(g.inst&&g.inst.id==='peak'?1.6:1)*(P7()?1.25:1);
+  g.sites.forEach(function(s){var d=Math.round(R(s.lo,s.hi)*mult*(g.turn%2?.9:1));if(s.type==='AUG'&&g.permitOff)d=R(1,2);s.dem=d;s.demT+=d;s.q+=d;g.dem+=d;s.ot=false;s.temp=0});
+  if(g.turn%2===0){g.crews.forEach(function(c){c.fat=Math.max(0,c.fat-15)})}
+  g.crews.forEach(function(c){c.sick=false;c.strike=false;c.fight=false});g.labor=null;
+  if(g.inst&&g.inst.id==='sick'){var av=g.crews.filter(function(c){return !c.to});for(var i=0;i<2&&av.length;i++){var k=R(0,av.length-1);av[k].sick=true;feed(av[k].id+' 组今天'+(g.turn%2?'下午':'上午')+'有人病倒，整组停工','n');av.splice(k,1)}}
+  else if(Math.random()<.18){var c=pick(g.crews.filter(function(x){return !x.to}));if(c){c.sick=true;feed(c.id+' 组这半天有人病假，整组停工','n')}}
+  if(g.turn>1&&Math.random()<.12){var wc=pick(g.crews.filter(function(c){return !c.to&&!c.sick}));if(wc){wc.strike=true;g.labor={k:'wage',c:wc};feed(wc.id+' 组（'+wc.lead+'）说上个月加班费没发，这半天不干了','n');banner('讨薪停工','n')}}
+  else if(g.turn>1&&Math.random()<.1){var fs=g.sites.filter(function(x){return crewsAt(x.id).length>=2});if(fs.length){var fsite=pick(fs),fc=crewsAt(fsite.id).slice(0,2);fc.forEach(function(c){c.fight=true});g.labor={k:'fight',site:fsite.id,cs:fc};feed(fsite.name+'：'+fc.map(function(c){return c.id}).join('、')+' 组为抢月台和空托盘打起来了','n');banner('现场打架','n')}}
+  if(Math.random()<(P7()?.22:.15)&&g.turn>1){var s2=pick(g.sites.filter(function(s){return s.type==='WV'}));var add=R(2,3);s2.q+=add;g.dem+=add;s2.dem+=add;s2.demT+=add;feed(s2.name+'：客户临时加了 '+add+' '+s2.unit,'n');banner('临时加量')}
+}
+function capOf(s){
+  var cs=crewsAt(s.id),cap=0,me=!G.me.to&&G.me.at===s.id;
+  cs.forEach(function(c){
+    if(s.type==='AUG'){cap+=(c.c==='aug'&&!G.permitOff)?1:0;return}
+    if(c.strike)return;var k=(c.fight?(me?.9:.5):1)*2*c.sk*(c.fat>75?.7:1)*(c.arrivedLate?.75:1)*(s.ot?1.4:1)*(me?1.15:1);cap+=k});
+  cap+=s.temp*(s.type==='AUG'?0:1.4);
+  return cap;
+}
+function illegalAt(s){return s.type==='AUG'?crewsAt(s.id).filter(function(c){return c.c!=='aug'||G.permitOff}):[]}
+
+/* ================= 结束半天 ================= */
+function endTurn(){
+  var g=G,rows=[],day=Math.floor(g.turn/2);
+  g.sites.forEach(function(s){
+    var cap=capOf(s),done=Math.min(s.q,Math.floor(cap+1e-6+Math.random()*.6)),me=!g.me.to&&g.me.at===s.id;
+    var ill=illegalAt(s);
+    if(ill.length){g.viol+=ill.length;s.sat-=4;g.cost+=ill.length*800;feed(s.name+'：'+ill.map(function(c){return c.id}).join('、')+' 组没有派遣手续就在派遣岗上干活（违法派遣）','n');banner('违法派遣','n')}
+    var err=0;for(var i=0;i<done;i++)if(Math.random()<.04*(me?.5:1)*(s.temp?1.8:1))err++;
+    s.q-=done;s.done+=done;g.done+=done;g.err+=err;
+    var rev=s.type==='AUG'?done*s.rate:done*s.rate-err*40;g.rev+=rev;
+    if(s.q>0){var fee=s.q*40;g.cost+=fee;s.sat-=s.q*1.2;if(s.type==='AUG'){s.lost+=s.q;s.q=0}}
+    else s.sat=Math.min(100,s.sat+2.5);
+    if(err)s.sat-=err;
+    rows.push([s.name,done+'/'+(done+s.q)+' '+s.unit,s.q?'积压 '+s.q:'清空',eur(rev)]);
+  });
+  if(g.labor&&!g.labor.done){var Lb=g.labor;if(Lb.k==='wage'){var ws=site(Lb.c.at);if(ws)ws.sat-=3;feed(Lb.c.id+' 组讨薪没人理，干等了半天（满意 −3）','n')}else{var meThere=!g.me.to&&g.me.at===Lb.site;if(!meThere){g.viol++;Lb.cs[0].fat=Math.min(100,Lb.cs[0].fat+30);site(Lb.site).sat-=4;feed('打架没人到场处理，有人受伤报工伤（违规 +1）','n')}else feed('你在现场，当场把人拉开了')}}
+  /* 工资、工时、疲劳 */
+  g.crews.forEach(function(c){
+    g.cost+=320;
+    var worked=!c.to&&!c.sick&&crewsAt(c.at).indexOf(c)>=0;
+    var s=site(c.at),ot=worked&&s&&s.ot;
+    if(worked){c.fat=Math.min(100,c.fat+12+(ot?8:0));c.hrs+=4+(ot?2:0);c.day[day]+=4+(ot?2:0)}else c.fat=Math.max(0,c.fat-18);
+    if(ot){g.cost+=172}
+    if(c.day[day]>10&&!c['v'+day]){c['v'+day]=1;g.viol++;feed(c.id+' 组'+DAYS[day]+'干了 '+c.day[day]+' 小时，超过 10 小时','n')}
+    c.arrivedLate=false;
+  });
+  g.sites.forEach(function(s){if(s.temp)g.cost+=s.temp*600});
+  g.cost+=g.rentVan*90;g.rentVan=0;
+  /* 路上的人到达 */
+  g.crews.forEach(function(c){if(c.to){c.at=c.to;c.to=null;c.arrivedLate=false;feed(c.id+' 组到了 '+site(c.at).name)}});
+  if(g.me.to){g.me.at=g.me.to;g.me.to=null}
+  /* 补派遣手续 */
+  Object.keys(g.reg).forEach(function(id){var c=g.crews.filter(function(x){return x.id===id})[0];if(c){c.c='aug';feed(c.id+' 组的派遣合同和登记办好了')}delete g.reg[id]});
+  g.turn++;
+  if(g.turn>=10){endWeek();return}
+  newTurn();render();
+  if(rows.length)report(rows);
+}
+function report(rows){
+  var h='<table><tr><th>仓</th><th class="n">完成</th><th class="n">状态</th><th class="n">收入</th></tr>'+rows.map(function(r){return '<tr><td>'+r[0]+'</td><td class="n">'+r[1]+'</td><td class="n '+(r[2]==='清空'?'good':'badc')+'">'+r[2]+'</td><td class="n">'+r[3]+'</td></tr>'}).join('')+'</table>';
+  $('#panel').insertAdjacentHTML('afterbegin','<div class="note" id="rep">上半天结果：'+h+'</div>');
+  setTimeout(function(){var e=$('#rep');if(e)e.remove()},4500);
+}
+
+/* ================= 调度动作 ================= */
+function move(c,to){
+  var g=G,from=site(c.at),t=site(to);if(c.at===to)return;
+  if(c.sick){hint('这组今天有人病倒，动不了','bad');return}
+  if(g.vansUsed>=g.vans+g.rentVanNow()){hint('九座车都派出去了。可以临时租一辆（€90）','bad');return}
+  var d=km(from,t);g.vansUsed++;g.cost+=Math.round(d*2*.15+10);
+  if(d<=30){c.at=to;c.arrivedLate=true;feed(c.id+' 组开车去 '+t.name+'（'+d+' km），这半天到岗晚，产能打七五折')}
+  else{c.to=to;feed(c.id+' 组开车去 '+t.name+'（'+d+' km），路上要半天，下半天才能干活')}
+  if(t.type==='AUG'&&c.c!=='aug')feed('注意：'+c.id+' 组没有派遣合同，在哈姆干活就是违法派遣。先在哈姆补手续','n');
+}
+function moveMe(to){var g=G,d=km(site(g.me.at),site(to));if(d<=30){g.me.at=to;feed('你到了 '+site(to).name)}else{g.me.to=to;feed('你开车去 '+site(to).name+'，下半天到')}}
+
+/* ================= 渲染 ================= */
+function render(){
+  var g=G,day=Math.floor(g.turn/2);
+  $('#turn').textContent='第 '+(C.multi.weeks+1)+' 周 · '+DAYS[Math.min(4,day)]+(g.turn%2?'下午':'上午');
+  var profit=g.rev-g.cost,sat=g.sites.reduce(function(a,s){return a+s.sat},0)/g.sites.length;
+  $('#pV').textContent=eur(profit);$('#pV').className=profit<0?'badc':'';
+  $('#fV').textContent=g.dem?Math.round(g.done/g.dem*100)+'%':'—';
+  $('#sV').textContent=Math.round(sat);
+  /* 地图 */
+  var h=TERR();
+  [['nh','dx'],['nh','kw'],['nh','dt'],['dt','hm'],['kw','dt'],['dx','kw']].forEach(function(e){var a=site(e[0]),b=site(e[1]),mx=(a.x+b.x)/2,my=(a.y+b.y)/2,cx=mx+(b.y-a.y)*.08,cy=my-(b.x-a.x)*.08;
+    var d='M'+a.x+','+a.y+' Q'+cx+','+cy+' '+b.x+','+b.y;
+    h+='<path d="'+d+'" fill="none" stroke="#0b131d" stroke-width="5" stroke-linecap="round" opacity=".55"/><path d="'+d+'" fill="none" stroke="#f4b84b" stroke-width="2.2" stroke-linecap="round"/><path d="'+d+'" fill="none" stroke="#fff3cf" stroke-width=".6" stroke-dasharray="3 4" opacity=".8"/>';
+    h+='<g transform="translate('+cx+','+(cy-1)+')"><rect x="-13" y="-6" width="26" height="11" rx="5.5" fill="rgba(20,16,8,.78)" stroke="#7699ab" stroke-width=".6"/><text y="2.5" font-size="7" fill="#f2dfa8" text-anchor="middle">'+km(a,b)+' km</text></g>'});
+  g.sites.forEach(function(s){
+    var cap=capOf(s),short=s.q>cap+.01,on=cur===s.id,tgt=sel&&sel!=='me'?(sel.at!==s.id):sel==='me'&&G.me.at!==s.id;
+    var col=short?'#c8372b':'#2f8f4e',col2=short?'#7a1810':'#174d2a';
+    h+='<g class="node" data-s="'+s.id+'">';
+    h+='<polygon points="'+HEX(s.x,s.y,17)+'" fill="'+(short?'rgba(200,55,43,.22)':'rgba(70,200,110,.18)')+'" stroke="'+col+'" stroke-width="1.6"/>';
+    h+='<polygon points="'+HEX(s.x,s.y,30)+'" fill="none" stroke="'+col+'" stroke-width=".8" stroke-dasharray="2 2" opacity=".7"/>';
+    if(on||tgt)h+='<polygon points="'+HEX(s.x,s.y,22)+'" fill="none" stroke="'+(tgt?'#ffd13a':'#fff1c0')+'" stroke-width="2"'+(tgt?' stroke-dasharray="4 3"><animate attributeName="stroke-dashoffset" from="0" to="14" dur="1s" repeatCount="indefinite"/></polygon>':'/>');
+    // 仓库建筑
+    h+='<g transform="translate('+s.x+','+(s.y+3)+')" filter="url(#sh)"><path d="M-11,2 L-11,-6 L-5,-10 L1,-6 L7,-10 L11,-7 L11,2 Z" fill="#cfd3d6" stroke="#2a2d31" stroke-width=".8"/><path d="M-11,-6 L-5,-10 L1,-6 L7,-10 L11,-7" fill="none" stroke="#8a9299" stroke-width="1.2"/><rect x="-8" y="-4" width="5" height="6" fill="#4a5058"/><rect x="-1" y="-4" width="5" height="6" fill="#4a5058"/><rect x="6" y="-4" width="3" height="6" fill="'+(s.type==='AUG'?'#3ab0ff':'#f5c115')+'"/></g>';
+    // 城市横幅
+    var bw=Math.max(56,s.name.length*8.6+22),bx=s.x-bw/2,by=s.y-34;
+    h+='<g filter="url(#sh)"><path d="M'+bx+','+by+' h'+bw+' l-4,7 l4,7 h-'+bw+' l4,-7 Z" fill="url(#bn'+(short?'r':'g')+')" stroke="#f2dfa8" stroke-width=".7"/>'+
+      '<circle cx="'+(bx+8)+'" cy="'+(by+7)+'" r="6.5" fill="'+col2+'" stroke="#f2dfa8" stroke-width=".8"/><text x="'+(bx+8)+'" y="'+(by+9.6)+'" font-size="7.5" font-weight="800" fill="#fff" text-anchor="middle">'+(s.type==='AUG'?'派':s.unit)+'</text>'+
+      '<text x="'+(bx+bw/2+5)+'" y="'+(by+9.8)+'" font-size="8.5" font-weight="800" fill="#fff8e0" text-anchor="middle" letter-spacing=".5">'+s.name+'</text></g>';
+    h+='<text x="'+s.x+'" y="'+(s.y+25)+'" font-size="7" fill="#e9e2c8" text-anchor="middle" stroke="#0b131d" stroke-width="2" paint-order="stroke">'+s.city+'</text>';
+    // 产能条
+    var pw=40,fr=Math.min(1,cap/Math.max(.1,s.q||.1));
+    h+='<g transform="translate('+(s.x-pw/2)+','+(s.y+28)+')"><rect width="'+pw+'" height="6" rx="3" fill="rgba(10,10,10,.75)" stroke="#7699ab" stroke-width=".5"/><rect width="'+(pw*fr)+'" height="6" rx="3" fill="'+(short?'#ff5a4a':'#45e06a')+'"/><text x="'+(pw/2)+'" y="5" font-size="5.6" font-weight="800" fill="#fff" text-anchor="middle">'+s.q+' / '+(Math.round(cap*10)/10)+'</text></g>';
+    var cs=g.crews.filter(function(c){return c.at===s.id&&!c.to});
+    cs.forEach(function(c,i){var x=s.x-23-(i%2)*13,y=s.y-5+Math.floor(i/2)*15+(i%2)*4;h+=UNIT(x,y,c.id,c.sick?'#666':c.c==='aug'?'#3ab0ff':'#f5c115')});
+    if(!g.me.to&&g.me.at===s.id)h+='<g transform="translate('+(s.x+24)+','+(s.y-12)+')" filter="url(#sh)"><circle r="7.5" fill="url(#gold)" stroke="#fff3c4" stroke-width="1"/><text y="3" font-size="8" font-weight="900" fill="#3a2200" text-anchor="middle">我</text></g>';
+    h+='</g>';
+  });
+  g.crews.forEach(function(c){if(c.to){var a=site(c.at),b=site(c.to);h+='<line x1="'+a.x+'" y1="'+a.y+'" x2="'+b.x+'" y2="'+b.y+'" stroke="#ffd13a" stroke-width="1.2" stroke-dasharray="3 3" opacity=".8"/>'+UNIT((a.x+b.x)/2,(a.y+b.y)/2,c.id,'#f5c115',1)}});
+  h+='<rect width="360" height="260" fill="url(#vig)" pointer-events="none"/>';
+  $('#map').innerHTML=h;
+  /* 面板 */
+  var s=site(cur),cs=crewsAt(s.id),cap=capOf(s),ill=illegalAt(s),here=!g.me.to&&g.me.at===s.id;
+  var P='<h3>'+s.name+' <small>'+s.city+' · '+(s.type==='AUG'?'派遣（AÜG）按人头':'承揽（Werkvertrag）按'+s.unit)+'</small></h3>';
+  P+='<div class="meter"><span class="'+(s.q>cap+.01?'bad':'ok')+'">这半天要干 '+s.q+' '+s.unit+'（新来 '+s.dem+'）</span><span>产能 '+(Math.round(cap*10)/10)+'</span><span>满意 '+Math.round(s.sat)+'</span></div>';
+  if(s.type==='AUG')P+='<div class="note'+(g.permitOff||ill.length?' bad':'')+'">'+(g.permitOff?'派遣许可延期审查中：这周哈姆不能用任何派遣工，派过去就是违法派遣。':'只有签了派遣合同的组（蓝色）能在这里干。别的组调过来要先补手续，要半天。')+'</div>';
+  P+='<div class="toks">';
+  cs.forEach(function(c){P+=tok(c)});
+  g.crews.filter(function(c){return c.at===s.id&&c.sick&&!c.to}).forEach(function(c){P+=tok(c)});
+  if(here)P+='<button class="tok me'+(sel==='me'?' sel':'')+'" data-c="me"><span class="av">我</span><span>你<small>'+C.g+' 在场：产能 +15%，差错减半</small></span></button>';
+  if(!cs.length&&!here)P+='<span class="note">这里现在没有组。</span>';
+  P+='</div>';
+  var tOT=cs.some(function(c){return c.day[Math.floor(g.turn/2)]>=6&&g.turn%2===1});
+  P+='<div class="acts"><button data-a="ot" class="'+(s.ot?'on':'')+'">'+(s.ot?'已安排加班':'加班 2 小时')+'<small>产能 ×1.4，加班费'+(tOT?'；上午加过班的组再加就超 10 小时':'')+'</small></button>'+
+    (s.type==='WV'?'<button data-a="temp">叫临时工 '+(s.temp?'×'+s.temp:'')+'<small>€600/半天，出错多</small></button>':'')+
+    (s.type==='AUG'&&!g.permitOff?'<button data-a="reg">给组补派遣手续<small>选一个在场的组，下半天生效</small></button>':'')+
+    '<button data-a="van">租一辆车<small>€90，这半天多一趟</small></button></div>';
+  var Lb=g.labor;if(Lb&&!Lb.done&&((Lb.k==='wage'&&Lb.c.at===s.id)||(Lb.k==='fight'&&Lb.site===s.id))){
+    if(Lb.k==='wage')P+='<div class="note bad">'+Lb.c.id+' 组讨薪停工：上个月加班费没进工资条。</div><div class="acts"><button data-l="pay">让 HR 当天核对补发<small>约 €500，马上复工</small></button><button data-l="threat">「不干就走人」<small>马上复工，但算违规</small></button></div>';
+    else P+='<div class="note bad">'+Lb.cs.map(function(c){return c.id}).join('、')+' 组在这儿打起来了，产能减半。'+(here?'你在场，结束半天时当场处理。':'你不在场：要么开车过来，要么电话让组长先把人隔开。')+'</div><div class="acts"><button data-l="call">电话让组长把人隔开<small>这半天仍按减半算，但不会有人受伤</small></button></div>';
+  }
+  P+='<div class="note">这半天九座车：用了 '+g.vansUsed+' / '+(g.vans+g.rentVanNow())+' 趟。30 公里以内当半天到（产能打七五折），远的路上要半天。</div>';
+  var moving=g.crews.filter(function(c){return c.to});if(moving.length)P+='<div class="note">在路上：'+moving.map(function(c){return c.id+' → '+site(c.to).name}).join('；')+(g.me.to?'；你 → '+site(g.me.to).name:'')+'</div>';
+  if(!here&&!g.me.to)P+='<div class="note">你现在在 '+site(g.me.at).name+'。点那边的「我」再点这里，可以亲自过来。</div>';
+  $('#panel').innerHTML=P;
+}
+function tok(c){var ft=c.fat>75?' b':c.fat>50?' w':'';var d=c.day[Math.floor(G.turn/2)];return '<button class="tok'+(c.c==='aug'?' aug':'')+(sel===c?' sel':'')+(c.sick?' off':'')+'" data-c="'+c.id+'"><span class="av">'+c.id+'</span><span>'+c.lead+'<small>'+(c.sick?'病假停工':(c.c==='aug'?'派遣合同 · ':'')+'今天 '+d+'h · 本周 '+c.hrs+'h')+'</small></span><span class="ft'+ft+'">累 '+Math.round(c.fat)+'</span></button>'}
+function sumQ(){return G.sites.reduce(function(a,s){return a+s.q},0)}
+function hint(t,c){$('#hint').innerHTML='<span class="'+(c==='bad'?'badc':'')+'">'+t+'</span>'}
+function feed(t,c){var f=$('#feed'),d=document.createElement('div');d.className=c||'';d.textContent=t;f.insertBefore(d,f.firstChild);while(f.children.length>2)f.removeChild(f.lastChild);if(G)G.log.push(t)}
+var bnT;function banner(t,c){var b=$('#banner');b.className='';void b.offsetWidth;b.innerHTML='<span>'+t+'</span>';b.className='on '+(c||'');clearTimeout(bnT);bnT=setTimeout(function(){b.className=''},1900)}
+
+/* ================= 输入 ================= */
+document.addEventListener('click',function(e){
+  if(!G||G.phase!=='play')return;
+  var nd=e.target.closest('.node');
+  if(nd){var id=nd.dataset.s;
+    if(sel==='me'&&G.me.at!==id){moveMe(id);sel=null;hint('点地图上的仓看详情。点组的令牌，再点地图上另一个仓，就把组调过去。')}
+    else if(sel&&sel!=='me'&&sel.at!==id){move(sel,id);sel=null;hint('点地图上的仓看详情。点组的令牌，再点地图上另一个仓，就把组调过去。')}
+    else{cur=id;sel=null}
+    render();return}
+  var tk=e.target.closest('[data-c]');
+  if(tk){var id2=tk.dataset.c;
+    if(G.regPick){var c0=G.crews.filter(function(x){return x.id===id2})[0];G.regPick=false;if(c0&&c0.c!=='aug'){G.reg[c0.id]=1;G.cost+=150;feed('给 '+c0.id+' 组补派遣合同和登记（€150），下半天生效；这半天先别让他们干派遣岗')}render();return}
+    var u=id2==='me'?'me':G.crews.filter(function(x){return x.id===id2})[0];sel=sel===u?null:u;
+    hint(sel?(sel==='me'?'点地图上的另一个仓，你亲自过去':sel.id+' 组：点地图上另一个仓把他们调过去'):'点地图上的仓看详情。');render();return}
+  var lb=e.target.closest('[data-l]');
+  if(lb){var L=G.labor,a2=lb.dataset.l;
+    if(a2==='pay'){L.c.strike=false;L.done=true;G.cost+=500;feed('HR 当天核对了打卡记录，下周一补发。'+L.c.id+' 组复工')}
+    if(a2==='threat'){L.c.strike=false;L.done=true;G.viol++;L.c.fat=Math.min(100,L.c.fat+20);G.cost+=500;feed('人回去了，但干得慢，还找了工会；钱最后照样补。因为员工讨薪就威胁开除，违反禁止报复规定（违规 +1）','n')}
+    if(a2==='call'){L.done=true;feed('组长把两边隔开，分到两个月台干。动手的人下班后写经过、发书面警告')}
+    render();return}
+  var ab=e.target.closest('[data-a]');
+  if(ab){var s=site(cur),a=ab.dataset.a;
+    if(a==='ot'){s.ot=!s.ot;feed(s.ot?s.name+' 这半天加班 2 小时':s.name+' 取消加班')}
+    if(a==='temp'){s.temp++;feed(s.name+' 叫了一组临时工（€600）')}
+    if(a==='van'){G.rentVan++;feed('临时租了一辆九座车（€90）')}
+    if(a==='reg'){G.regPick=true;hint('点在场的一个组，给他们补派遣手续');return}
+    render();return}
+});
+$('#endT').onclick=function(){if(G&&G.phase==='play')endTurn()};
+$('#hubB').onclick=function(){if(EMB)goHub();else location.reload()};
+
+/* ================= 周结算 ================= */
+function endWeek(){
+  var g=G;g.phase='end';
+  var left=sumQ();
+  var fill=g.dem?Math.round(g.done/g.dem*100):100,profit=g.rev-g.cost,budget=P7()?5500:4500,sat=Math.round(g.sites.reduce(function(a,s){return a+s.sat},0)/g.sites.length);
+  var sc=Math.round(clamp(.4*fill+.25*clamp(50+profit/budget*50,0,100)+.2*clamp(sat,0,100)+.15*clamp(100-g.viol*25,0,100),0,100));
+  var L=sc>=80?'A':sc>=66?'B':sc>=55?'C':'D';
+  if(g.inst){instEnd({fill:fill,profit:profit,sat:sat,viol:g.viol,sc:sc});return}
+  var repD={A:6,B:3,C:-2,D:-6}[L]-g.viol*4;C.rep=clamp(C.rep+repD,0,100);C.kpi.push(L);C.ten+=4;C.gten+=4;C.month++;C.multi.weeks++;C.multi.best=Math.max(C.multi.best||0,sc);C.multi.sat=sat;save();
+  show('<h1>周五收工</h1><dl class="kv"><dt>五个仓的活</dt><dd>'+g.done+' / '+g.dem+'（完成 '+fill+'%）</dd><dt>还积压着</dt><dd class="'+(left?'badc':'')+'">'+left+'</dd><dt>差错</dt><dd>'+g.err+'</dd><dt>违规（违法派遣、超 10 小时）</dt><dd class="'+(g.viol?'badc':'')+'">'+g.viol+'</dd><dt>本周利润（预算 '+eur(budget)+'）</dt><dd class="'+(profit<0?'badc':'')+'">'+eur(profit)+'</dd><dt>客户满意（平均）</dt><dd>'+sat+'</dd><dt>当月 KPI</dt><dd><b>'+sc+' '+L+'</b></dd><dt>领导口碑</dt><dd>'+Math.round(C.rep)+'（'+(repD>=0?'+':'')+repD+'）</dd></dl>'+
+    '<p class="lbl">KPI = 完成率 40% + 利润 25% + 满意 20% + 合规 15%。一周算一个月。</p>'+(TRIAL?'<p class="tip">这是试玩，不记进生涯。</p>':'')+'<button class="btn" id="go">看晋升</button>');
+  $('#go').onclick=function(){if(!TRIAL&&Math.random()<.45)invite();else card()};
+}
+function promoInfo(){var p=PROMO[C.g];if(!p)return null;var aa=C.kpi.slice(-2).join('')==='AA',timeOK=C.ten>=p.ten&&C.gten>=p.gten,half=C.ten>=p.ten/2&&C.gten>=p.gten/2;return {p:p,to:p.to,ok:timeOK&&aa,exc:!timeOK&&half&&aa,aa:aa}}
+function card(msg){
+  var pi=promoInfo();
+  var h='<h2>'+TT[C.g]+' · '+C.g+'</h2><dl class="kv"><dt>司龄 / 本级</dt><dd>'+C.ten+' / '+C.gten+' 周</dd><dt>近几次 KPI</dt><dd>'+(C.kpi.slice(-6).join(' ')||'—')+'</dd><dt>领导口碑</dt><dd>'+Math.round(C.rep)+'</dd><dt>多仓副本通关</dt><dd>'+C.multi.inst+' 次</dd></dl>';
+  if(msg)h+='<p class="tip">'+msg+'</p>';
+  if(pi){h+='<h2>晋升 '+pi.to+' '+TT[pi.to]+'</h2><div class="chk"><div class="'+(C.ten>=pi.p.ten?'ok':'')+'">司龄 '+C.ten+' / '+pi.p.ten+' 周</div><div class="'+(C.gten>=pi.p.gten?'ok':'')+'">本级 '+C.gten+' / '+pi.p.gten+' 周</div><div class="'+(pi.aa?'ok':'')+'">近两次 KPI 都是 A</div></div><p class="tip">破例：年限过半 + 近两次 AA + 口碑 '+pi.p.rep+'。</p>';
+    if(pi.ok)h+='<button class="btn" id="pro">申请晋升 '+pi.to+'</button>';else if(pi.exc)h+='<button class="btn" id="exc">申请破例晋升 '+pi.to+'<small>口碑要 '+pi.p.rep+'</small></button>'}
+  h+='<button class="btn" id="next">下周上班</button>'+(EMB?'<button class="btn alt" id="hb">回生涯大厅</button>':'');
+  show(h);
+  $('#next').onclick=function(){newWeek();brief()};if($('#hb'))$('#hb').onclick=function(){goHub()};
+  if($('#pro'))$('#pro').onclick=promote;
+  if($('#exc'))$('#exc').onclick=function(){if(C.rep<pi.p.rep){card('破例晋升要口碑 '+pi.p.rep+'，你现在 '+Math.round(C.rep)+'。');return}promote()};
+}
+function promote(){
+  var from=C.g;C.g=PROMO[C.g].to;C.gten=0;save();
+  var up=C.g==='P8';
+  show('<h1>升职了</h1><p>'+from+' → <b style="color:#ffe48a">'+C.g+' '+TT[C.g]+'</b></p><p class="tip">'+(up?'部门经理开始管整个公司的一摊事：客户、财务、合规、人事。公司层在大厅里解锁了。':'区域经理：仓更多、预算更紧，副本更难。')+'</p><button class="btn" id="ok">'+(up&&EMB?'回大厅，进入公司层':'好')+'</button>');
+  $('#ok').onclick=function(){if(up&&EMB)goHub();else card()};
+}
+
+/* ================= 副本 ================= */
+var INST=[
+  {id:'peak',title:'旺季爆单',ask:'黑五这周，五个仓的量都涨了六成。总部说人不加，靠你调。',rule:'完成率 85% 以上、零违规才算通关。临时工和加班都能用，但钱要算住。',ok:8,no:-4},
+  {id:'sick',title:'病假潮',ask:'流感来了，这周每半天都有两个组整组停工。',rule:'完成率 80% 以上、零违规算通关。先保客户最严的仓，别让剩下的组超 10 小时。',ok:8,no:-4},
+  {id:'permit',title:'派遣许可审查',ask:'劳动局在审我们的派遣许可延期，这周哈姆不能用任何派遣工。哈姆的客户只能先放着。',rule:'哈姆一个人都别派，派了就是违法派遣。其他四个仓完成率 85% 以上、零违规算通关。F 组可以调去承揽仓干活。',ok:8,no:-4}
+];
+function invite(){
+  var x=pick(INST);
+  show('<h1>副本出现</h1><h2>'+x.title+'</h2><p>运营总监：「'+x.ask+'」</p><p class="tip">'+x.rule+'</p><dl class="kv"><dt>通关</dt><dd class="good">口碑 +'+x.ok+'</dd><dt>失败</dt><dd class="badc">口碑 −4</dd><dt>不接</dt><dd class="badc">口碑 −3</dd></dl><button class="btn" id="yes">接下副本</button><button class="btn alt" id="no">这周不行</button>');
+  $('#yes').onclick=function(){newWeek(x);brief()};
+  $('#no').onclick=function(){C.rep=clamp(C.rep-3,0,100);save();card('总监只好自己扛（口碑 −3）。')};
+}
+function instEnd(r){
+  var x=G.inst,win=r.viol===0&&(x.id==='permit'?fillExcept('hm')>=85:r.fill>=(x.id==='sick'?80:85));
+  var d=win?x.ok:-4;C.rep=clamp(C.rep+d,0,100);if(win)C.multi.inst++;save();banner(win?'副本通关':'副本失败',win?'':'n');
+  show('<h1>'+(win?'副本通关':'副本失败')+'</h1><h2>'+x.title+'</h2><dl class="kv"><dt>完成率</dt><dd>'+(x.id==='permit'?fillExcept('hm')+'%（不算哈姆）':r.fill+'%')+'</dd><dt>违规</dt><dd class="'+(r.viol?'badc':'')+'">'+r.viol+'</dd><dt>利润</dt><dd>'+eur(r.profit)+'</dd><dt>领导口碑</dt><dd class="'+(d>0?'good':'badc')+'">'+Math.round(C.rep)+'（'+(d>0?'+':'')+d+'）</dd></dl><p class="lbl">副本不算月度 KPI，也不加司龄。</p><button class="btn" id="go">好</button>');
+  $('#go').onclick=function(){card()};
+}
+function fillExcept(id){var d=0,n=0;G.sites.forEach(function(s){if(s.id!==id){d+=s.demT;n+=s.done}});return d?Math.round(n/d*100):100}
+
+/* ================= 开场 ================= */
+function perksHtml(layer){var L=window.LEG?LEG(C):null;if(!L||TRIAL)return '';var t=L.txt.filter(function(x){return x[0]===layer});return t.length?'<div class="tip" style="border-color:#45e06a"><b style="color:#9fffb4">从下面带上来的</b><br>'+t.map(function(x){return '· '+x[1]}).join('<br>')+'</div>':''}
+function show(h){$('#sheet').innerHTML=h;$('#screen').classList.add('on');$('#sheet').scrollTop=0}
+function hide(){$('#screen').classList.remove('on')}
+function brief(){
+  render();
+  show('<h1>'+(G.inst?'副本 · '+G.inst.title:'第 '+(C.multi.weeks+1)+' 周 · 多仓经营')+'</h1>'+
+    (G.inst?'<p>运营总监：「'+G.inst.ask+'」</p><p class="tip">'+G.inst.rule+'</p>':'')+'<p>你是'+TT[C.g]+'，管北威州五个仓、七个三人组、'+G.vans+' 辆九座车。半天一回合，周一上午到周五下午一共十回合。</p>'+
+    '<p class="tip">地图上每个仓下面的条是「要干的 / 产能」，红色六边形和红横幅就是人不够。点组的令牌再点别的仓，把组调过去；30 公里以内当半天到，远的路上要半天。每半天九座车只有三趟。</p>'+
+    '<p class="tip">哈姆是派遣岗，只有签了派遣合同的组（蓝色）能去；别的组要先补手续。一天超过 10 小时、没手续干派遣岗都算违规。</p>'+
+    '<p class="tip">还可以加班、叫临时工、租车，或者自己（金色「我」）开过去坐镇。积压的活每半天罚 €40/单位。</p>'+
+    perksHtml('多仓层')+(P7()&&!TRIAL?'<p class="tip">区域经理：活多两成五，临时加量更频繁，利润预算 €5.500。</p>':'')+(TRIAL&&!G.inst?'<p class="lbl">你还没升到 P6，这是试玩，不记进生涯。</p>':'')+
+    '<button class="btn" id="go">开始</button>');
+  $('#go').onclick=function(){hide();G.phase='play';render();banner(G.inst?'副本开启':'周一上午')};
+}
+window.__multi={G:function(){return G},C:function(){return C},end:endTurn,move:function(id,to){move(G.crews.filter(function(c){return c.id===id})[0],to)}};
+newWeek();brief();
+})();
+</script>
+</body>
+</html>

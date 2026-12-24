@@ -19,13 +19,16 @@
   let META = null;
   const meta = async () => META || (META = await get('/api/v2/work-orders/meta'));
   const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
-  const filt = WO.filt = WO.filt || {status: 'received', system_id: '', q: ''};
+  const filt = WO.filt = WO.filt || {status: 'received', system_id: '', q: '', task_type: '', delivery_model: '', priority: ''};
 
   /* ── 工单中枢 ── */
   WO.page = async () => {
     const [m, sum, systems] = await Promise.all([meta(), get('/api/v2/work-orders/summary'), get('/api/v2/external-systems')]);
-    const c = sum.counts, qs = new URLSearchParams({status: filt.status, system_id: filt.system_id, q: filt.q});
+    const c = sum.counts, qs = new URLSearchParams(filt);
     const rows = await get('/api/v2/work-orders?' + qs);
+    const facet = (key, name, options) => `<label>${name}<select data-wo-filter="${key}">
+      <option value="">全部</option>${Object.entries(options).map(([v,label]) =>
+        `<option value="${esc(v)}" ${filt[key] === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
     const st = (n, state) => n ? state : 'done';
     main().innerHTML = W.guide({title: '工单中枢的流程', page: '工单中枢', jamAt: 20, go: v => (v === 'womap' ? show('womap') : WO.setStatus(v)),
       note: '仓库方的 WMS / ERP 是库存主账；我们接工单 → 派人 → 执行 → 回传结果',
@@ -39,8 +42,12 @@
         {label: '完成', n: c.done, state: c.done ? 'done' : 'todo', v: 'done', help: '完成后结果回传仓库方（接口阶段 P1）；有争议的行不开票。'}]})
     + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">工单中枢</h2>
         <select id="woSys"><option value="">全部外部系统</option>${systems.map(s => `<option value="${esc(s.id)}">${esc(s.code)} · ${esc(s.name)}</option>`).join('')}</select>
+        ${facet('task_type','作业类型',m.task_types)}
+        ${facet('delivery_model','合同模式',m.delivery_models)}
+        ${facet('priority','时效',{standard:'标准',rush:'加急'})}
         <input id="woQ" placeholder="单号" style="width:140px;min-width:0" value="${esc(filt.q)}"><button id="woGo" class="sm">查询</button>
         ${isAdmin() ? act('批量接单（勾选的）', WO.acceptChecked, 'primary') : ''}</div>
+      <div class="muted">当前显示 ${rows.length} 张${rows.length === 500 ? '（最多 500 张）' : ''} · 状态栏为全仓数量 <button id="woClear" class="sm">清空全部筛选</button></div>
       <div class="bar" id="woTabs">${[['received', '待接单'], ['pending_mapping', '待映射'], ['accepted', '已接单'], ['released,in_progress', '执行中'], ['exception', '异常'], ['done', '已完成'], ['rejected', '已拒单'], ['cancelled', '已取消'], ['', '全部']]
         .map(([v, l]) => `<button class="sm ${filt.status === v ? 'primary' : ''}" data-st="${v}">${l}${v && !v.includes(',') ? ' ' + (c[v] || 0) : v ? ' ' + ((c.released || 0) + (c.in_progress || 0)) : ''}</button>`).join('')}</div>
       <p class="muted">${esc(RULE)}</p>
@@ -55,6 +62,12 @@
         {empty: filt.status === 'received' ? '没有待接单的工单' : '没有工单'})}</div>`
     + (isAdmin() ? WO.importCard(systems) : '');
     W.guideBind(main(), v => (v === 'womap' ? show('womap') : WO.setStatus(v)));
+    $$('[data-wo-filter]').forEach(el => el.onchange = () => {
+      filt[el.dataset.woFilter] = el.value;
+      filt.q = $('#woQ').value.trim();
+      WO.page();
+    });
+    $('#woClear').onclick = () => { Object.keys(filt).forEach(key => { filt[key] = ''; }); WO.page(); };
     $('#woSys').value = filt.system_id;
     $('#woSys').onchange = () => { filt.system_id = $('#woSys').value; WO.page(); };
     $('#woGo').onclick = () => { filt.q = $('#woQ').value.trim(); WO.page(); };

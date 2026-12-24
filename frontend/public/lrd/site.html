@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>驻仓调度</title>
+<style>
+:root{color-scheme:dark;--gold:#f7cc3d;--ink:#eff0f1;--muted:#b0b5bb;--ok:#45e06a;--bad:#ff5a4a;--hz:#ffd13a;--body:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;--display:"Saira Condensed","DIN Condensed","Arial Narrow",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#141517;color:var(--ink);font-family:var(--body);font-size:13px;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
+#app{height:100%;max-width:520px;margin:0 auto;display:flex;flex-direction:column;background:radial-gradient(ellipse at 50% -20%,#41454a,#1b1d20 55%,#141517)}
+/* 顶栏 */
+#top{display:flex;align-items:center;gap:6px;padding:6px 8px 4px}
+#clock{font-family:var(--display);font-weight:800;font-size:24px;color:#ffe48a;background:linear-gradient(#35393e,#1e2022);border:2px solid var(--gold);border-radius:8px;padding:0 9px;min-width:74px;text-align:center}
+.spd{display:flex;gap:3px}
+.spd button{width:34px;height:30px;border-radius:7px;background:linear-gradient(#5e656c,#3b3f43);border:1px solid #9299a1;font-weight:800;font-size:12px}
+.spd button.on{background:linear-gradient(#ffe48a,#f5bf0d);color:#2a1700;border-color:#fff1c0}
+.hp{flex:1;min-width:0}
+.hp .k{font-size:10px;color:var(--muted);display:flex;justify-content:space-between}
+.hp .b{height:9px;border-radius:3px;background:rgba(0,0,0,.6);border:1px solid #000;overflow:hidden}
+.hp .b i{display:block;height:100%;background:linear-gradient(#7dff8a,#22b34a);transition:width .3s}
+.hp .b i.low{background:linear-gradient(#ffb070,#e0401a)}
+#hubB{width:38px;height:38px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#5e656c,#2b2e32);border:2px solid var(--gold);color:#ffe48a;font-weight:800;font-size:11px}
+/* 波次条 */
+#wave{position:relative;height:40px;margin:0 8px;border-radius:7px;background:linear-gradient(#292c2f,#1c1e21);border:1px solid #4b5056;overflow:hidden}
+#wave .now{position:absolute;left:30px;top:0;bottom:0;width:2px;background:var(--hz);box-shadow:0 0 8px var(--hz)}
+#wave .lab{position:absolute;left:4px;top:3px;font-size:9px;color:var(--muted)}
+.wi{position:absolute;top:8px;width:26px;height:24px;margin-left:-13px;border-radius:5px;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;color:#fff;border:1px solid rgba(255,255,255,.4)}
+.wi.ctn{background:linear-gradient(#2fa36a,#176b44)}.wi.trk{background:linear-gradient(#7a8494,#424a58)}.wi.ev{background:linear-gradient(#e0401a,#7a1505)}
+.wi small{position:absolute;bottom:-12px;font-size:8px;color:var(--muted);font-weight:500}
+#tabs{display:flex;gap:4px;padding:4px 8px 0}
+#tabs button{flex:1;padding:5px;border-radius:7px 7px 0 0;background:#2c2f32;color:var(--muted);font-weight:700;font-size:12px;border:1px solid #4b5056;border-bottom:0}
+#tabs button.on{background:#3d4146;color:#ffe9b0;border-color:var(--gold)}
+#tabs button .al{color:var(--bad)}
+/* 月台 */
+#lanes{flex:1;min-height:0;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:6px}
+.lane{position:relative;border-radius:9px;padding:7px 8px;background:linear-gradient(100deg,#3a3e42,#25282b);border:1px solid #60676f;min-height:76px;display:flex;flex-direction:column;gap:5px}
+.lane.tgt{border:2px dashed var(--hz);box-shadow:0 0 14px rgba(255,210,60,.35)}
+.lane.late{border-color:var(--bad);box-shadow:0 0 12px rgba(255,80,60,.35)}
+.lane .h{display:flex;align-items:center;gap:6px}
+.lane .no{font-family:var(--display);font-weight:800;font-size:15px;color:#ffe48a;min-width:46px}
+.lane .jb{flex:1;min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lane .jb b{font-size:13px}
+.lane .due{font-family:var(--display);font-weight:800;font-size:15px}
+.lane .due.l{color:var(--bad)}.lane .due.w{color:var(--hz)}.lane .due.g{color:var(--ok)}
+.pg{height:8px;border-radius:3px;background:rgba(0,0,0,.55);overflow:hidden;border:1px solid #000}
+.pg i{display:block;height:100%;background:linear-gradient(#8fd8ff,#1f7fe0)}
+.lane .row{display:flex;gap:5px;align-items:center;flex-wrap:wrap;min-height:30px}
+.iss{font-size:10.5px;font-weight:800;padding:2px 6px;border-radius:10px;background:#a0241a;color:#fff;animation:bl 1s infinite alternate}
+.iss.y{background:#9a6a08}
+@keyframes bl{to{filter:brightness(1.5)}}
+.empty{font-size:11.5px;color:#899098}
+/* 令牌 */
+.tok{position:relative;display:flex;align-items:center;gap:5px;padding:3px 8px 3px 3px;border-radius:16px;background:linear-gradient(#646b73,#3c4044);border:1px solid #c3c7cb;font-size:11.5px;font-weight:700;box-shadow:0 2px 4px rgba(0,0,0,.5)}
+.tok .av{width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--display);font-size:14px;font-weight:800;color:#2a1700;background:radial-gradient(circle at 40% 35%,#fff2b0,#f5c115 60%,#8a5a08)}
+.tok small{font-size:9.5px;font-weight:500;color:#d6d8db;display:block;line-height:1.1}
+.tok.me{background:linear-gradient(#f5bf0d,#8a5a08);border-color:#fff1c0;color:#2a1700}
+.tok.me .av{background:radial-gradient(circle at 40% 35%,#cfe6ff,#4f86c9 60%,#1b3a6b);color:#fff}
+.tok.me small{color:#3a2400}
+.tok.sel{outline:3px solid var(--hz);outline-offset:1px}
+.tok.walk{opacity:.6}
+.tok .ft{position:absolute;right:-3px;top:-4px;font-size:9px;padding:0 4px;border-radius:6px;background:#a0241a;color:#fff}
+.tok .ft.ok{background:#1f8a4a}.tok .ft.w{background:#9a6a08}
+/* 底部 */
+#bottom{padding:6px 8px 10px;display:flex;flex-direction:column;gap:5px;background:linear-gradient(transparent,rgba(14,15,16,.8) 20%)}
+.zones{display:flex;gap:5px}
+.zone{flex:1;min-height:52px;border-radius:9px;padding:5px;background:rgba(46,50,54,.6);border:1px solid #4b5056;display:flex;flex-direction:column;gap:4px}
+.zone .zt{font-size:10px;color:var(--muted)}
+.zone .zr{display:flex;gap:4px;flex-wrap:wrap}
+.zone.tgt{border:2px dashed var(--hz)}
+#hint{font-size:11.5px;color:#d6d8db;text-align:center;min-height:16px}
+#feed{margin:4px 8px 0;height:38px;overflow:hidden;display:flex;flex-direction:column;gap:2px;pointer-events:none}
+#feed div{font-size:11px;padding:2px 8px;border-radius:4px;background:linear-gradient(90deg,rgba(37,40,43,.92),transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:fd 6s forwards}
+#feed div.n{background:linear-gradient(90deg,rgba(110,15,15,.92),transparent);color:#ffd6d0}
+@keyframes fd{0%{opacity:0}5%{opacity:1}85%{opacity:1}100%{opacity:.25}}
+#banner{position:fixed;left:0;right:0;top:34%;z-index:8;text-align:center;pointer-events:none;opacity:0}
+#banner.on{animation:bn 1.8s ease-out forwards}
+#banner span{display:inline-block;font-family:var(--display);font-weight:800;font-size:30px;color:#fff4c2;padding:4px 30px;background:linear-gradient(90deg,transparent,rgba(160,90,10,.88),transparent);text-shadow:0 0 10px #ffca1a}
+#banner.n span{color:#ffe0dc;background:linear-gradient(90deg,transparent,rgba(170,20,20,.88),transparent);text-shadow:0 0 10px #ff4030}
+@keyframes bn{0%{opacity:0;transform:scale(1.7)}15%{opacity:1;transform:scale(1)}75%{opacity:1}100%{opacity:0}}
+#screen{position:fixed;inset:0;z-index:30;background:rgba(12,12,13,.78);display:none;align-items:center;justify-content:center;padding:12px}
+#screen.on{display:flex}
+#sheet{width:100%;max-width:500px;max-height:100%;overflow-y:auto;background:linear-gradient(#2f3236,#1d1f21);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px;border:2px solid var(--gold);box-shadow:0 0 0 3px #2a1f08}
+#sheet h1,#sheet h2{color:#ffe48a;text-shadow:0 2px 0 #5a3a00}#sheet h1{font-size:24px}#sheet h2{font-size:18px}
+#sheet p{font-size:13.5px;line-height:1.55;color:#e2e3e5}
+.tip{border-left:3px solid var(--hz);padding-left:9px}
+.btn{display:block;width:100%;padding:12px;border-radius:8px;background:linear-gradient(#ffe48a,#f5bf0d);color:#2a1700;font-weight:800;font-size:15px;border:1px solid #fff1c0;box-shadow:0 3px 0 #7a4a00}
+.btn.alt{background:linear-gradient(#5e656c,#3b3f43);color:#eff0f1;border-color:#9299a1;box-shadow:0 3px 0 #1b1d20}
+.btn small{display:block;font-weight:500;font-size:11.5px;opacity:.85}
+.kv{display:grid;grid-template-columns:1fr auto;gap:5px 10px;font-size:13px}
+.kv dt{color:var(--muted)}.kv dd{text-align:right;font-weight:700}
+.good{color:var(--ok)}.badc{color:var(--bad)}
+.chk div{font-size:13px}.chk div::before{content:"○ ";color:var(--muted)}.chk div.ok::before{content:"● ";color:var(--ok)}
+.lbl{font-size:11.5px;color:var(--muted)}
+#lanes{padding:4px 6px!important;overflow:hidden!important;display:block!important}
+#yard{display:block;border-radius:10px;border:1px solid rgba(216,178,90,.35);box-shadow:0 6px 18px rgba(0,0,0,.45);touch-action:manipulation}
+</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="hall.css">
+<script src="symbols.js"></script>
+<script src="hall.js"></script>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <div id="clock">06:00</div>
+    <div class="spd"><button id="s0" aria-label="暂停">❚❚</button><button id="s1" class="on" aria-label="正常速度">▶</button><button id="s2" aria-label="加速">▶▶</button></div>
+    <div class="hp"><div class="k"><span>客户满意</span><span id="satV">80</span></div><div class="b"><i id="satI" style="width:80%"></i></div></div>
+    <button id="hubB" aria-label="回生涯大厅">大厅</button>
+  </div>
+  <div id="wave" aria-label="接下来三小时到达"><span class="lab">接下来 3 小时</span><div class="now"></div></div>
+  <div id="feed"></div>
+  <div id="tabs"></div>
+  <div id="lanes"></div>
+  <div id="bottom">
+    <div id="hint">点地图上的组，再点月台或区域把它派过去</div>
+    <div class="zones">
+      <div class="zone" data-z="idle"><span class="zt">待命区</span><div class="zr" id="zIdle"></div></div>
+      <div class="zone" data-z="rest"><span class="zt">休息区 · 疲劳下降</span><div class="zr" id="zRest"></div></div>
+      <div class="zone" data-z="office"><span class="zt">办公室 · 接电话、接待</span><div class="zr" id="zOff"></div></div>
+    </div>
+  </div>
+</div>
+<div id="banner"></div>
+<div id="screen"><div id="sheet"></div></div>
+<script src="leg.js"></script>
+<script>
+(function(){
+"use strict";
+var $=function(s){return document.querySelector(s)};
+var QS=new URLSearchParams(location.search),ASSESS=QS.get('assess')||'',PRACT=QS.get('practice')==='1';
+/* 测评模式：固定种子，所有候选人的柜、车、事件一样；不读写生涯存档 */
+if(ASSESS){(function(){var a=(+(QS.get('seed')||20261128)^0x5a17)>>>0;Math.random=function(){a=(a+0x6D2B79F5)>>>0;var t=Math.imul(a^(a>>>15),1|a);t=(t+Math.imul(t^(t>>>7),61|t))^t;return ((t^(t>>>14))>>>0)/4294967296}})()}
+var EMB=window.parent!==window;function goHub(w){try{window.parent.postMessage({go:w||'hub'},'*')}catch(e){}}
+function R(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+function pick(a){return a[R(0,a.length-1)]}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function eur(n){return '€'+Math.round(n).toLocaleString('de-DE')}
+function hm(t){var m=360+Math.floor(t);return ('0'+Math.floor(m/60)).slice(-2)+':'+('0'+m%60).slice(-2)}
+function rk(g){return +String(g).slice(1)}
+function lr(l){return {A:4,B:3,C:2,D:1}[l]||0}
+
+/* ================= 生涯（和现场层共用） ================= */
+var C=null;try{C=JSON.parse(localStorage.getItem('lrd_run1')||'null')}catch(e){}
+if(ASSESS)C=null;
+var TRIAL=!!ASSESS||/trial=1/.test(location.search)||!C||rk(C.g)<5;
+if(TRIAL)C={g:'P5',ten:110,gten:0,kpi:['A','A'],tier:0,q:{fork:1,lead:1,sop:1},rep:65,save:0,month:24,exc:0,log:[],lastExcM:-9,start:Date.now(),trial:1};
+C.site=C.site||{days:0,best:0,par:0};
+function save(){if(TRIAL)return;try{localStorage.setItem('lrd_run1',JSON.stringify(C))}catch(e){}}
+var PROMO={P5:{to:'P6',ten:156,gten:104,kpi:['A','A']}};
+
+/* ================= 一天 ================= */
+var CREWS=[
+  {id:'A',lead:'周建国',sk:1.15,err:.010,t:'快，偶尔毛躁'},
+  {id:'B',lead:'Mehmet',sk:1.0,err:.006,t:'稳，出错少'},
+  {id:'C',lead:'李小川',sk:.85,err:.016,t:'新组长，慢、容易出错'},
+  {id:'D',lead:'Ana',sk:1.0,err:.009,t:'欧速达仓的组'},
+  {id:'E',lead:'Karim',sk:.95,err:.011,t:'欧速达仓的组'}
+];
+var S=null,speed=1,sel=null,tab=0;
+function newDay(par){
+  var m=C.site.days,sites=[{id:0,name:'北港快转仓',docks:[{no:'月台 1',type:'in'},{no:'月台 2',type:'in'},{no:'月台 3',type:'in'},{no:'4 号门',type:'out'}],queue:[]}];
+  if(par)sites.push({id:1,name:'欧速达仓',docks:[{no:'月台 1',type:'in'},{no:'月台 2',type:'in'},{no:'3 号门',type:'out'}],queue:[]});
+  var crews=CREWS.slice(0,par?5:3).map(function(c,i){return {id:c.id,lead:c.lead,sk:c.sk*(TRIAL||!window.LEG?1:LEG(C).p.siteSk),err:c.err,t:c.t,n:3,fat:R(0,10),hrs:0,site:i>=3?1:0,at:{z:'idle',site:i>=3?1:0},walk:0,dest:null}});
+  var s={t:0,end:600,sites:sites,crews:crews,me:{site:0,at:{z:'office',site:0},walk:0,dest:null},arr:[],sat:(TRIAL||!window.LEG?80:LEG(C).p.siteSat),cost:0,rev:0,late:0,errs:0,done:0,total:0,ot:0,viol:0,fixed:0,events:[],log:[],par:!!par,phase:'brief',over:false};
+  /* 波次：柜和车 */
+  function wave(site,nC,nT){
+    var ts=[];for(var i=0;i<nC;i++)ts.push({t:R(0,420),site:site,type:'ctn',work:R(75,115),code:'LRDU '+R(100000,999999)});
+    for(i=0;i<nT;i++)ts.push({t:R(60,480),site:site,type:'trk',work:R(60,95),code:pick(['DTM2','CGN1','DUS2','HAJ1'])+' '+R(10,99)+'-'+pick(['K','D','E'])});
+    ts.sort(function(a,b){return a.t-b.t});s.arr=s.arr.concat(ts);
+  }
+  wave(0,5+Math.min(2,Math.floor(m/3)),3+Math.min(2,Math.floor(m/4)));
+  if(par)wave(1,4,2);
+  s.arr.sort(function(a,b){return a.t-b.t});s.total=s.arr.length;
+  /* 事件 */
+  var evs=[['icpt',R(90,380)],['fork',R(150,420)],['sick',R(40,300)],['rush',R(200,450)]];
+  if(m>=2)evs.push(['call',R(100,500)]);
+  if(m>=1&&Math.random()<.5)evs.push(['fight',R(120,420)]);
+  if(m>=2&&Math.random()<.4)evs.push(['wage',R(30,200)]);
+  if(ASSESS&&!PRACT)evs=[['sick',70],['wage',110],['icpt',170],['fork',230],['fight',290],['rush',350],['call',410]];
+  if(ASSESS&&PRACT)evs=[['icpt',150]];
+  evs.forEach(function(e){if(ASSESS||e[0]==='fight'||e[0]==='wage'||Math.random()<.75)s.events.push({k:e[0],t:e[1],site:par?R(0,1):0})});
+  s.dec={};s.alog=[];
+  S=s;tab=0;sel=null;
+}
+
+/* ================= 规则 ================= */
+var WALK=6,TRAVEL=45;
+function crewRate(c){
+  if(c.fight||c.strike)return 0;
+  var r=c.n/3*c.sk*(c.fat>80?.65:c.fat>60?.85:1)*(c.hrs>480?.9:1);
+  if(c.at.z==='dock'){var d=S.sites[c.at.site].docks[c.at.d];if(d.fork)r*=.7;if(S.me.at.z==='dock'&&S.me.at.site===c.at.site&&S.me.at.d===c.at.d&&!S.me.walk)r*=1.1}
+  return r;
+}
+function step(dt){
+  var s=S;s.t+=dt;
+  /* 到达 */
+  while(s.arr.length&&s.arr[0].t<=s.t){var a=s.arr.shift();arrive(a)}
+  /* 事件 */
+  s.events.forEach(function(e){if(!e.fired&&s.t>=e.t){e.fired=1;fire(e)}});
+  /* 排队 */
+  s.sites.forEach(function(st){st.queue.forEach(function(q){q.wait+=dt;if(q.wait>30){var b=Math.floor((q.wait-30)/15),pb=Math.floor((q.wait-30-dt)/15);if(b>pb&&b>0){s.cost+=40;s.sat-=1;feed(st.name+'：'+q.code+' 在门外排队，司机等待费 €40','n')}}});
+    st.docks.forEach(function(d,i){if(!d.job&&st.queue.length){var k=st.queue.findIndex(function(q){return (q.type==='ctn')===(d.type==='in')});if(k>=0){var q=st.queue.splice(k,1)[0];dock(st,d,q)}}})});
+  /* 走路 */
+  s.crews.concat([s.me]).forEach(function(u){if(u.walk>0){u.walk-=dt;if(u.walk<=0){u.walk=0;u.at=u.dest;u.dest=null;if(u.at.site!==undefined)u.site=u.at.site;if(u===s.me)feed('你到了 '+where(u.at))}}});
+  /* 干活 */
+  s.crews.forEach(function(c){
+    if(c.walk)return;
+    if(c.at.z==='rest'){c.fat=Math.max(0,c.fat-1.4*dt);return}
+    if(c.at.z!=='dock'){c.fat=Math.max(0,c.fat-.2*dt);return}
+    var st=s.sites[c.at.site],d=st.docks[c.at.d];
+    c.hrs+=dt;c.fat=Math.min(100,c.fat+.22*dt);
+    if(c.hrs>480){var ob=Math.floor(c.hrs/60),pob=Math.floor((c.hrs-dt)/60);if(ob>pob){s.cost+=3*c.n*19*1.25*1.21;s.ot+=c.n}}
+    if(c.hrs>540&&!c.w9){c.w9=1;feed('系统：'+c.id+' 组干满 9 小时，请安排接班的人','n')}
+    if(c.hrs>570&&!c.w95){c.w95=1;feed(c.id+' 组手机收到通知：请在 30 分钟内下班')}
+    if(c.hrs>600&&!c.w10){c.w10=1;banner(c.id+' 组满 10 小时','n');feed('系统报警：'+c.id+' 组满 10 小时，不能再派工，手上的活停下。派到休息区就是下班','n')}
+    if(c.hrs>615&&!c.viol){c.viol=1;s.viol++;s.sat-=3;banner('超时未下班','n');feed(c.id+' 组 10 小时 15 分还在月台：立「超时未下班」案件，记在你（驻仓经理）名下','n')}
+    if(c.hrs>=600)return;
+    if(!d.job)return;
+    var j=d.job;j.done+=crewRate(c)*dt;
+    var p=c.err*(c.fat>80?1.8:1)*(isMe(st.id,c.at.d)?.35:1)*dt;
+    if(Math.random()<p&&j.iss.filter(function(x){return x.k==='mix'}).length<3){j.iss.push({k:'mix'});feed(d.no+'：'+c.id+' 组码混了一托','n')}
+  });
+  /* 驻仓在场：解决问题 */
+  if(!s.me.walk&&s.me.at.z==='dock'){var st=s.sites[s.me.at.site],d=st.docks[s.me.at.d];if(d.job&&d.job.iss.length){d.job.fixT=(d.job.fixT||0)+dt;if(d.job.fixT>=4){d.job.fixT=0;var x=d.job.iss.shift();s.fixed++;feed('你在 '+d.no+' '+(x.k==='icpt'?'把拦截票挑出来了':'挑出一托混托'));if(st.id===tab)fxAt(dockX(s.me.at.d),70,x.k==='icpt'?'拦截票挑出':'混托挑出','#ffd84a')}}
+    if(d.fork&&!d.forkFix){d.forkFixT=(d.forkFixT||0)+dt;if(d.forkFixT>20){d.fork=false;feed('叉车修好了（你在现场盯着）')}}}
+  /* 完成、超时 */
+  s.sites.forEach(function(st){st.docks.forEach(function(d){var j=d.job;if(!j)return;
+    var lateNow=s.t>j.due;if(lateNow&&!j.lateF){j.lateF=1;if(st.id===tab)fxAt(dockX(st.docks.indexOf(d)),70,'超时','#ff5b4d');s.late++;s.sat-=j.type==='trk'?6:4;s.cost+=j.type==='trk'?120:80;feed(st.name+' '+d.no+'：'+(j.type==='trk'?'车错过预约时段，改约费 €120':'柜超过 2 小时，等待费 €80'),'n');banner(j.type==='trk'?'车误点了':'柜超时了','n')}
+    if(j.done>=j.work)finish(st,d)})});
+  if(s.t>=s.end||(!s.arr.length&&s.sites.every(function(st){return !st.queue.length&&st.docks.every(function(d){return !d.job})})&&s.t>300))endDay();
+}
+function isMe(site,d){var m=S.me;return !m.walk&&m.at.z==='dock'&&m.at.site===site&&m.at.d===d}
+function arrive(a){
+  var st=S.sites[a.site],d=st.docks.filter(function(x){return !x.job&&(x.type==='in')===(a.type==='ctn')})[0];
+  var j={type:a.type,code:a.code,work:a.work,done:0,arr:S.t,wait:0,iss:[]};
+  if(d)dock(st,d,j);else{st.queue.push(j);feed(st.name+'：'+(a.type==='ctn'?'柜 ':'车 ')+a.code+' 到了，月台满了在门外排队','n')}
+}
+function dock(st,d,j){d.job=j;j.start=S.t;j.due=S.t+120;feed(st.name+' '+d.no+'：'+(j.type==='ctn'?'柜 '+j.code+' 靠台，2 小时内要拆完':'车 '+j.code+' 靠台，2 小时内要装完'))}
+function finish(st,d){
+  var s=S,j=d.job,e=j.iss.length;s.done++;
+  if(e){s.errs+=e;s.cost+=e*(j.iss.some(function(x){return x.k==='icpt'})?300:40);s.sat-=e*2;feed(d.no+' 完成，带着 '+e+' 个问题走了：'+(j.iss.some(function(x){return x.k==='icpt'})?'拦截票被发走了！':'混托到仓会被拒收'),'n')}
+  else{s.sat=Math.min(100,s.sat+(j.lateF?0:1.5));feed(d.no+' 完成'+(j.lateF?'（超时）':'，准时无差错'))}
+  s.rev+=j.type==='ctn'?220:200;if(st.id===tab){var di=st.docks.indexOf(d);fxAt(dockX(di),70,e?'问题 '+e:'+€'+(j.type==='ctn'?220:200),e?'#ff9a8a':'#45e06a')}d.job=null;
+}
+function assessEnd(res){var s=S,r={lvl:'P5',practice:PRACT,res:res,dec:s.dec||{},fixed:s.fixed,log:s.alog||[],call:s.callRes||null};
+  if(s.viol)r.log.push({t:hm(s.t),x:'全天违规 '+s.viol+' 次',k:'n'});if(res.left)r.log.push({t:hm(s.t),x:'收工时还有 '+res.left+' 个柜或车没干完',k:'n'});
+  try{window.parent.postMessage({assess:r},'*')}catch(e){}
+  show('<h1>'+(PRACT?'练习结束':'模拟结束')+'</h1><p>'+(PRACT?'练习不计分。':'这一天的记录已经保存，会写进给面试官的报告。')+'</p><button class="btn" id="go">'+(PRACT?'回到测评，开始正式模拟':'回到测评')+'</button>');
+  $('#go').onclick=function(){try{window.parent.postMessage({assessBack:PRACT?'practice':'sim'},'*')}catch(e){}}}
+function fire(e){
+  var s=S,st=s.sites[e.site];
+  if(e.k==='icpt'){var ds=st.docks.filter(function(d){return d.job&&d.job.type==='ctn'});if(!ds.length){e.t+=30;e.fired=0;return}var d=pick(ds);d.job.iss.push({k:'icpt'});banner('拦截通知');feed('客户来电：'+d.no+' 的柜里有拦截票，必须在拆完前挑出来','n')}
+  if(e.k==='fork'){var d2=pick(st.docks.filter(function(d){return d.type==='in'}));d2.fork=true;feed(st.name+' '+d2.no+'：叉车坏了，这个月台慢 30%。你去现场盯 20 分钟能修好','n');banner('叉车故障','n')}
+  if(e.k==='sick'){var cs=s.crews.filter(function(c){return c.site===e.site&&c.n===3});if(!cs.length)return;var c=pick(cs);c.n=2;feed(c.id+' 组一个人病假回家，只剩两个人','n')}
+  if(e.k==='rush'){var tj={t:s.t,site:e.site,type:'trk',work:R(55,80),code:'加急 '+pick(['DTM2','CGN1'])+' '+R(10,99)};arrive(tj);s.total++;banner('客户加急');feed(st.name+'：客户临时加了一辆加急车','n')}
+  if(e.k==='fight'){var cs2=s.crews.filter(function(c){return c.site===e.site&&c.at.z==='dock'&&!c.walk});if(!cs2.length){e.t+=20;e.fired=0;return}var fc=pick(cs2);fc.fight=true;s.fight={c:fc,t:25,site:e.site,d:fc.at.d};banner('月台打架','n');feed(S.sites[e.site].docks[fc.at.d].no+'：'+fc.id+' 组的人和隔壁门的人为空托盘打起来了，整组停手。你去月台处理','n')}
+  if(e.k==='wage'){var cs3=s.crews.filter(function(c){return c.site===e.site}).slice(0,2);cs3.forEach(function(c){c.strike=true});s.wage={cs:cs3,t:30,site:e.site};banner('讨薪停工','n');feed(cs3.map(function(c){return c.id}).join('、')+' 组说上个月加班费没发，不发就不干。人都在办公室门口等你','n')}
+  if(e.k==='call'){s.call={t:30,site:e.site};banner('客户找你');feed('客户经理在办公室等你，30 分钟内去办公室','n')}
+}
+function where(at){if(!at)return '';if(at.z==='dock'){var st=S.sites[at.site];return (S.par?st.name+' ':'')+st.docks[at.d].no}return {idle:'待命区',rest:'休息区',office:'办公室'}[at.z]}
+function send(u,at){
+  var s=S,isMe=u===s.me;
+  var from=u.walk?u.dest:u.at,cross=(from.site||0)!==(at.site||0);
+  if(!isMe&&at.z==='dock'){var d=s.sites[at.site].docks[at.d],n=s.crews.filter(function(c){return (c.at.z==='dock'&&c.at.site===at.site&&c.at.d===at.d&&!c.walk)||(c.dest&&c.dest.z==='dock'&&c.dest.site===at.site&&c.dest.d===at.d)}).length;if(n>=2){hint('一个月台最多两个组','bad');return}}
+  if(!isMe&&at.z==='dock'&&u.hrs>=600){hint('这组今天满 10 小时，系统不让再派工。缺人从别的组或别的仓替岗','bad');return}
+  if(!isMe&&cross&&!S.par){return}
+  try{u.from=unitPos(u,isMe?1:slotIdx(u))}catch(e){u.from=null}
+  u.dest=at;u.walk=cross?TRAVEL:(isMe?3:WALK);u.walk0=u.walk;
+  if(cross)feed((isMe?'你':u.id+' 组')+'开车去 '+s.sites[at.site].name+'，路上 45 分钟');
+}
+
+/* ================= 渲染 ================= */
+function render(){
+  var s=S;
+  $('#clock').textContent=hm(s.t);
+  $('#satV').textContent=Math.round(s.sat);var si=$('#satI');si.style.width=clamp(s.sat,0,100)+'%';si.classList.toggle('low',s.sat<55);
+  /* 波次 */
+  var w=$('#wave'),W=w.clientWidth-40,h='<span class="lab">接下来 3 小时</span><div class="now"></div>';
+  s.arr.forEach(function(a){var dt=a.t-s.t;if(dt>180)return;h+='<div class="wi '+(a.type==='ctn'?'ctn':'trk')+'" style="left:'+(30+dt/180*W)+'px">'+(a.type==='ctn'?'柜':'车')+(s.par?'<small>'+(a.site?'欧':'北')+'</small>':'<small>'+hm(a.t).slice(0,5)+'</small>')+'</div>'});
+  s.events.forEach(function(e){if(e.fired)return;var dt=e.t-s.t;if(dt>180||dt<0)return;h+='<div class="wi ev" style="left:'+(30+dt/180*W)+'px">?</div>'});
+  w.innerHTML=h;
+  /* 标签 */
+  if(s.par){$('#tabs').innerHTML=s.sites.map(function(st,i){var al=st.docks.some(function(d){return d.job&&(d.job.iss.length||S.t>d.job.due)})||st.queue.length;return '<button class="'+(i===tab?'on':'')+'" data-t="'+i+'">'+st.name+(al?' <span class="al">●</span>':'')+'</button>'}).join('')}else $('#tabs').innerHTML='';
+  /* 月台 */
+  var st=s.sites[tab],L='';
+  st.docks.forEach(function(d,i){
+    var j=d.job,cs=s.crews.filter(function(c){return c.at.z==='dock'&&c.at.site===tab&&c.at.d===i&&!c.walk}),late=j&&s.t>j.due;
+    L+='<div class="lane'+(late?' late':'')+(sel?' tgt':'')+'" data-site="'+tab+'" data-d="'+i+'"><div class="h"><span class="no">'+d.no+'</span>';
+    if(j){var left=j.due-s.t,pct=Math.min(100,j.done/j.work*100),eta=crewSum(tab,i)>0?(j.work-j.done)/crewSum(tab,i):1e9;
+      L+='<span class="jb">'+(j.type==='ctn'?'🟩 柜 ':'🚛 车 ')+'<b>'+j.code+'</b>'+(d.fork?' · <span class="badc">叉车坏</span>':'')+'</span><span class="due '+(left<0?'l':eta>left?'w':'g')+'">'+(left<0?'超 '+Math.round(-left):Math.round(left))+'′</span></div><div class="pg"><i style="width:'+pct+'%"></i></div>';
+    }else L+='<span class="jb empty">'+(d.type==='in'?'空着，等柜':'空着，等车')+(d.fork?' · <span class="badc">叉车坏</span>':'')+'</span></div>';
+    L+='<div class="row">';
+    if(j)j.iss.forEach(function(x){L+='<span class="iss'+(x.k==='mix'?' y':'')+'">'+(x.k==='icpt'?'拦截票！':'混托')+'</span>'});
+    cs.forEach(function(c){L+=tokH(c)});
+    if(!s.me.walk&&s.me.at.z==='dock'&&s.me.at.site===tab&&s.me.at.d===i)L+=tokH(s.me);
+    if(!cs.length&&j)L+='<span class="empty">没人干</span>';
+    L+='</div></div>';
+  });
+  if(st.queue.length)L+='<div class="lane late"><div class="h"><span class="no">门外</span><span class="jb">'+st.queue.map(function(q){return (q.type==='ctn'?'柜 ':'车 ')+q.code+' 等了 '+Math.round(q.wait)+'′'}).join('；')+'</span></div></div>';
+  drawMap();
+  /* 区域 */
+  ['idle','rest','office'].forEach(function(z){
+    var el=$('#z'+{idle:'Idle',rest:'Rest',office:'Off'}[z]),h2='';
+    s.crews.forEach(function(c){if((c.at.z===z&&!c.walk)||(c.walk&&z==='idle'))if(c.site===tab||!s.par||c.walk)h2+=tokH(c)});
+    if(((s.me.at.z===z&&!s.me.walk)||(s.me.walk&&z==='idle'))&&(s.me.site===tab||!s.par||s.me.walk))h2+=tokH(s.me);
+    el.innerHTML=h2;
+  });
+  document.querySelectorAll('.zone').forEach(function(z){z.classList.toggle('tgt',!!sel)});
+}
+function crewSum(site,d){var r=0;S.crews.forEach(function(c){if(c.at.z==='dock'&&c.at.site===site&&c.at.d===d&&!c.walk)r+=crewRate(c)});return r}
+function tokH(u){
+  var s=S;
+  if(u===s.me)return '<button class="tok me'+(sel==='me'?' sel':'')+(u.walk?' walk':'')+'" data-u="me"><span class="av">我</span><span>驻仓<small>'+(u.walk?'在路上 '+Math.ceil(u.walk)+'′':'P5')+'</small></span></button>';
+  var ft=u.fat>80?'':u.fat>60?' w':' ok';
+  return '<button class="tok'+(sel===u.id?' sel':'')+(u.walk?' walk':'')+'" data-u="'+u.id+'"><span class="av">'+u.id+'</span><span>'+u.lead+(u.fight?' <b style="color:#ff7a6a">打架</b>':u.strike?' <b style="color:#ff7a6a">停工</b>':'')+'<small>'+u.n+' 人 · '+(u.walk?'在路上 '+Math.ceil(u.walk)+'′':Math.floor(u.hrs/60)+'h'+('0'+Math.floor(u.hrs%60)).slice(-2))+'</small></span><span class="ft'+ft+'">累 '+Math.round(u.fat)+'</span></button>';
+}
+function hint(t,c){$('#hint').innerHTML='<span class="'+(c==='bad'?'badc':'')+'">'+t+'</span>'}
+function feed(t,c){var f=$('#feed'),d=document.createElement('div');d.className=c||'';d.textContent=t;f.insertBefore(d,f.firstChild);while(f.children.length>2)f.removeChild(f.lastChild);setTimeout(function(){d.remove()},6000);if(S)S.log.push(hm(S.t)+' '+t)}
+var bnT;function banner(t,c){var b=$('#banner');b.className='';void b.offsetWidth;b.innerHTML='<span>'+t+'</span>';b.className='on '+(c||'');clearTimeout(bnT);bnT=setTimeout(function(){b.className=''},1900)}
+
+/* ================= 院子地图（塔防视图） ================= */
+var YW=360,YH=330,yc=null,yx=null,ydpr=1,yHits=[],yFx=[],yT=0;
+function yInit(){var L=$('#lanes');L.innerHTML='<canvas id="yard" aria-label="仓库院子地图：上面是月台，右边是进场车道，下面是待命区、休息区、办公室"></canvas>';yc=$('#yard');yx=yc.getContext('2d');yResize();window.addEventListener('resize',yResize)}
+function yResize(){if(!yc)return;var w=yc.parentNode.clientWidth||360,h=Math.round(w*YH/YW);ydpr=Math.min(2.5,window.devicePixelRatio||1);yc.width=w*ydpr;yc.height=h*ydpr;yc.style.width=w+'px';yc.style.height=h+'px'}
+function nDock(){return S.sites[tab].docks.length}
+function dockX(i){var n=nDock(),x0=14,x1=286,w=(x1-x0)/n;return x0+w*i+w/2}
+function dockW(){return (286-14)/nDock()-10}
+var ZP={idle:{x:58,y:232,w:88,h:58,t:'待命区',c:'#3a4a62'},rest:{x:150,y:232,w:80,h:58,t:'休息区',c:'#2f6a4a'},office:{x:236,y:232,w:56,h:58,t:'办公室',c:'#6a4a2f'}};
+function posAt(at,k){if(!at)return {x:150,y:200};if(at.site!==undefined&&at.site!==tab&&S.par)return {x:330,y:310};
+  if(at.z==='dock')return {x:dockX(at.d)+(k%2?dockW()/2-4:-dockW()/2+4),y:132+Math.floor(k/2)*10};
+  var z=ZP[at.z]||ZP.idle;return {x:z.x-z.w/2+16+(k%3)*26,y:z.y+4+Math.floor(k/3)*16}}
+function unitPos(u,k){var p=posAt(u.walk?u.dest:u.at,k);if(u.walk&&u.from){var f=u.from,t=1-u.walk/(u.walk0||u.walk);t=Math.max(0,Math.min(1,t));return {x:f.x+(p.x-f.x)*t,y:f.y+(p.y-f.y)*t,mv:1}}return p}
+function slotIdx(u){var at=u.walk?u.dest:u.at,k=0;S.crews.forEach(function(c){var a=c.walk?c.dest:c.at;if(c===u)return;if(a&&at&&a.z===at.z&&a.site===at.site&&a.d===at.d&&S.crews.indexOf(c)<S.crews.indexOf(u))k++});return k}
+function rr(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
+function yText(g,t,x,y,sz,col,al,bold){g.font=(bold?'800 ':'600 ')+sz+'px system-ui,"PingFang SC","Noto Sans SC",sans-serif';g.textAlign=al||'center';g.textBaseline='middle';g.lineWidth=3;g.strokeStyle='rgba(0,0,0,.65)';g.strokeText(t,x,y);g.fillStyle=col;g.fillText(t,x,y)}
+var CCOL={A:'#ffb21a',B:'#3ab0ff',C:'#45e06a',D:'#ff6ad5',E:'#b08cff'};
+function drawVehicle(g,x,y,type,ang,code,col){g.save();g.translate(x,y);g.rotate(ang||0);
+  g.fillStyle='rgba(0,0,0,.35)';rr(g,-13,-34,30,74,4);g.fill();
+  if(type==='ctn'){g.fillStyle=col||'#1f7a54';rr(g,-14,-38,28,60,2);g.fill();g.strokeStyle='rgba(255,255,255,.18)';for(var i=-34;i<20;i+=5){g.beginPath();g.moveTo(-12,i);g.lineTo(12,i);g.stroke()}}
+  else{g.fillStyle=col||'#c9ced4';rr(g,-14,-38,28,60,3);g.fill();g.fillStyle='rgba(0,0,0,.12)';g.fillRect(-14,-38,6,60)}
+  g.fillStyle='#d23a2a';rr(g,-12,23,24,14,3);g.fill();g.fillStyle='#9fd8ff';g.fillRect(-9,32,18,4);
+  g.restore();}
+function drawCrew(g,u,p,selected){var c=CCOL[u.id]||'#ffd84a',t=yT/1000,bob=p.mv?Math.sin(t*14)*1.5:0;
+  if(selected){g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.ellipse(p.x,p.y+7,15,6,0,0,7);g.stroke()}
+  g.fillStyle='rgba(0,0,0,.35)';g.beginPath();g.ellipse(p.x,p.y+7,12,4,0,0,7);g.fill();
+  for(var i=0;i<u.n;i++){var dx=(i-(u.n-1)/2)*7,yy=p.y+bob*(i%2?1:-1);g.fillStyle=c;rr(g,p.x+dx-3,yy-4,6,9,2);g.fill();g.fillStyle='#f0c8a0';g.beginPath();g.arc(p.x+dx,yy-7,2.6,0,7);g.fill();g.fillStyle='#ffd84a';g.fillRect(p.x+dx-3,yy-10,6,2)}
+  yText(g,u.id,p.x,p.y-17,10,'#fff','center',1);
+  if(u.fat>60){g.fillStyle=u.fat>80?'#ff5b4d':'#ffb21a';g.fillRect(p.x-9,p.y+12,18*Math.min(1,u.fat/100),2.5)}
+  if(u.fight||u.strike){yText(g,u.fight?'打架':'停工',p.x,p.y-28,10,'#ff7a6a','center',1)}
+  if(u.hrs>=540&&!u.walk){yText(g,Math.floor(u.hrs/60)+'h',p.x+14,p.y-12,9,u.hrs>=600?'#ff5b4d':'#ffb21a','center',1)}
+  yHits.push({x:p.x,y:p.y-3,r:15,u:u.id})}
+function drawMe(g,p,selected){var t=yT/1000;g.save();g.translate(p.x,p.y);
+  g.strokeStyle='rgba(255,216,74,.9)';g.lineWidth=2;g.beginPath();g.ellipse(0,8,13+Math.sin(t*4)*1.5,5,0,0,7);g.stroke();
+  if(selected){g.strokeStyle='#fff';g.beginPath();g.ellipse(0,8,17,7,0,0,7);g.stroke()}
+  g.fillStyle='#1d5aa8';rr(g,-5,-6,10,13,3);g.fill();g.fillStyle='#f0c8a0';g.beginPath();g.arc(0,-10,4,0,7);g.fill();g.fillStyle='#ffd84a';g.beginPath();g.arc(0,-12,4.5,Math.PI,0);g.fill();
+  g.restore();yText(g,'我',p.x,p.y-24,10,'#ffd84a','center',1);yHits.push({x:p.x,y:p.y-3,r:15,u:'me'})}
+function fxAt(x,y,t,col){yFx.push({x:x,y:y,t:t,col:col||'#ffd84a',a:1.4})}
+function drawMap(){
+  if(!yc)yInit();var s=S,g=yx,W=yc.width/ydpr,k=W/YW;yT=performance.now();yHits=[];
+  g.setTransform(ydpr*k,0,0,ydpr*k,0,0);
+  // 地面
+  var gr=g.createLinearGradient(0,0,0,YH);gr.addColorStop(0,'#344658');gr.addColorStop(1,'#192837');g.fillStyle=gr;g.fillRect(0,0,YW,YH);
+  g.strokeStyle='rgba(255,255,255,.04)';for(var i=0;i<YW;i+=18){g.beginPath();g.moveTo(i,70);g.lineTo(i,YH);g.stroke()}
+  Hall.yard(g);
+  // 仓库建筑
+  g.fillStyle='#405569';g.fillRect(0,0,300,54);g.fillStyle='#536d80';for(i=0;i<300;i+=12)g.fillRect(i,0,6,54);
+  g.fillStyle='#2a2f36';g.fillRect(0,54,300,8);yText(g,(S.par?s.sites[tab].name:'北港快转仓'),150,14,11,'#f6e3ad','center',1);
+  // 月台
+  var st=s.sites[tab],dw=dockW();
+  st.docks.forEach(function(d,i){var x=dockX(i),j=d.job,late=j&&s.t>j.due,eta=j&&crewSum(tab,i)>0?(j.work-j.done)/crewSum(tab,i):1e9,warn=j&&!late&&eta>j.due-s.t;
+    var col=!j?'#3b434d':late?'#c8372b':warn?'#e0902a':'#2f8f4e';
+    g.fillStyle=col;g.fillRect(x-dw/2,26,dw,30);g.fillStyle='rgba(0,0,0,.35)';for(var y=28;y<56;y+=4)g.fillRect(x-dw/2+2,y,dw-4,1.5);
+    yText(g,d.no,x,40,10,'#fff','center',1);
+    // 停车位黄线
+    g.strokeStyle='rgba(255,216,74,.55)';g.lineWidth=1.5;g.setLineDash([5,4]);g.strokeRect(x-17,64,34,80);g.setLineDash([]);
+    if(j){drawVehicle(g,x,104,j.type,0,j.code,j.type==='ctn'?'#1f7a54':'#c9ced4');
+      // 进度环和倒计时
+      var left=j.due-s.t,pct=Math.min(1,j.done/j.work);g.lineWidth=4;g.strokeStyle='rgba(0,0,0,.5)';g.beginPath();g.arc(x,92,12,0,7);g.stroke();
+      g.strokeStyle=late?'#ff5b4d':warn?'#ffb21a':'#45e06a';g.beginPath();g.arc(x,92,12,-Math.PI/2,-Math.PI/2+pct*Math.PI*2);g.stroke();
+      yText(g,late?'+'+Math.round(-left):Math.round(left)+'′',x,92,9,'#fff','center',1);
+      if(late&&Math.floor(yT/400)%2){g.strokeStyle='#ff5b4d';g.lineWidth=2;g.strokeRect(x-dw/2,24,dw,124)}
+      j.iss.forEach(function(q,n){var ix=x+12,iy=70+n*14;g.fillStyle=q.k==='icpt'?'#e0251a':'#e0a628';g.beginPath();g.arc(ix,iy,6,0,7);g.fill();yText(g,q.k==='icpt'?'!':'混',ix,iy,8,'#fff','center',1)});
+      if(!s.crews.some(function(c){return c.at.z==='dock'&&c.at.site===tab&&c.at.d===i&&!c.walk}))yText(g,'没人干',x,150,9,'#ff9a8a','center',1);
+    }else yText(g,d.type==='in'?'等柜':'等车',x,104,9,'#8c97a3','center');
+    if(d.fork){yText(g,'🔧',x-12,70,11,'#fff');yText(g,'叉车坏',x,154,8,'#ffb21a')}
+    yHits.push({x:x,y:95,rw:dw/2+2,rh:65,dock:i})});
+  // 道路与大门
+  g.fillStyle='#1c1f23';g.fillRect(300,0,60,YH);g.fillRect(0,300,360,30);
+  g.strokeStyle='rgba(255,255,255,.35)';g.setLineDash([8,8]);g.beginPath();g.moveTo(330,0);g.lineTo(330,300);g.moveTo(0,315);g.lineTo(330,315);g.stroke();g.setLineDash([]);
+  g.fillStyle='#ffd84a';g.fillRect(300,295,4,10);g.fillRect(356,295,4,10);yText(g,'大门',330,292,9,'#ffd84a');
+  // 排队（门外）
+  st.queue.forEach(function(q,n){var y=250-n*62;drawVehicle(g,316+ (n%2)*14,y,q.type,0,q.code,q.type==='ctn'?'#1f6a4a':'#b9c0c8');var w=Math.round(q.wait);yText(g,'排队 '+w+'′',326,y-46,9,w>30?'#ff5b4d':'#ffd84a','center',1);if(w>30&&Math.floor(yT/500)%2)yText(g,'€',340,y-30,12,'#ff5b4d','center',1)});
+  if(st.queue.length)yText(g,'门外排队 '+st.queue.length,330,8,9,'#ff9a8a','center',1);
+  // 进场路：接下来 40 分钟要到的车
+  s.arr.forEach(function(a){if(a.site!==tab&&S.par)return;var dt=a.t-s.t;if(dt>40||dt<0)return;var x=300-dt*7.5;drawVehicle(g,x,316,a.type,-Math.PI/2,a.code,a.type==='ctn'?'#1f7a54':'#c9ced4');yText(g,Math.ceil(dt)+'′',x,302,8,'#cfe6ff','center',1)});
+  // 区域
+  Object.keys(ZP).forEach(function(z){var p=ZP[z];g.fillStyle=p.c;rr(g,p.x-p.w/2,p.y-p.h/2+6,p.w,p.h-8,6);g.fill();g.strokeStyle=sel?'#64b8ff':'rgba(255,255,255,.15)';g.lineWidth=sel?2:1;if(sel)g.setLineDash([4,3]);rr(g,p.x-p.w/2,p.y-p.h/2+6,p.w,p.h-8,6);g.stroke();g.setLineDash([]);
+    yText(g,p.t,p.x,p.y+p.h/2-8,9,'rgba(232,238,245,.8)','center',1);yHits.push({x:p.x,y:p.y+4,rw:p.w/2,rh:(p.h-8)/2,zone:z})});
+  if(s.wage&&s.wage.site===tab&&Math.floor(yT/400)%2)yText(g,'讨薪！',ZP.office.x,ZP.office.y-34,11,'#ff5b4d','center',1);
+  if(s.call&&s.call.site===tab)yText(g,'☎ 客户在等',ZP.office.x,ZP.office.y-34,10,'#ffd84a','center',1);
+  if(s.fight&&s.fight.site===tab&&Math.floor(yT/300)%2){var fx=dockX(s.fight.d);yText(g,'⚠ 打架',fx,166,11,'#ff5b4d','center',1)}
+  // 派工路线
+  if(sel){g.strokeStyle='rgba(100,184,255,.6)';g.lineWidth=2;g.setLineDash([3,4]);st.docks.forEach(function(d,i){g.strokeRect(dockX(i)-dw/2-2,22,dw+4,128)});g.setLineDash([])}
+  // 单位
+  s.crews.forEach(function(c){if(S.par&&c.site!==tab&&!(c.walk&&c.dest&&c.dest.site===tab))return;drawCrew(g,c,unitPos(c,slotIdx(c)),sel===c.id)});
+  if(!S.par||S.me.site===tab||S.me.walk)drawMe(g,unitPos(S.me,1),sel==='me');
+  // 飘字
+  for(var f=yFx.length-1;f>=0;f--){var e=yFx[f];e.a-=.016;e.y-=.35;if(e.a<=0){yFx.splice(f,1);continue}g.globalAlpha=Math.min(1,e.a);yText(g,e.t,e.x,e.y,12,e.col,'center',1);g.globalAlpha=1}
+}
+function yardTap(ev){var r=yc.getBoundingClientRect(),k=r.width/YW,x=(ev.clientX-r.left)/k,y=(ev.clientY-r.top)/k,hit=null;
+  for(var i=yHits.length-1;i>=0;i--){var h=yHits[i];if(h.r!=null){if(Math.hypot(x-h.x,y-h.y)<=h.r){hit=h;break}}else if(Math.abs(x-h.x)<=h.rw&&Math.abs(y-h.y)<=h.rh){if(!hit||hit.u==null)hit=h}}
+  return hit}
+
+/* ================= 输入 ================= */
+document.addEventListener('click',function(e){
+  if(!S||S.phase!=='play')return;
+  if(e.target.id==='yard'){var hh=yardTap(e);if(!hh)return;
+    if(hh.u!=null){var id0=hh.u;sel=sel===id0?null:id0;var u0=id0==='me'?S.me:S.crews.filter(function(c){return c.id===id0})[0];hint(sel?(id0==='me'?'你去哪个月台，那里出错少、快一成，问题会被你挑出来。点月台或办公室':u0.id+' 组（'+u0.t+'）：点月台派过去，点休息区让他们歇'):'点地图上的组，再点月台或区域把它派过去');render();return}
+    if(!sel)return;var uu=sel==='me'?S.me:S.crews.filter(function(c){return c.id===sel})[0];
+    if(hh.dock!=null)send(uu,{z:'dock',site:tab,d:hh.dock});else if(hh.zone){if(hh.zone==='office'&&uu!==S.me){hint('组员不用去办公室','bad');return}send(uu,{z:hh.zone,site:tab})}else return;
+    sel=null;hint('点地图上的组，再点月台或区域把它派过去');render();return}
+  var tk=e.target.closest('[data-u]');
+  if(tk){var id=tk.dataset.u;sel=sel===id?null:id;var u=id==='me'?S.me:S.crews.filter(function(c){return c.id===id})[0];
+    hint(sel?(id==='me'?'你在哪个月台，那里出错少六成、快一成，问题会被你挑出来。点一个月台或办公室':u.id+' 组（'+u.t+'）：点月台派过去，或者点休息区让他们歇'):'点一个令牌，再点月台或区域把它派过去');render();return}
+  var tb=e.target.closest('[data-t]');if(tb){tab=+tb.dataset.t;render();return}
+  if(!sel)return;
+  var ln=e.target.closest('.lane[data-d]'),zn=e.target.closest('.zone');
+  var u=sel==='me'?S.me:S.crews.filter(function(c){return c.id===sel})[0];
+  if(ln){send(u,{z:'dock',site:+ln.dataset.site,d:+ln.dataset.d})}
+  else if(zn){var z=zn.dataset.z;if(z==='office'&&u!==S.me){hint('组员不用去办公室','bad');return}send(u,{z:z,site:tab})}
+  else return;
+  sel=null;hint('点地图上的组，再点月台或区域把它派过去');render();
+});
+function setSpeed(v){speed=v;['s0','s1','s2'].forEach(function(id,i){$('#'+id).classList.toggle('on',i===v)})}
+$('#s0').onclick=function(){setSpeed(0)};$('#s1').onclick=function(){setSpeed(1)};$('#s2').onclick=function(){setSpeed(2)};
+$('#hubB').onclick=function(){if(EMB)goHub();else location.reload()};
+
+/* ================= 主循环 ================= */
+var last=performance.now();
+function loop(now){
+  requestAnimationFrame(loop);
+  var dt=Math.min(.1,(now-last)/1000);last=now;
+  if(!S||S.phase!=='play')return;
+  var gm=dt*2.5*(speed===2?2.4:speed);   /* 每秒 2.5 分钟：一天 10 小时约 4 分钟 */
+  if(gm>0){var n=Math.ceil(gm/1);for(var i=0;i<n;i++)step(gm/n)}
+  if(S.fight){var F=S.fight;F.t-=gm;var mAt=S.me.at;if(!S.me.walk&&mAt.z==='dock'&&mAt.site===F.site&&mAt.d===F.d)fightMeet();else if(F.t<=0){S.fight=null;F.c.fight=false;F.c.n=Math.max(1,F.c.n-1);S.viol++;S.sat-=4;feed('打架没人管：'+F.c.id+' 组一个人受伤送医，报工伤（BG），组里少一人（违规 +1，满意 −4）','n');banner('有人受伤','n')}}
+  if(S.wage){var W=S.wage;W.t-=gm;if(!S.me.walk&&S.me.at.z==='office')wageMeet();else if(W.t<=0&&!W.late){W.late=true;S.sat-=6;W.t=60;feed('讨薪的人等了半小时没见到你，柜一直没人拆（满意 −6）','n')}else if(W.late&&W.t<=0){W.cs.forEach(function(c){c.strike=false});S.wage=null;feed('等了一个半小时，他们先回去干活了，但话已经传开了')}}
+  if(S.call){S.call.t-=gm;if(!S.me.walk&&S.me.at.z==='office'){S.call=null;S.callRes='ok';alog(null,null,'客户找你：按时回办公室见了客户经理','p');S.sat=Math.min(100,S.sat+3);feed('你见了客户经理，聊顺了（满意 +3）')}else if(S.call.t<=0){S.call=null;S.callRes='late';alog(null,null,'客户找你：半小时内没回办公室','n');S.sat-=5;feed('客户经理等了半小时没见到你（满意 −5）','n')}}
+  render();
+}
+
+/* ================= 日终 ================= */
+function endDay(){
+  var s=S;if(s.phase!=='play')return;s.phase='end';
+  var leftJobs=0;s.sites.forEach(function(st){leftJobs+=st.queue.length;st.docks.forEach(function(d){if(d.job){leftJobs++;s.errs+=d.job.iss.length}})});
+  s.arr.forEach(function(){leftJobs++});
+  if(leftJobs){s.sat-=leftJobs*4;s.cost+=leftJobs*150}
+  var onTime=s.total?Math.round((s.done-s.late)/s.total*100):100;
+  var profit=s.rev-s.cost;
+  var sc=Math.round(clamp(.4*onTime+.25*clamp(100-s.errs*8,0,100)+.2*clamp(s.sat,0,100)+.15*clamp(100-s.viol*30-s.ot*1.5,0,100),0,100));
+  var L=sc>=78?'A':sc>=66?'B':sc>=55?'C':'D';
+  var res={onTime:onTime,errs:s.errs,sat:Math.round(s.sat),ot:s.ot,viol:s.viol,left:leftJobs,profit:profit,sc:sc,L:L};
+  if(ASSESS){assessEnd(res);return}
+  if(s.par){parSettle(res);return}
+  var repD={A:6,B:3,C:-2,D:-6}[L]-s.viol*5;
+  C.rep=clamp(C.rep+repD,0,100);C.kpi.push(L);C.ten+=4;C.gten+=4;C.month++;C.site.days++;C.site.best=Math.max(C.site.best,sc);save();
+  var pi=promoInfo();
+  show('<h1>'+hm(s.t)+' 收工</h1><dl class="kv">'+
+    '<dt>柜和车</dt><dd>'+s.done+' / '+s.total+'（准时 '+onTime+'%）</dd>'+
+    '<dt>差错（混托、拦截票漏挑）</dt><dd class="'+(s.errs?'badc':'')+'">'+s.errs+'</dd>'+
+    '<dt>你亲手挑出的问题</dt><dd>'+s.fixed+'</dd>'+
+    '<dt>加班人次 / 超 10 小时</dt><dd class="'+(s.viol?'badc':'')+'">'+s.ot+' / '+s.viol+'</dd>'+
+    (leftJobs?'<dt>没干完的</dt><dd class="badc">'+leftJobs+'</dd>':'')+
+    '<dt>客户满意</dt><dd>'+Math.round(s.sat)+'</dd>'+
+    '<dt>现场收入 − 罚款加班</dt><dd>'+eur(s.rev)+' − '+eur(s.cost)+'</dd>'+
+    '<dt>当月 KPI</dt><dd><b>'+sc+' '+L+'</b></dd><dt>领导口碑</dt><dd>'+Math.round(C.rep)+'（'+(repD>=0?'+':'')+repD+'）</dd></dl>'+
+    '<p class="lbl">KPI = 准时率 40% + 准确 25% + 客户满意 20% + 加班合规 15%。一天算一个月。</p>'+
+    (TRIAL?'<p class="tip">这是试玩，不记进生涯。</p>':'')+
+    '<button class="btn" id="go">看晋升</button>');
+  $('#go').onclick=afterDay;
+}
+function promoInfo(){
+  var p=PROMO[C.g];if(!p)return null;
+  var last=C.kpi.slice(-2),aa=last.join('')==='AA',timeOK=C.ten>=p.ten&&C.gten>=p.gten,half=C.ten>=p.ten/2&&C.gten>=p.gten/2;
+  return {to:p.to,ok:timeOK&&aa,exc:!timeOK&&half&&aa,half:half,aa:aa,p:p};
+}
+function afterDay(){
+  if(!TRIAL&&Math.random()<.4&&C.site.days>=1){invitePar();return}
+  card();
+}
+function card(msg){
+  var pi=promoInfo();
+  var h='<h2>驻仓经理 · '+C.g+'</h2><dl class="kv"><dt>司龄 / 本级</dt><dd>'+C.ten+' / '+C.gten+' 周</dd><dt>近几次 KPI</dt><dd>'+(C.kpi.slice(-6).join(' ')||'—')+'</dd><dt>领导口碑</dt><dd>'+Math.round(C.rep)+'</dd><dt>平行经营通关</dt><dd>'+C.site.par+' 次</dd></dl>';
+  if(msg)h+='<p class="tip">'+msg+'</p>';
+  if(pi){h+='<h2>晋升 P6 区域主管</h2><div class="chk"><div class="'+(C.ten>=pi.p.ten?'ok':'')+'">司龄 '+C.ten+' / '+pi.p.ten+' 周</div><div class="'+(C.gten>=pi.p.gten?'ok':'')+'">本级 '+C.gten+' / '+pi.p.gten+' 周</div><div class="'+(pi.aa?'ok':'')+'">近两次 KPI 都是 A</div></div>'+
+    '<p class="tip">破例：年限过半 + 近两次 AA + 口碑 75。平行经营副本是驻仓经理最快的加分路。</p>';
+    if(pi.ok)h+='<button class="btn" id="pro">申请晋升 P6</button>';else if(pi.exc)h+='<button class="btn" id="exc">申请破例晋升 P6<small>口碑要 75</small></button>'}
+  h+='<button class="btn" id="next">明天上班</button>'+(EMB?'<button class="btn alt" id="hb">回生涯大厅</button>':'');
+  show(h);
+  $('#next').onclick=startDay;if($('#hb'))$('#hb').onclick=function(){goHub()};
+  if($('#pro'))$('#pro').onclick=function(){promote()};
+  if($('#exc'))$('#exc').onclick=function(){if(C.rep<75){card('破例晋升要口碑 75，你现在 '+Math.round(C.rep)+'。');return}promote()};
+}
+function promote(){
+  C.g='P6';C.gten=0;C.tier=0;save();
+  show('<h1>升职了</h1><p>P5 → <b style="color:#ffe48a">P6 区域主管</b></p><p class="tip">接下来管的不是一个仓，是一片区域：几个仓同时开工，人和车要在仓之间调。多仓层在大厅里解锁了。</p>'+(EMB?'<button class="btn" id="hb">回大厅，进入多仓层</button>':'<button class="btn" id="hb">好</button>'));
+  $('#hb').onclick=function(){if(EMB)goHub();else card()};
+}
+/* ================= 副本：平行经营 ================= */
+function invitePar(){
+  show('<h1>副本出现</h1><h2>平行经营：两个仓都归你</h2><p>区域经理：「欧速达仓的驻仓今天请假，那边两个组 D、E 也交给你。两个仓同时开工，你自己只有一个人。」</p>'+
+    '<p class="tip">顶部切换两个仓。组和你都能跨仓调，开车路上 45 分钟。两个仓都要撑住：满意度保在 55 以上、没人超 10 小时才算通关。</p>'+
+    '<dl class="kv"><dt>通关</dt><dd class="good">口碑 +8</dd><dt>失败</dt><dd class="badc">口碑 −4</dd><dt>不接</dt><dd class="badc">口碑 −3</dd></dl>'+
+    '<button class="btn" id="yes">接下副本</button><button class="btn alt" id="no">今天不行</button>');
+  $('#yes').onclick=function(){newDay(true);brief(true)};
+  $('#no').onclick=function(){C.rep=clamp(C.rep-3,0,100);save();card('区域经理只好自己去欧速达仓顶班（口碑 −3）。')};
+}
+function parSettle(r){
+  var win=r.sat>=55&&r.viol===0&&r.left<=1;
+  var d=win?8:-4;C.rep=clamp(C.rep+d,0,100);if(win)C.site.par++;save();
+  banner(win?'副本通关':'副本失败',win?'':'n');
+  show('<h1>'+(win?'副本通关':'副本失败')+'</h1><h2>平行经营</h2><dl class="kv"><dt>两个仓的柜和车</dt><dd>'+S.done+' / '+S.total+'（准时 '+r.onTime+'%）</dd><dt>差错</dt><dd>'+r.errs+'</dd><dt>客户满意</dt><dd>'+r.sat+'</dd><dt>超 10 小时</dt><dd class="'+(r.viol?'badc':'')+'">'+r.viol+'</dd><dt>领导口碑</dt><dd class="'+(d>0?'good':'badc')+'">'+Math.round(C.rep)+'（'+(d>0?'+':'')+d+'）</dd></dl>'+
+    '<p class="tip">'+(win?'两个仓同时撑住了。这就是区域主管每天的活。':'两头顾不过来：先保快到点的车，再把自己放到问题最多的月台。')+'</p><p class="lbl">副本不算月度 KPI，也不加司龄。</p><button class="btn" id="go">好</button>');
+  $('#go').onclick=function(){card()};
+}
+
+/* ================= 开场 ================= */
+function alog(k,v,x,c){try{if(k)S.dec[k]=v;S.alog.push({t:hm(S.t),x:x,k:c||'p'})}catch(e){}}
+function fightMeet(){
+  var F=S.fight;S.fight=null;S.phase='pause';var c=F.c;
+  show('<h2>'+S.sites[F.site].docks[F.d].no+' 打起来了</h2><p>'+c.id+' 组的人说隔壁门把他们的空托盘拿走了，两边推搡，已经有人拿起了打包带。</p>'+
+    '<button class="btn" id="g1">站中间把人隔开，两边分开干活，下班后各写经过<small>按事实处理，动手的一方另行警告</small></button>'+
+    '<button class="btn alt" id="g2">动手的两个都当场开除</button>'+
+    '<button class="btn alt" id="g3">吼一声「都别干了」，全月台停十分钟</button>');
+  function back(t,cl){hide();S.phase='play';feed(t,cl)}
+  $('#g1').onclick=function(){alog('fight','sep','打架：隔开、分开干活、事后写经过','p');c.fight=false;S.sat=Math.min(100,S.sat+1);back('拉开了。空托盘以后按门号分区码放。动手的那个按规定发书面警告（Abmahnung）')};
+  $('#g2').onclick=function(){alog('fight','fire','打架：当场开除两人','n');c.fight=false;c.n=Math.max(1,c.n-1);S.cost+=2500;S.viol++;back('当场开除没听双方陈述，也没走解雇程序，对方告到劳动法院，和解赔了 €2.500；组里还少一个人（违规 +1）','n')};
+  $('#g3').onclick=function(){alog('fight','halt','打架：全月台停十分钟','n');setTimeout(function(){c.fight=false},0);S.crews.forEach(function(x){if(x.site===F.site&&x.at.z==='dock')x.fat=Math.max(0,x.fat-5)});S.t+=10;back('大家冷静下来了，但整个月台丢了十分钟','n')};
+}
+function wageMeet(){
+  var W=S.wage;S.wage=null;S.phase='pause';var n=W.cs.length,amt=n*3*10*17;
+  show('<h2>讨薪</h2><p>'+W.cs.map(function(c){return c.id+' 组 '+c.lead}).join('、')+'拿着手机里的工时单：上个月每人加班十个小时左右，工资条上没有。</p>'+
+    '<button class="btn" id="w1">当场让 HR 拿打卡记录核对，少了就写下补发日期<small>约 €'+amt.toLocaleString('de-DE')+'，算进今天的成本</small></button>'+
+    '<button class="btn alt" id="w2">「不想干就走人，外面排队等着进来的多的是」</button>');
+  function back(t,cl){hide();S.phase='play';feed(t,cl)}
+  $('#w1').onclick=function(){alog('wage','check','讨薪：让 HR 核对打卡记录并定补发日期','p');W.cs.forEach(function(c){c.strike=false;c.fat=Math.max(0,c.fat-5)});S.cost+=amt;back('HR 查到是客户打卡系统导出漏了一天，下周一补发。大家回去干活了')};
+  $('#w2').onclick=function(){alog('wage','threat','讨薪：「不想干就走人」','n');W.cs.forEach(function(c){c.strike=false;c.fat=Math.min(100,c.fat+15)});S.viol++;S.cost+=amt;if(Math.random()<.4){W.cs[0].n=Math.max(1,W.cs[0].n-1)}back('人回去了，但干得慢。有人找了工会，公司收到书面催告，钱最后还是补了。因为员工主张权利就威胁开除，违反《民法典》第 612a 条的禁止报复规定（违规 +1）','n')};
+}
+function show(h){$('#sheet').innerHTML=h;$('#screen').classList.add('on');$('#sheet').scrollTop=0}
+function perksHtml(layer){var L=window.LEG?LEG(C):null;if(!L||TRIAL)return '';var t=L.txt.filter(function(x){return x[0]===layer});return t.length?'<div class="tip" style="border-color:#45e06a"><b style="color:#9fffb4">从下面带上来的</b><br>'+t.map(function(x){return '· '+x[1]}).join('<br>')+'</div>':''}
+function hide(){$('#screen').classList.remove('on')}
+function brief(par){
+  render();
+  show('<h1>'+(par?'副本 · 平行经营':'第 '+(C.site.days+1)+' 天 · 驻仓调度')+'</h1>'+
+    '<p>06:00–16:00，'+(par?'北港和欧速达两个仓':'北港快转仓')+'今天要来 '+S.total+' 个柜和车。顶部的时间条是接下来三小时谁会来。</p>'+
+    '<p class="tip">院子地图：上面是月台，右边车道是门外排队，下面是马上要进场的柜和车。点地图上的组（或下面的令牌），再点月台，把组派过去。月台上的圆环是进度和剩余时间：绿色来得及，橙色要来不及，红色已经超时。一个月台最多两个组。柜和车靠台后 2 小时内要干完，超时罚等待费、改约费。</p>'+
+    '<p class="tip">「我」是你自己：去哪个月台，那里出错少、快一成，混托和拦截票会被你挑出来，叉车坏了你盯着能修好。客户找你时要回办公室。</p>'+
+    '<p class="tip">组干久了会累（右上角「累」），累过 80 又慢又容易错，派去休息区歇。一天超过 8 小时算加班。干满 9 小时系统提醒你安排接班，满 10 小时不能再派工，10 小时 15 分还在月台就立案、记在你名下：到点就派去休息区下班，缺口用别的组替岗。</p>'+
+    perksHtml('驻仓层')+(TRIAL&&!par?'<p class="lbl">你还没升到 P5，这是试玩，不记进生涯。</p>':'')+
+    '<button class="btn" id="go">开工</button>');
+  $('#go').onclick=function(){hide();S.phase='play';setSpeed(1);banner(par?'副本开启':'开工')};
+}
+function startDay(){newDay(false);brief(false);if(ASSESS&&PRACT&&!document.getElementById('endP')){var b=document.createElement('button');b.id='endP';b.textContent='结束练习';b.style.cssText='position:fixed;left:50%;top:6px;transform:translateX(-50%);z-index:60;padding:6px 14px;border-radius:999px;border:1px solid #ffd13a;background:#1a1d22;color:#ffd13a;font-weight:700';b.onclick=function(){if(S.phase==='play'||S.phase==='pause'){S.phase='play';endDay()}};document.body.appendChild(b)}}
+window.__site={fire:function(k){fire({k:k,t:S.t,site:0})},S:function(){return S},C:function(){return C},send:function(id,at){send(id==='me'?S.me:S.crews.filter(function(c){return c.id===id})[0],at)},step:function(m){for(var i=0;i<m;i++)step(1)},end:endDay,par:function(){newDay(true);brief(true)}};
+startDay();requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

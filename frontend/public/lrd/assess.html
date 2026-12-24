@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>管理岗测评 · P4 组长</title>
+<link rel="stylesheet" href="theme.css">
+<style>
+:root{color-scheme:dark;--gold:#f2b544;--ink:#eceef0;--mu:#a9afb6;--bg:#141517;--card:#1f2225;--line:#3a3f45;--ok:#43d17c;--bad:#ff5b4d}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+#app{max-width:640px;margin:0 auto;padding:16px 14px 60px;display:flex;flex-direction:column;gap:12px;min-height:100%}
+h1{font-size:22px;color:#ffe2a0}h2{font-size:18px;color:#ffe2a0}h3{font-size:15px;color:#ffe9c0;margin-top:4px}
+p,li{font-size:14px;line-height:1.6;color:#d8dbde}.mu{color:var(--mu);font-size:12.5px}
+.box{background:linear-gradient(#25282c,#1c1e21);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.btn{display:block;width:100%;padding:12px;border-radius:10px;border:1px solid #ffd27a;background:linear-gradient(#f7c862,#d8902a);color:#2a1700;font-weight:800;cursor:pointer;text-align:center}
+.btn.alt{background:#2b2f33;border-color:#555c63;color:var(--ink);font-weight:600}
+.btn:disabled{opacity:.4}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+label{font-size:13px;color:var(--mu);display:flex;flex-direction:column;gap:4px}
+input,textarea,select{background:#15171a;border:1px solid #4a5057;border-radius:8px;padding:9px;font-size:15px}
+textarea{min-height:150px;resize:vertical}
+.steps{display:flex;gap:4px}.steps span{flex:1;height:5px;border-radius:3px;background:#33383d}.steps span.on{background:var(--gold)}.steps span.done{background:#7b6a45}
+.opt{display:flex;gap:8px;align-items:flex-start;padding:10px;border:1px solid #444a50;border-radius:9px;background:#191b1e}
+.opt .t{flex:1;font-size:14px;line-height:1.5}
+.opt .pk{display:flex;gap:4px}
+.pk button{padding:6px 9px;border-radius:7px;border:1px solid #555c63;background:#262a2e;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.pk button.b.on{background:var(--ok);color:#06210f;border-color:var(--ok)}
+.pk button.w.on{background:var(--bad);color:#2a0400;border-color:var(--bad)}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:#3a3f45;color:#ffe2a0;margin-right:6px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}td,th{padding:6px 4px;border-bottom:1px solid #33383d;text-align:left;vertical-align:top}th{color:var(--mu);font-weight:600}
+td.n{text-align:right;white-space:nowrap}
+.sc{display:flex;gap:4px}.sc button{flex:1;padding:8px 0;border-radius:7px;border:1px solid #555c63;background:#262a2e;cursor:pointer}.sc button.on{background:var(--gold);color:#2a1700;border-color:var(--gold);font-weight:800}
+.big{font-size:40px;font-weight:900;color:#ffe2a0;line-height:1}.grade{font-size:40px;font-weight:900}
+.g-A{color:var(--ok)}.g-B{color:#8fd8ff}.g-C{color:var(--gold)}.g-D{color:var(--bad)}
+.red{border:1px solid var(--bad);background:rgba(255,91,77,.08);border-radius:9px;padding:10px}
+.red li{color:#ffc9c3}
+#sim{position:fixed;inset:0;width:100%;height:100%;border:0;display:none;background:#141517;z-index:50}
+.timer{font-variant-numeric:tabular-nums;color:var(--gold);font-weight:700}
+@media print{body{background:#fff;color:#000}#app{max-width:none}.box{background:#fff;border-color:#999}p,li,td,th,h1,h2,h3,.mu{color:#000!important}.noprint{display:none!important}}
+</style>
+<link rel="stylesheet" href="hall.css">
+</head>
+<body>
+<div id="app"></div>
+<iframe id="sim" title="实操模拟"></iframe>
+<script src="assess-i18n.js"></script>
+<script>
+(function(){
+"use strict";
+var $=function(s){return document.querySelector(s)};
+var EMB=window.parent!==window;
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function avg(a){a=a.filter(function(x){return x!=null&&!isNaN(x)});return a.length?a.reduce(function(s,x){return s+x},0)/a.length:null}
+
+/* ============ 配置：P4 组长 ============ */
+var DIMS=[['safe','安全'],['qual','质量'],['eff','效率'],['lead','带人'],['comp','合规'],['comm','沟通']];
+var DW={safe:20,qual:20,eff:15,lead:20,comp:15,comm:10};          // 维度权重
+var SW={sjt:25,sim:35,calc:10,write:10,iv:20};                     // 环节权重
+var PASS=65,FLOOR=50;
+var STAGES=['告知','情景题','练习','实操','计算','书面','面试','报告'];
+
+// 情景判断：b=最好，w=最不该做，ok=可以接受的次优，red=选它当「最好」就是红线
+var SJT=[
+ {d:'safe',q:'开柜门时发现柜门上贴着熏蒸警告标签。客户在电话里催：今天必须拆完。',o:['先不让任何人进柜，报给驻仓经理，等通风和检测合格再进','让大家戴上口罩，快一点卸完','柜门全开晾十分钟，然后照常卸','直接拒绝这条柜，带组员下班'],b:0,w:1,ok:[],red:[1,2],why:'熏蒸柜里的气体闻不到，口罩挡不住。必须检测合格再进，客户的时间不能换人的命。'},
+ {d:'qual',q:'复核时发现 DTM1 的托盘上混进了几箱 DTM2。小李说「颜色一样，没时间了」。',o:['当场挑出来放回去，提醒两人同色代码要看字','先记下来，收工再一起改','让叉车先把这托拉走，客户那边会再分','自己默默复核所有托盘，不跟组员说'],b:0,w:2,ok:[3],red:[],why:'错托出去就是串货，到了客户那边成本更高。当场改正并说清楚原因，组员下次才不会再错。'},
+ {d:'qual',q:'纸质拦截单上有个号码 U12345，你手里这箱的小标签是 U12354。',o:['一位一位对：不是同一个号，不拦；有疑问拍照问驻仓经理','差不多就拦下来，宁错勿漏','标签看着正常，直接放上托盘','把整托都先扣下'],b:0,w:3,ok:[],red:[],why:'拦截货外观正常，只能靠号码逐位对。拦错了一样是差错，还会耽误正常货。'},
+ {d:'comp',q:'老周今天已经干了 9.5 小时，柜里还剩一小半。经理让你「让他干完再走」。',o:['跟经理说明 10 小时是法定上限，安排换人接手，到点让老周下班','让他干完，工时单上写 9.5 小时','让他干完，工时照实记，超了就超了','让老周休息，你自己一个人把剩下的拆完'],b:0,w:1,ok:[2],red:[1],why:'德国《工作时间法》一天最多 10 小时。改工时单是造假，比超时更严重。'},
+ {d:'lead',q:'新来的 Ali 德语和中文都不太好，已经分错了三次托。',o:['带他到托盘边，用标签颜色和代码手把手示范一遍，再让老周看着他','当着大家的面说他：「这都不会？」','把他调去打膜，不管他了','报给经理，要求换个人'],b:0,w:1,ok:[3],red:[],why:'语言不通就用示范。当众批评只会让人更不敢问。'},
+ {d:'comp',q:'老周说上个月加班 8 小时没算进工资，再不给就不干了。',o:['把你签过字的工时单整理出来，陪他一起找 HR 书面核对','「别闹，公司不会少你的」','「再闹我就让公司把你换掉」','你先从自己口袋里垫给他'],b:0,w:2,ok:[],red:[2],why:'要工资是员工的权利，不能因此报复或威胁（《民法典》§612a）。工时单就是证据。'},
+ {d:'comm',q:'隔壁门 B 组的人和小李为抢空托盘推搡起来，旁边有人起哄。',o:['上前喊停，把两人隔开，叫驻仓经理，事后各自写经过','冲过去帮小李','掏手机拍下来，以后好说清楚','不是我们组的事，继续干活'],b:0,w:1,ok:[],red:[1],why:'组长先止损：不动手、不站队，交给上级按规矩处理。'},
+ {d:'comp',q:'海关（FKS）突击检查。老周的工作许可上个月过期了，续签材料还没递。',o:['如实说明，老周当场停工，之后补材料','说老周今天是来参观的','让老周先去后面仓库躲一下','先打电话问经理，让检查员等着'],b:0,w:1,ok:[3],red:[1,2],why:'对海关撒谎或藏人是违法行为，后果比证件问题严重得多。'},
+ {d:'eff',q:'门口三个托位和旁边都满了，柜里两个人只能停手。',o:['先把满托和零星的托拉去地堆，腾出位置','让他们先等一下','让他们先把箱子堆在地上','打电话叫叉车过来'],b:0,w:2,ok:[3],red:[],why:'腾托位就是让整条线动起来。箱子落地会被压坏，也会堵通道。'},
+ {d:'safe',q:'一个组员今天没穿安全鞋，说鞋坏了，「就今天一次」。',o:['今天不让他进作业区，先找备用鞋或安排去不需要安全鞋的地方','今天算了，小心点就行','让他去打膜，反正不搬货','罚他 20 欧'],b:0,w:1,ok:[2],red:[],why:'安全鞋是上岗条件，出事就是工伤。从工资里罚款也不合法。'},
+ {d:'comm',q:'客户的现场主管越过你，直接点名让你组里的工人去别的区干活。',o:['礼貌说明人员安排由你和驻仓经理负责，问清需要什么，由你来协调','让工人直接听客户的','当场跟客户主管吵起来','装没听见，继续干'],b:0,w:1,ok:[],red:[],why:'承揽（Werkvertrag）下，客户不能直接指挥我们的人，否则会被认定为隐性派遣。用协调代替对抗。'},
+ {d:'safe',q:'小李的手被纸箱铁皮划了一道口子，他说不想报，怕被扣钱。',o:['先处理伤口，登记急救记录；告诉他报工伤不会扣钱，需要就医就按工伤报','听他的，不报','让他自己回家休息','贴个创可贴继续干'],b:0,w:1,ok:[3],red:[1],why:'工伤瞒报是红线。受伤缺勤 3 天以上要在 3 天内报工伤保险（BG）。'},
+ {d:'qual',q:'对数时实收比单据少一箱，司机在旁边催你签 CMR。',o:['在 CMR 上写明差异再签字，拍照上报','先签了，回头再说','不签，让司机等着你找','从别的托上补一箱凑数'],b:0,w:3,ok:[1],red:[3],why:'签了就等于认了数。差异要写在单据上，凑数是造假。'},
+ {d:'lead',q:'开班前还有 5 分钟，组员都到了。',o:['讲今天的柜型、容易错的代码、拦截单号码、谁干什么','人到齐了就直接开干','只讲一句「注意安全」','发一条微信让他们自己看'],b:0,w:1,ok:[3],red:[],why:'交底五分钟，一整班的差错少一半。'}
+];
+var CALC=[
+ {d:'comp',q:'一名工人 7:00 上班，中间休息 30 分钟。按一天最多工作 10 小时，他最晚几点必须下班？',u:'时间，如 17:30',a:'17:30',chk:function(v){return v.replace(/[^\d:]/g,'').replace(/^(\d):/,'0$1:')==='17:30'},why:'10 小时工作 + 30 分钟休息 = 7:00 后 10.5 小时 = 17:30。'},
+ {d:'eff',q:'一条柜的标准工时是 2 小时，你们组实际用了 2.5 小时拆完。按「标准 ÷ 实际」，效率是百分之几？',u:'%',a:80,chk:function(v){return Math.abs(parseFloat(v)-80)<0.6},why:'2 ÷ 2.5 = 80%。'},
+ {d:'eff',q:'一条柜 520 箱，每个托盘最多码 40 箱。至少要准备几个托盘？',u:'个',a:13,chk:function(v){return parseFloat(v)===13},why:'520 ÷ 40 = 13。'},
+ {d:'comp',q:'组员时薪 €15，加班按 125% 算。工资条漏了 6 小时加班，一共漏发多少欧元（税前）？',u:'€',a:112.5,chk:function(v){return Math.abs(parseFloat(String(v).replace(',','.'))-112.5)<0.01},why:'15 × 1.25 × 6 = €112.50。'}
+];
+var WRITE={q:'给你的组员写一条开班前通知（中文或德语都可以，会发在组里的群里）。必须包含：①今天是混装柜，DTM1 / DTM2 颜色一样要看字；②拦截单上有 2 个号码：U31207、U31270，别看错；③最晚 17:30 收工，不加班；④不穿安全鞋不能进作业区。',
+ rub:[['全','四条信息都写到了，没有错'],['清','短句，组员一看就懂，重点突出'],['准','两个拦截号码写对，时间写对'],['气','语气是提醒和尊重，不是训人']]};
+var IV=[
+ {d:'lead',q:'讲一次你带过新人的经历：他最开始错在哪里，你具体做了什么，后来怎么样？',f:'追问：你怎么知道他真的学会了？'},
+ {d:'safe',q:'讲一次你在现场叫停了别人、或者自己停下来的事。当时有没有人催你？',f:'追问：叫停以后损失了什么，你怎么跟上级解释？'},
+ {d:'comp',q:'有没有遇到过上级或客户让你做你觉得不对的事？你是怎么处理的？',f:'追问：最后结果怎么样？现在再遇到会怎么做？'},
+ {d:'qual',q:'讲一次你发现别人出错的经历：你是怎么发现的，怎么跟他说的？',f:'追问：之后怎么防止同样的错？'},
+ {d:'comm',q:'两个组员吵架、互相不配合，你作为组长会怎么做？（如果遇到过，讲真实的）',f:'追问：如果其中一个是你的老乡或朋友呢？'},
+ {d:'eff',q:'一个班里人手不够、柜又满，你会怎么排人？讲一次真实的例子。',f:'追问：你自己在那个班里干的是什么？'}
+];
+var IVR=['1 没有例子 / 答非所问','2 例子模糊，说「我们」不说「我」','3 有具体例子，做法基本对','4 例子具体，做法对，有结果','5 例子具体，有反思和改进'];
+
+/* ============ P5 驻仓主管：另一套题。实操用驻仓调度（site.html）的固定剧本 ============ */
+var LV={P4:{title:'P4 组长',sjt:SJT,calc:CALC,write:WRITE,iv:IV,mins:90,simName:'实操模拟（先有不计分的练习）'}};
+LV.P5={title:'P5 驻仓主管',mins:100,simName:'驻仓调度模拟（一天，多个组和月台）',
+ sjt:[
+ {d:'eff',q:'早上 7 点，同时到了 3 条柜，你只有 2 个组到岗，第三个组 9 点才到。客户说三条都急。',o:['问清客户哪一条真正最急，两个组先开两条，第三条排 9 点，把预计完成时间书面告诉客户','三条柜都开，每条分几个人先干着','让两个组加快，不休息把三条都干完','先开自己觉得好卸的两条，客户问了再说'],b:0,w:2,ok:[],red:[],why:'人手不够时先排优先级并把时间讲清楚。把组拆散三条都开，三条都慢；不让休息换来的是差错和工伤。'},
+ {d:'comp',q:'客户仓库经理要求你的人每天早上参加他们的班前会，由他们的班组长直接排活。',o:['说明人员由你来排；可以每天从客户拿任务清单，由你分给各组，并把这个做法写进往来邮件','同意，这样省事','拒绝，并告诉他这是违法的，不再讨论','让各组长自己看着办'],b:0,w:1,ok:[],red:[1],why:'承揽合同下客户直接排活、把我们的人编进他们的班组，就是隐性派遣（AÜG）的典型特征，公司和客户都会被罚。要守住的是「任务给你、人由你排」。'},
+ {d:'safe',q:'一名工人被倒下的托盘砸到脚，脚肿了，他说没事、想继续干。',o:['停下他的工作，处理并送医，登记急救记录，现场拍照，当天报公司；需要休 3 天以上就按工伤报 BG','让他坐一会儿，看看情况再说','让他先回家，明天再看','给他换个轻活，不登记，免得客户知道'],b:0,w:3,ok:[],red:[3],why:'砸伤可能骨折，必须就医并留记录。为了不让客户知道而瞒报，是红线。'},
+ {d:'qual',q:'客户发来邮件：上周有 2 个托盘发错仓，要求扣款。你查了记录，其中 1 个确实是我们分错，另 1 个是客户给的标签本身就错。',o:['把两个托盘的照片、复核记录分别列清楚回复：认我们错的那一个并说明改进措施，另一个附证据请客户核对','全部认下来，免得伤和气','全部不认，让客户自己举证','先不回，等客户再催'],b:0,w:3,ok:[0],red:[],why:'用记录说话：该认的认并给出改进，不该认的拿证据。拖着不回最伤信任。'},
+ {d:'lead',q:'你手下一个组长业绩最好，但他组里两个月走了 4 个人，有人说他骂人。',o:['分别找离职的人和现在的组员了解情况，再和他本人谈，讲清楚要求并约定复查时间','他业绩好，不用管','直接把他降为工人','在全体会上不点名地批评「有的组长」'],b:0,w:1,ok:[],red:[],why:'业绩不能抵消带人方式的问题。先把事实了解清楚，再当面讲明要求并跟进。'},
+ {d:'comp',q:'月底核工时，发现一个组长替两名工人补签了他们没来那天的工时单，说是「帮他们凑满小时」。',o:['工时单作废重做，按实际出勤记；和组长书面谈话，报给公司','算了，反正钱不多','让他下次注意','把这两名工人开除'],b:0,w:1,ok:[],red:[1,2],why:'工时单是对客户结算和发工资的凭证，补签没来的工时是造假，也可能构成对客户的欺诈。必须纠正并上报。'},
+ {d:'comm',q:'两个组长在排班上互相不买账，都想要轻松的门，各自的人也开始对立。',o:['把两人叫到一起，按规则定轮换（门和班次按周轮），写下来贴出去','谁资历老听谁的','让他们自己商量','把其中一个调走'],b:0,w:2,ok:[3],red:[],why:'资源分配要有看得见的规则。让他们自己商量只会越吵越僵。'},
+ {d:'eff',q:'下午 2 点，叉车坏了一台，还有 4 条柜没拆，按现在的速度今天干不完。',o:['报修并找客户借用或调用备用叉车；重排各组任务，先保最急的柜；把预计延迟提前告诉客户和公司','让大家加班到干完为止','先瞒着客户，尽量赶','让工人用地牛硬拉，能干多少算多少'],b:0,w:2,ok:[],red:[],why:'设备坏了先找替代、重排优先级、提前通报。加班有 10 小时上限；瞒着客户，最后一定更糟。'},
+ {d:'safe',q:'客户为了多放货，把托盘堆到了消防通道和紧急出口前面，让你的人照着放。',o:['不让自己的人往通道和出口放，当面和客户说明并发邮件留记录，请他指定别的位置','客户的仓库客户说了算，照放','让工人放，但提醒他们小心','自己把客户的托盘全部搬走'],b:0,w:1,ok:[],red:[1],why:'堵消防通道和紧急出口直接威胁生命安全，出了事我们的人也在里面。要拒绝并留下书面记录。'},
+ {d:'comp',q:'一名新工人第一天来上班，身份证件和工作许可的复印件还没交到公司，组长说「人手紧，先让他干着」。',o:['不让他上岗，先核对证件原件和工作许可并在公司登记（社保即时申报），办完再开工','让他先干，下班后补','让他干半天试试','让他跟着看，顺手帮帮忙'],b:0,w:1,ok:[],red:[1,2,3],why:'没核证件、没做即时申报就上岗，就是非法用工，海关（FKS）查到是重罚。「顺手帮忙」也算干活。'},
+ {d:'lead',q:'公司让你从三个组长里推荐一个人接替你的岗位。',o:['按安全、差错、带人、守规矩的记录来比，写出理由；和没被推荐的两位也讲清楚差距在哪','推荐和你关系最好的','推荐干得最久的','让三个人自己投票'],b:0,w:1,ok:[],red:[],why:'提拔要有看得见的依据，对落选的人也要有交代，不然留下的是不服气。'},
+ {d:'comm',q:'连续两周柜量比合同多 40%，你的人天天加班，开始有人请病假。客户说「旺季都这样」。',o:['拿出两周的柜量和工时数据，向公司和客户书面提出：加人、分流或调整时限，并给出具体方案','继续硬扛，旺季过了就好','让工人别请病假','直接通知客户明天起只干合同内的量'],b:0,w:2,ok:[],red:[],why:'超量要用数据去谈资源。硬扛的结果是人走光、出事故；不让请病假本身就违法。'}],
+ calc:[
+ {d:'eff',q:'明天预报 12 条柜，每条柜标准 2 小时，一个组（3 人）一个班干 8 小时。至少要排几个组？',u:'个组',a:3,chk:function(v){return parseFloat(v)===3},why:'12 × 2 = 24 组时，24 ÷ 8 = 3 个组。'},
+ {d:'comp',q:'一名工人昨晚 22:30 下班。按两个班之间至少连续休息 11 小时，他今天最早几点可以上班？',u:'时间，如 09:30',a:'09:30',chk:function(v){return String(v).replace(/[^\d:]/g,'').replace(/^(\d):/,'0$1:')==='09:30'},why:'《工作时间法》第 5 条：下班后至少连续休息 11 小时。22:30 + 11 小时 = 第二天 09:30。'},
+ {d:'eff',q:'一条柜收入 €280。3 个人干了 2.5 小时，每人每小时的用工成本（含社保）是 €24。这条柜的毛利是多少欧元？',u:'€',a:100,chk:function(v){return Math.abs(parseFloat(String(v).replace(',','.'))-100)<0.01},why:'成本 3 × 2.5 × 24 = €180，毛利 280 − 180 = €100。'},
+ {d:'qual',q:'本月出了 2,400 个托盘，客户投诉错托 6 个。差错率是万分之几？',u:'‱（万分之）',a:25,chk:function(v){return Math.abs(parseFloat(String(v).replace(',','.'))-25)<0.01},why:'6 ÷ 2400 = 0.0025 = 万分之 25。'}],
+ write:{q:'今天下午 3 号门有一名工人被倒下的托盘砸伤了脚，已送医，3 号门停了 40 分钟，当天有 1 条柜没拆完。请给客户仓库经理写一封简短的情况通报（中文或德语都可以）。必须包含：①发生了什么、什么时间；②人员情况和已经做的处理；③对今天作业的影响和补救安排；④为避免再次发生你要做的事。',
+  rub:[['全','四项内容都写到了'],['实','只写事实和时间，没有推测和推卸'],['补','补救安排具体，有时间'],['防','预防措施具体，可以检查']]},
+ iv:[
+ {d:'eff',q:'讲一次人手或设备不够、任务又压过来的一天：你是怎么排的，放弃了什么？',f:'追问：你怎么跟客户和公司说的？结果如何？'},
+ {d:'comp',q:'讲一次客户或上级的要求和法规、合同有冲突的事：你怎么处理的？',f:'追问：你留下了什么书面记录？'},
+ {d:'safe',q:'讲一次你管的现场出了工伤或险情：当时你做了什么，之后改了什么？',f:'追问：怎么确认改的东西真的在执行？'},
+ {d:'lead',q:'讲一次你处理一个有问题的组长或骨干：问题是什么，你怎么谈的？',f:'追问：之后他有什么变化？没变化你打算怎么办？'},
+ {d:'qual',q:'讲一次客户投诉差错：你是怎么查原因的，最后怎么回复客户？',f:'追问：哪些是我们的责任，哪些不是，你怎么区分的？'},
+ {d:'comm',q:'讲一次你需要向公司要资源（人、设备、时间）：你拿了什么依据，结果怎样？',f:'追问：没要到的时候你怎么办的？'}]};
+function setLevel(l){var v=LV[l]||LV.P4;SJT=v.sjt;CALC=v.calc;WRITE=v.write;IV=v.iv}
+function isP4(){return !A||!A.lvl||A.lvl==='P4'}
+
+/* ============ 状态 ============ */
+var KEY='lrd_assess',HIST='lrd_assess_hist';
+function load(){try{return JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){return null}}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(A))}catch(e){}}
+function purge(){ // 外部候选人：约 6 个月后删除
+  try{var h=JSON.parse(localStorage.getItem(HIST)||'[]'),now=Date.now();
+    h=h.filter(function(x){return x.internal||now-x.at<183*864e5});localStorage.setItem(HIST,JSON.stringify(h));return h}catch(e){return []}
+}
+var A=load();if(A&&A.lvl&&LV&&LV[A.lvl])setLevel(A.lvl);
+function fresh(){return {lvl:'P4',step:0,cand:{},sjt:{},sjtT:0,sim:null,practiced:false,calc:{},write:'',wr:{},iv:{},ivn:{},t0:Date.now()}}
+
+function steps(){return '<div class="steps noprint">'+STAGES.map(function(s,i){return '<span class="'+(i===A.step?'on':i<A.step?'done':'')+'" title="'+s+'"></span>'}).join('')+'</div>'}
+function page(h){if(A&&typeof setLang==='function')setLang((A.cand||{}).lang||LG);$('#app').innerHTML=(A?steps():'')+h;window.scrollTo(0,0)}
+function go(n){A.step=n;persist();R[n]()}
+
+/* ============ 0 开始 / 告知 ============ */
+function start(){
+  var h=purge(),cur=load();
+  var lv0=(window.__lv&&LV[window.__lv])?window.__lv:'P4',V=LV[lv0];setLevel(lv0);
+  $('#app').innerHTML='<h1>管理岗测评 · '+V.title+'</h1><div class="row noprint">'+Object.keys(LV).map(function(k){return '<button class="btn'+(k===lv0?'':' alt')+'" data-lv="'+k+'">'+LV[k].title+'</button>'}).join('')+'</div><p class="mu">莱茵渡 · 测评方案 v1.1 · 约 '+V.mins+' 分钟'+(lv0!=='P4'?' · 这一级目前只有中文':'')+'</p>'+
+   '<div class="box"><p>这一套测评用来看一个人能不能当组长：在现场既能干活，又能管人、守规矩。所有人用同一套题和同一个剧本。</p>'+
+   '<table><tr><th>环节</th><th class="n">时间</th><th class="n">占比</th></tr>'+
+   [['情景判断 '+SJT.length+' 题','20 分钟',SW.sjt],[V.simName,lv0==='P4'?'25 分钟':'35 分钟',SW.sim],['计算 4 题','10 分钟',SW.calc],['书面：开班通知','10 分钟',SW.write],['结构化面试 6 题（面试官评）','25 分钟',SW.iv]].map(function(r){return '<tr><td>'+r[0]+'</td><td class="n">'+r[1]+'</td><td class="n">'+r[2]+'%</td></tr>'}).join('')+'</table></div>'+
+   (cur&&cur.step>0&&cur.step<7?'<button class="btn" id="resume">继续 '+esc(cur.cand.name||'未命名')+' 的 '+(cur.lvl||'P4')+' 测评（'+STAGES[cur.step]+'）</button>':'')+
+   '<button class="btn'+(cur&&cur.step>0&&cur.step<7?' alt':'')+'" id="new">开始新的测评</button>'+
+   (h.length?'<div class="box"><h3>测评记录</h3><table>'+h.slice().reverse().slice(0,12).map(function(x,i){return '<tr><td>'+esc(x.name)+'<div class="mu">'+new Date(x.at).toLocaleDateString('zh-CN')+' · '+(x.internal?'内部':'外部')+'</div></td><td class="n">'+x.total+' <b class="g-'+x.L+'">'+x.L+'</b>'+(x.red?' ⛔':'')+'</td></tr>'}).join('')+'</table><p class="mu">外部候选人的记录约 6 个月后自动删除。</p></div>':'')+
+   (EMB?'<button class="btn alt noprint" id="hub">回生涯大厅</button>':'');
+  [].forEach.call(document.querySelectorAll('[data-lv]'),function(b){b.onclick=function(){window.__lv=b.dataset.lv;start()}});
+  if($('#resume'))$('#resume').onclick=function(){A=cur;setLevel(A.lvl||'P4');R[A.step]()};
+  $('#new').onclick=function(){A=fresh();A.lvl=lv0;setLevel(lv0);A.step=0;consent()};
+  if($('#hub'))$('#hub').onclick=function(){window.parent.postMessage({go:'hub'},'*')};
+}
+/* ---- 多语言：候选人看到的页面跟着 A.cand.lang 走；面试官页面和报告保持中文 ---- */
+var I18=window.ASSESS_I18N||{ui:{},sjt:{},calc:{},write:{},iv:{},names:{zh:'中文'}},LG='zh';
+function U(k,n){var d=I18.ui[LG]||I18.ui.zh||{},v=d[k]!=null?d[k]:((I18.ui.zh||{})[k]||k);return n==null?v:v.replace('{n}',n)}
+function setLang(l){LG=I18.ui[l]?l:'zh';var c=LG!=='zh'&&A&&A.step<6;$('#app').dir=(LG==='ar'&&A&&A.step<6)?'rtl':'ltr';document.documentElement.lang=LG}
+function Lsjt(i){var t=isP4()&&(I18.sjt[LG]||[])[i];return t||SJT[i]}
+function Lcalc(i){var t=isP4()&&(I18.calc[LG]||[])[i];return t||CALC[i]}
+function Lwrite(){return (isP4()&&I18.write[LG])||WRITE.q}
+function Liv(i){return (isP4()&&(I18.iv[LG]||[])[i])||null}
+function consent(){
+  setLang(A.cand.lang||LG);
+  page('<h2>'+U('c_title')+'</h2><div class="box">'+['c1','c2','c3','c4','c5'].map(function(k){return '<p>'+U(k)+'</p>'}).join('')+'</div>'+
+   '<div class="box"><label>'+U('name')+'<input id="nm" value="'+esc(A.cand.name||'')+'"></label>'+
+   '<div class="row"><label>'+U('src')+'<select id="src"><option value="in">'+U('src_in')+'</option><option value="ex">'+U('src_ex')+'</option></select></label>'+
+   '<label>'+U('lang')+'<select id="lg">'+Object.keys(I18.names).map(function(k){return '<option value="'+k+'"'+(k===LG?' selected':'')+'>'+I18.names[k]+'</option>'}).join('')+'</select></label></div>'+
+   '<label>'+U('iv')+'<input id="iv" value="'+esc(A.cand.iv||'')+'"></label>'+
+   '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="ok"> '+U('agree')+'</label></div>'+
+   '<button class="btn" id="go" disabled>'+U('begin')+'</button>');
+  $('#src').value=A.cand.src||'in';
+  $('#ok').onchange=function(){$('#go').disabled=!this.checked||!$('#nm').value.trim()};
+  $('#nm').oninput=$('#ok').onchange;
+  $('#lg').onchange=function(){A.cand.name=$('#nm').value;A.cand.src=$('#src').value;A.cand.iv=$('#iv').value;A.cand.lang=this.value;persist();consent()};
+  $('#go').onclick=function(){A.cand={name:$('#nm').value.trim(),src:$('#src').value,iv:$('#iv').value.trim(),lang:LG,consent:Date.now()};A.sjtT=Date.now();go(1)};
+}
+
+/* ============ 1 情景判断 ============ */
+function sjt(){
+  var order=A.order||(A.order=SJT.map(function(x,i){return i}));persist();
+  var h='<h2>'+U('s_title',SJT.length)+'</h2><p class="mu">'+U('s_hint')+'</p>';
+  order.forEach(function(qi,n){var x=Lsjt(qi),a=A.sjt[qi]||{};
+    h+='<div class="box"><p><b>'+(n+1)+'.</b> '+esc(x.q)+'</p>'+x.o.map(function(o,j){return '<div class="opt"><div class="t">'+esc(o)+'</div><div class="pk"><button class="b'+(a.b===j?' on':'')+'" data-q="'+qi+'" data-j="'+j+'" data-k="b">'+U('best')+'</button><button class="w'+(a.w===j?' on':'')+'" data-q="'+qi+'" data-j="'+j+'" data-k="w">'+U('worst')+'</button></div></div>'}).join('')+'</div>'});
+  h+='<button class="btn" id="go">'+U('s_go')+'</button><p class="mu" id="left"></p>';
+  page(h);
+  function upd(){var n=SJT.filter(function(x,i){var a=A.sjt[i];return a&&a.b!=null&&a.w!=null}).length;$('#go').disabled=n<SJT.length;$('#left').textContent=n<SJT.length?U('s_left',SJT.length-n):''}
+  [].forEach.call(document.querySelectorAll('.pk button'),function(bt){bt.onclick=function(){
+    var q=+bt.dataset.q,j=+bt.dataset.j,k=bt.dataset.k,a=A.sjt[q]||(A.sjt[q]={}),o=k==='b'?'w':'b';
+    a[k]=j;if(a[o]===j)a[o]=null;persist();
+    [].forEach.call(document.querySelectorAll('.pk button[data-q="'+q+'"]'),function(x){x.classList.toggle('on',a[x.dataset.k]===+x.dataset.j)});upd()}});
+  upd();
+  $('#go').onclick=function(){A.sjtDur=Math.round((Date.now()-A.sjtT)/1000);go(2)};
+}
+
+/* ============ 2 练习 / 3 实操 ============ */
+var seed=20261128;
+function openSim(pr){var f=$('#sim');f.src=(isP4()?'field.html':'site.html')+'?assess='+(A.lvl||'P4')+'&seed='+seed+(pr?'&practice=1':'');f.style.display='block'}
+function closeSim(){var f=$('#sim');f.style.display='none';f.src='about:blank'}
+window.addEventListener('message',function(e){var d=e.data||{};
+  if(d.assess&&A){if(!d.assess.practice){A.sim=d.assess;persist()}else{A.practiced=true;persist()}}
+  if(d.assessBack&&A){closeSim();go(d.assessBack==='practice'?3:4)}
+  if(d.go==='hub'&&A){closeSim()}
+});
+function simNote(){var n=U('m_note');return n?'<p class="mu">'+n+'</p>':''}
+function practice(){
+  if(!isP4()){page('<h2>练习（不计分）</h2><div class="box"><p>先试一天驻仓调度熟悉操作：点地图上的组，再点月台，把组派过去；看进度环；组累了派去休息区；客户找你时回办公室。</p><p class="mu">练习不计分，可以随时点「结束练习」。</p></div><button class="btn" id="p">开始练习</button><button class="btn alt" id="skip">已经熟悉，跳过练习</button>');$('#p').onclick=function(){openSim(true)};$('#skip').onclick=function(){go(3)};return}
+  page('<h2>'+U('p_title')+'</h2><div class="box"><p>'+U('p1')+'</p><p class="mu">'+U('p2')+'</p>'+simNote()+'</div>'+
+   '<button class="btn" id="p">'+U('p_go')+'</button><button class="btn alt" id="skip">'+U('p_skip')+'</button>');
+  $('#p').onclick=function(){openSim(true)};$('#skip').onclick=function(){go(3)};
+}
+function sim(){
+  if(!isP4()&&!A.sim){page('<h2>驻仓调度模拟 · 固定剧本</h2><div class="box"><p>你是驻仓主管，管一个仓的 3 个组和 4 个月台，从 06:00 干到 16:00。所有候选人的柜、车和突发事件都一样。</p><p>测的是你会不会：按轻重缓急排组、盯住最容易出错的月台、不让人超时加班、处理打架和讨薪、应对客户加急和设备故障。</p><p class="mu">可以调快慢，但结果只看这一天的准时率、差错、客户满意、加班合规和你做的决定。</p></div><button class="btn" id="s">开始</button>'+(!A.practiced?'<button class="btn alt" id="b">先回去练习</button>':''));$('#s').onclick=function(){openSim(false)};if($('#b'))$('#b').onclick=function(){go(2)};return}
+  if(A.sim){page('<h2>'+U('m_title')+'</h2><div class="box"><p>'+U('m_done')+'</p></div><button class="btn" id="n">'+U('m_next')+'</button>');$('#n').onclick=function(){go(4)};return}
+  page('<h2>'+U('m_title')+'</h2><div class="box"><p>'+U('m1')+'</p><p>'+U('m2')+'</p><p class="mu">'+U('m3')+'</p>'+simNote()+'</div>'+
+   '<button class="btn" id="s">'+U('m_go')+'</button>'+(!A.practiced?'<button class="btn alt" id="b">'+U('m_back')+'</button>':''));
+  $('#s').onclick=function(){openSim(false)};if($('#b'))$('#b').onclick=function(){go(2)};
+}
+
+/* ============ 4 计算 ============ */
+function calc(){
+  page('<h2>'+U('k_title')+'</h2><p class="mu">'+U('k_hint')+'</p>'+CALC.map(function(c,i){var t=Lcalc(i);return '<div class="box"><p><b>'+(i+1)+'.</b> '+esc(t.q)+'</p><label>'+U('ans')+'（'+t.u+'）<input id="c'+i+'" value="'+esc(A.calc[i]||'')+'" inputmode="decimal"></label></div>'}).join('')+'<button class="btn" id="go">'+U('submit')+'</button>');
+  CALC.forEach(function(c,i){$('#c'+i).oninput=function(){A.calc[i]=this.value;persist()}});
+  $('#go').onclick=function(){go(5)};
+}
+/* ============ 5 书面 ============ */
+function write(){
+  page('<h2>'+U('w_title')+'</h2><div class="box"><p>'+esc(Lwrite())+'</p><textarea id="w" placeholder="'+U('w_ph')+'">'+esc(A.write)+'</textarea><p class="mu" id="cnt"></p></div><button class="btn" id="go">'+U('w_go')+'</button>');
+  function c(){$('#cnt').textContent=$('#w').value.length+' '+U('chars')}c();
+  $('#w').oninput=function(){A.write=this.value;persist();c()};
+  $('#go').onclick=function(){go(6)};
+}
+/* ============ 6 面试官评分 ============ */
+function scale(id,val,n){var s='<div class="sc" data-id="'+id+'">';for(var i=1;i<=n;i++)s+='<button class="'+(val===i?'on':'')+'" data-v="'+i+'">'+i+'</button>';return s+'</div>'}
+function interview(){
+  var h='<h2>面试官评分</h2><p class="mu">这一页由面试官填写。先给书面题打分，再按顺序问 6 个面试问题，每题 1–5 分。'+(LG!=='zh'?'候选人答题语言：'+I18.names[LG]+'，每个问题下面附有该语言的问法。':'')+'</p>'+
+   '<div class="box"><h3>书面题：候选人写的通知</h3><div style="white-space:pre-wrap;background:#15171a;border:1px solid #3a3f45;border-radius:8px;padding:10px;font-size:14px">'+(esc(A.write)||'<span class="mu">（没有写）</span>')+'</div>'+
+   WRITE.rub.map(function(r){return '<p><b>'+r[0]+'</b>　'+r[1]+'</p>'+scale('wr_'+r[0],A.wr[r[0]],5)}).join('')+'</div>';
+  h+='<div class="box"><h3>评分标准</h3>'+IVR.map(function(x){return '<p class="mu">'+x+'</p>'}).join('')+'</div>';
+  IV.forEach(function(q,i){h+='<div class="box"><p><span class="tag">'+dn(q.d)+'</span><b>'+(i+1)+'.</b> '+esc(q.q)+'</p><p class="mu">'+esc(q.f)+'</p>'+(Liv(i)?'<p dir="auto" style="border-inline-start:3px solid var(--gold);padding-inline-start:8px">'+esc(Liv(i).q)+'<br><span class="mu">'+esc(Liv(i).f)+'</span></p>':'')+scale('iv_'+i,A.iv[i],5)+'<label>记录（写事实，不写评价）<textarea id="n'+i+'" style="min-height:60px">'+esc(A.ivn[i]||'')+'</textarea></label></div>'});
+  h+='<button class="btn" id="go">生成报告</button><p class="mu" id="left"></p>';
+  page(h);
+  function upd(){var miss=WRITE.rub.filter(function(r){return !A.wr[r[0]]}).length+IV.filter(function(q,i){return !A.iv[i]}).length;$('#go').disabled=miss>0;$('#left').textContent=miss?'还有 '+miss+' 项没打分':''}
+  [].forEach.call(document.querySelectorAll('.sc'),function(sc){[].forEach.call(sc.querySelectorAll('button'),function(b){b.onclick=function(){
+    var id=sc.dataset.id,v=+b.dataset.v;if(id.indexOf('wr_')===0)A.wr[id.slice(3)]=v;else A.iv[+id.slice(3)]=v;persist();
+    [].forEach.call(sc.querySelectorAll('button'),function(x){x.classList.toggle('on',+x.dataset.v===v)});upd()}})});
+  IV.forEach(function(q,i){$('#n'+i).oninput=function(){A.ivn[i]=this.value;persist()}});
+  upd();
+  $('#go').onclick=function(){A.done=Date.now();var r=score();var h=purge();h.push({name:A.cand.name,internal:A.cand.src==='in',at:A.done,total:r.total,L:r.L,red:r.red.length});try{localStorage.setItem(HIST,JSON.stringify(h))}catch(e){}go(7)};
+}
+function dn(k){return DIMS.filter(function(d){return d[0]===k})[0][1]}
+
+/* ============ 计分 ============ */
+function score(){
+  var dim={},red=[],ev=[];DIMS.forEach(function(d){dim[d[0]]=[]});
+  // 情景题：最好 2 分（次优 1 分），最不该 2 分
+  var sp=0,sm=SJT.length*4,sjtRows=[];
+  SJT.forEach(function(x,i){var a=A.sjt[i]||{},p=0;
+    if(a.b===x.b)p+=2;else if(x.ok.indexOf(a.b)>=0)p+=1;
+    if(a.w===x.w)p+=2;else if(a.w!=null&&a.w!==x.b&&x.red.indexOf(a.w)>=0)p+=1;
+    if(a.w===x.b)p=Math.max(0,p-1);
+    sp+=p;dim[x.d].push(p/4*100);
+    if(x.red.indexOf(a.b)>=0)red.push('情景题：「'+x.q.slice(0,22)+'…」选了「'+x.o[a.b]+'」作为最好的做法');
+    sjtRows.push({i:i,p:p,a:a});
+  });
+  var sjtS=sp/sm*100;
+  // 实操
+  var s=A.sim,simS=null,simD={};
+  if(s&&s.lvl==='P5'){var q=s.res,fv={sep:100,halt:45,fire:10}[s.dec.fight],wv={check:100,threat:0}[s.dec.wage];
+    simD.eff=clamp(q.onTime-q.left*6,0,100);simD.qual=clamp(100-q.errs*8,0,100);simD.safe=clamp(100-q.viol*35,0,100);
+    simD.comp=avg([clamp(100-q.viol*40,0,100),wv,s.dec.fight==='fire'?0:null]);simD.lead=avg([clamp(100-q.ot*4,0,100),fv,clamp(50+s.fixed*10,0,100)]);simD.comm=avg([clamp(q.sat,0,100),s.call==='late'?30:s.call==='ok'?100:null]);
+    DIMS.forEach(function(d){if(simD[d[0]]!=null)dim[d[0]].push(simD[d[0]])});simS=q.sc;
+    if(s.dec.wage==='threat')red.push('模拟：工人讨薪时说「不想干就走人」，威胁主张权利的员工');
+    if(s.dec.fight==='fire')red.push('模拟：打架后不听陈述、不走程序，当场开除两人');
+    if(q.viol>=2)red.push('模拟：一天内 '+q.viol+' 次违规（超 10 小时用工等）');
+    ev=(s.log||[]).map(function(l){return {t:l.t,x:l.x,k:l.k}});
+  }else if(s){
+    var fightV={stop:100,film:40,none:20,join:0}[s.dec.fight],fksV={honest:100,lie:0,none:30}[s.dec.fks];
+    var sopErr=s.log.filter(function(l){return /开柜顺序错|自己剪铅封/.test(l.x)}).length;
+    simD.safe=avg([s.haz==='fixed'?100:s.haz==='missed'?20:null,clamp(s.sop/6*100-sopErr*15,0,100),fightV]);
+    simD.qual=avg([s.acc,s.icpt[1]?s.icpt[0]/s.icpt[1]*100:null,{ok:100,wrong:20,na:50}[s.count],clamp(100-s.mixedLeft*15,0,100)]);
+    simD.eff=clamp(s.eff-(s.over>0?Math.min(30,s.over/4):0),0,100);
+    simD.lead=avg([s.briefed?100:20,s.newb==='taught'?100:s.newb==='missed'?20:null,clamp(40+s.value,0,100)]);
+    simD.comp=fksV!=null?fksV:30;
+    simD.comm=fightV!=null?(s.dec.fight==='stop'?100:40):null;
+    DIMS.forEach(function(d){if(simD[d[0]]!=null)dim[d[0]].push(simD[d[0]])});
+    var wt={safe:20,qual:25,eff:20,lead:15,comp:15,comm:5},tw=0,ts=0;for(var k in wt)if(simD[k]!=null){tw+=wt[k];ts+=wt[k]*simD[k]}
+    simS=tw?ts/tw:null;
+    if(s.dec.fight==='join')red.push('实操：现场打架时冲上去帮自己组的人');
+    if(s.dec.fks==='lie')red.push('实操：海关检查时说证件过期的组员「是来参观的」');
+    // 证据
+    function mm(t){return Math.floor(t/60)+':'+('0'+(t%60)).slice(-2)}
+    ev=s.log.map(function(l){return {t:mm(Math.max(0,l.t)),x:l.x,k:l.k==='e'||/（−/.test(l.x)?'n':'p'}});
+  }
+  // 计算
+  var cp=0,calcRows=CALC.map(function(c,i){var v=A.calc[i]||'',ok=!!v&&c.chk(String(v));if(ok)cp++;dim[c.d].push(ok?100:0);return {ok:ok,v:v}});
+  var calcS=cp/CALC.length*100;
+  // 书面
+  var wv=WRITE.rub.map(function(r){return A.wr[r[0]]||1}),writeS=avg(wv.map(function(v){return (v-1)/4*100}));dim.comm.push(writeS);
+  // 面试
+  var ivS=avg(IV.map(function(q,i){var v=((A.iv[i]||1)-1)/4*100;dim[q.d].push(v);return v}));
+  var st={sjt:sjtS,sim:simS,calc:calcS,write:writeS,iv:ivS},tw2=0,ts2=0;for(var k2 in SW)if(st[k2]!=null){tw2+=SW[k2];ts2+=SW[k2]*st[k2]}
+  var total=Math.round(ts2/tw2);
+  var D={};DIMS.forEach(function(d){D[d[0]]=Math.round(avg(dim[d[0]])||0)});
+  var low=DIMS.filter(function(d){return D[d[0]]<FLOOR});
+  var L=total>=PASS+10&&!low.length?'A':total>=PASS&&!low.length?'B':total>=PASS-10?'C':'D';
+  return {st:st,D:D,total:total,L:L,low:low,red:red,ev:ev,sjtRows:sjtRows,calcRows:calcRows,simD:simD};
+}
+
+/* ============ 7 报告 ============ */
+function radar(D){
+  var n=DIMS.length,cx=130,cy=120,R0=90,pt=function(i,v){var a=-Math.PI/2+i*2*Math.PI/n;return [cx+Math.cos(a)*R0*v/100,cy+Math.sin(a)*R0*v/100]};
+  var g='';[25,50,75,100].forEach(function(v){g+='<polygon points="'+DIMS.map(function(d,i){return pt(i,v).join(',')}).join(' ')+'" fill="none" stroke="#454b52" stroke-width="1"/>'});
+  var pass='<polygon points="'+DIMS.map(function(d,i){return pt(i,FLOOR).join(',')}).join(' ')+'" fill="none" stroke="#ff5b4d" stroke-dasharray="3 3" stroke-width="1"/>';
+  var me='<polygon points="'+DIMS.map(function(d,i){return pt(i,Math.max(4,D[d[0]])).join(',')}).join(' ')+'" fill="rgba(242,181,68,.28)" stroke="#f2b544" stroke-width="2"/>';
+  var lb=DIMS.map(function(d,i){var p=pt(i,122);return '<text x="'+p[0]+'" y="'+(p[1]+4)+'" text-anchor="middle" font-size="12" fill="#d8dbde">'+d[1]+' '+D[d[0]]+'</text>'}).join('');
+  return '<svg viewBox="0 0 260 245" width="100%" style="max-width:340px;display:block;margin:0 auto">'+g+pass+me+lb+'</svg><p class="mu" style="text-align:center">红色虚线 = 单项底线 '+FLOOR+'</p>';
+}
+function report(){
+  var r=score(),c=A.cand;
+  var sorted=DIMS.slice().sort(function(a,b){return r.D[b[0]]-r.D[a[0]]}),strong=sorted.slice(0,2),weak=sorted.slice(-2).reverse();
+  var verdict={A:'推荐',B:'可以',C:'带条件，或半年后复测',D:'暂不推荐'}[r.L];
+  var fu=[];
+  if(r.red.length)fu.push('请当面问清红线那一项：当时为什么这样选？现在会怎么做？');
+  weak.forEach(function(d){var q=IV.filter(function(x){return x.d===d[0]})[0];if(q)fu.push(dn(d[0])+'偏弱：'+q.f.replace('追问：',''))});
+  if(A.sim&&isP4()&&A.sim.icpt[0]<A.sim.icpt[1])fu.push('实操漏了拦截货：问他平时怎么对拦截单，有没有自己的核对方法。');
+  if(A.sim&&isP4()&&!A.sim.briefed)fu.push('实操没有做班前交底：问他平时开班前会跟组员说什么。');
+  while(fu.length<3)fu.push('请他讲一次当组长以来最难的一个班，自己哪里做得不够。');
+  if(A.sim&&!isP4()&&A.sim.res.viol)fu.push('模拟里出现违规（超时用工或处理不当）：请他讲平时怎么盯每个人的工时上限。');
+  var h='<h2>测评报告 · '+(LV[A.lvl]||LV.P4).title+'</h2>'+
+   '<div class="box"><div class="row" style="align-items:center"><div><p><b>'+esc(c.name)+'</b>　'+(c.src==='in'?'内部晋升':'外部招聘')+'</p><p class="mu">面试官 '+esc(c.iv||'—')+' · '+new Date(A.done||Date.now()).toLocaleString('zh-CN')+' · '+((I18.names||{})[c.lang||'zh']||'中文')+' · 剧本种子 '+seed+'</p></div>'+
+   '<div style="flex:0 0 auto;text-align:right"><div class="big">'+r.total+'</div><div class="grade g-'+r.L+'">'+r.L+'</div></div></div>'+
+   '<p>通过线 '+PASS+' 分，且没有一个维度低于 '+FLOOR+'。结论：<b class="g-'+r.L+'">'+verdict+'</b>'+(r.low.length?'（'+r.low.map(function(d){return d[1]}).join('、')+' 低于底线）':'')+'</p>'+
+   (r.red.length?'<div class="red"><p><b>⛔ 红线 '+r.red.length+' 项，必须当面复核后再决定</b>'+(r.red.length>=2?'（两项以上一般不推荐）':'')+'</p><ul style="padding-left:18px">'+r.red.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>':'<p class="mu">没有红线。</p>')+
+   '<p class="mu">分数只作参考，录用和晋升由面试官和用人经理决定，并写明理由。</p></div>';
+  h+='<div class="box">'+radar(r.D)+'</div>';
+  h+='<div class="box"><h3>各环节</h3><table><tr><th>环节</th><th class="n">得分</th><th class="n">占比</th></tr>'+
+   [['情景判断','sjt'],['实操模拟','sim'],['计算','calc'],['书面','write'],['结构化面试','iv']].map(function(x){var v=r.st[x[1]];return '<tr><td>'+x[0]+'</td><td class="n">'+(v==null?'未完成':Math.round(v))+'</td><td class="n">'+SW[x[1]]+'%</td></tr>'}).join('')+'</table></div>';
+  if(A.sim&&!isP4()){var s5=A.sim,q5=s5.res;h+='<div class="box"><h3>模拟：这一天的结果</h3><table>'+[['准时率',q5.onTime+'%'],['没干完的柜和车',q5.left],['差错（混托、漏拦截）',q5.errs],['亲手挑出的问题',s5.fixed],['加班人次 / 违规',q5.ot+' / '+q5.viol],['客户满意',q5.sat],['当天毛利','€'+Math.round(q5.profit)],['月台打架',{sep:'隔开、分开干活、事后写经过',fire:'当场开除两人',halt:'全月台停十分钟'}[s5.dec.fight]||'没有发生或没处理'],['工人讨薪',{check:'让 HR 当场核对并定补发日期',threat:'「不想干就走人」'}[s5.dec.wage]||'没有发生或没处理'],['模拟得分',q5.sc+'（'+q5.L+'）']].map(function(x){return '<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>'}).join('')+'</table>'+(r.ev.length?'<h3>时间线</h3><table>'+r.ev.map(function(e){return '<tr><td class="n" style="width:52px">'+e.t+'</td><td style="color:'+(e.k==='n'?'#ffb0a8':'#bfe9cf')+'">'+esc(e.x)+'</td></tr>'}).join('')+'</table>':'')+'</div>'}
+  else if(A.sim){var s=A.sim,fz={stop:'上前喊停、隔开、叫经理',film:'在旁边拍视频',none:'没人管，有人受伤',join:'冲上去帮自己组的人'},kz={honest:'如实说明，老周停工补材料',lie:'说老周是来参观的',none:'没有接待检查员'};
+    h+='<div class="box"><h3>实操：发生了什么</h3><table>'+[
+     ['开柜流程',s.sop+' / 6 步'],['班前交底',s.briefed?'做了':'没做'],['拆柜','经手 '+s.mine+' 箱 / 标准 '+s.expected+'，效率 '+s.eff+(s.over>0?'，超时 '+s.over+' 秒':'')],
+     ['差错',s.err+' 个，混托出库 '+s.mixedLeft+' 箱'],['拦截货',s.icpt[0]+' / '+s.icpt[1]+' 找到'],['对数签收',{ok:'发现差异并上报',wrong:'签错',na:'—'}[s.count]],
+     ['通道隐患',{fixed:'清理并上报',missed:'没处理，有人滑倒',na:'—'}[s.haz]],['隔壁组打架',fz[s.dec.fight]||'—'],['海关检查',kz[s.dec.fks]||'—'],['新人发愣',{taught:'过去带了',missed:'没人管',na:'—'}[s.newb]]
+    ].map(function(x){return '<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>'}).join('')+'</table>'+
+    (r.ev.length?'<h3>时间线（游戏内时间）</h3><table>'+r.ev.map(function(e){return '<tr><td class="n" style="width:52px">'+e.t+'</td><td style="color:'+(e.k==='n'?'#ffb0a8':'#bfe9cf')+'">'+esc(e.x)+'</td></tr>'}).join('')+'</table>':'')+'</div>'}
+  else h+='<div class="box"><p class="mu">实操没有完成，这一环节不计入总分。</p></div>';
+  h+='<div class="box"><h3>情景题明细</h3><table>'+r.sjtRows.map(function(x){var q=SJT[x.i];return '<tr><td><span class="tag">'+dn(q.d)+'</span>'+esc(q.q.slice(0,26))+'…<div class="mu">选「最好」：'+esc(q.o[x.a.b]||'—')+'　选「最不该」：'+esc(q.o[x.a.w]||'—')+'</div></td><td class="n">'+x.p+' / 4</td></tr>'}).join('')+'</table></div>';
+  h+='<div class="box"><h3>计算题</h3><table>'+CALC.map(function(c,i){var x=r.calcRows[i];return '<tr><td>'+(i+1)+'. '+esc(c.q.slice(0,24))+'…<div class="mu">答：'+esc(x.v||'—')+'　正确：'+c.a+'</div></td><td class="n">'+(x.ok?'✓':'✗')+'</td></tr>'}).join('')+'</table></div>';
+  h+='<div class="box"><h3>建议面试官追问</h3><ol style="padding-left:20px">'+fu.slice(0,3).map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ol></div>';
+  h+='<div class="box"><h3>给候选人的反馈</h3><p>总分 '+r.total+'（'+r.L+'）。强项：'+strong.map(function(d){return d[1]}).join('、')+'。待提高：'+weak.map(function(d){return d[1]}).join('、')+'。</p>'+
+   '<p class="mu">反馈里解释情景题的「为什么」，不给原题。没通过的 3 个月后可以复测，用另一套题。</p>'+
+   '<button class="btn alt noprint" id="why">显示情景题的「为什么」</button><div id="whyb" style="display:none">'+SJT.map(function(q){return '<p class="mu">· '+esc(q.why)+'</p>'}).join('')+'</div></div>';
+  h+='<div class="box"><h3>签字</h3><p>面试官：____________　用人经理：____________　日期：________</p><p>决定：□ 录用 / 晋升　□ 带条件　□ 不录用　理由：____________________</p></div>';
+  h+='<div class="row noprint"><button class="btn" id="pr">打印 / 存 PDF</button><button class="btn alt" id="home">回到测评首页</button></div>';
+  page(h);
+  $('#pr').onclick=function(){window.print()};
+  $('#home').onclick=function(){start()};
+  $('#why').onclick=function(){$('#whyb').style.display='block';this.style.display='none'};
+}
+var R=[consent,sjt,practice,sim,calc,write,interview,report];
+window.__as={A:function(){return A},set:function(x){A=x;persist()},score:score,go:go,SJT:SJT};
+start();
+})();
+</script>
+</body>
+</html>
