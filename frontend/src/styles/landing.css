@@ -3,7 +3,7 @@
 .lp, .lg {
   --lp-bg: #f6f5f2; --lp-bg2: #efede8; --lp-tx: #1c2430; --lp-tx2: #4a5361; --lp-tx3: #8a909a;
   --lp-bd: #dcd9d2; --lp-line: #1c2430; --lp-ac: #a8864f; --lp-ok: #3f7d5a; --lp-err: #b4432f;
-  font-family: 'Inter', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter', 'Noto Sans SC Variable', system-ui, -apple-system, sans-serif;
   color: var(--lp-tx); background: var(--lp-bg); -webkit-font-smoothing: antialiased;
 }
 @media (prefers-color-scheme: dark) {

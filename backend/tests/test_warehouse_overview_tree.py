@@ -253,8 +253,9 @@ class WarehouseOverviewTreeTests(unittest.TestCase):
             self.refused(self.tree, user)
 
     def test_tree_route_comes_before_the_warehouse_lookup(self):
+        from fastapi.routing import iter_route_contexts
         from backend.main import app
-        paths = [getattr(r, "path", "") for r in app.routes]
+        paths = [r.path for r in iter_route_contexts(app.routes)]
         self.assertLess(paths.index("/api/v1/warehouses/tree"), paths.index("/api/v1/warehouses/{wh_ref}"))
         self.assertIn("/api/v1/warehouses/{wh_ref}/overview", paths)
 

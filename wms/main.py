@@ -1356,6 +1356,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Segen WMS", version="0.1.0", lifespan=lifespan,
+              strict_content_type=False,  # JSON without a Content-Type is read as before (the framework's newer default refuses it)
               description="Independent multi-tenant warehouse management with an ERP event connector.")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 

@@ -65,7 +65,7 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body {
-  font-family: 'Outfit', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  font-family: 'Outfit Variable', 'Noto Sans SC Variable', system-ui, -apple-system, sans-serif;
   background: var(--bg);
   color: var(--tx);
   font-size: 13px;

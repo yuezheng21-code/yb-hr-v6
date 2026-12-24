@@ -1,11 +1,12 @@
-fastapi==0.115.12
-uvicorn[standard]==0.34.0
+fastapi==0.163.2
+starlette==1.10.0
+uvicorn[standard]==0.55.0
 SQLAlchemy==2.0.39
-PyJWT==2.10.1
+PyJWT>=2.15,<3
 passlib==1.7.4
 httpx==0.28.1
-cryptography==44.0.2
+cryptography>=50.0.2,<51
 psycopg[binary]==3.2.6
-pydantic==2.10.6
+pydantic>=2.10,<3
 segno==1.6.6
 anthropic>=2.3,<3

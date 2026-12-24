@@ -8,12 +8,15 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:localization": "node scripts/test-localization.mjs",
-    "test:units": "node --test scripts/test-automation-session.mjs scripts/test-offline-copy.mjs scripts/test-layout-guards.mjs scripts/test-clock-correction-form.mjs scripts/test-page-tabs.mjs scripts/test-lazy-page.mjs scripts/test-stalled-load.mjs scripts/test-refusals.mjs scripts/test-worker-checks.mjs",
+    "test:units": "node --test scripts/test-automation-session.mjs scripts/test-offline-copy.mjs scripts/test-layout-guards.mjs scripts/test-clock-correction-form.mjs scripts/test-page-tabs.mjs scripts/test-lazy-page.mjs scripts/test-stalled-load.mjs scripts/test-refusals.mjs scripts/test-worker-checks.mjs scripts/test-own-resources.mjs",
     "audit:localization": "node scripts/audit-localization.cjs",
     "prebuild": "node scripts/generate-manifests.mjs",
     "generate:i18n": "node scripts/generate-ui-core.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/noto-sans-arabic": "5.3.1",
+    "@fontsource-variable/noto-sans-sc": "5.3.2",
+    "@fontsource-variable/outfit": "5.3.1",
     "@zxing/library": "^0.21.3",
     "i18next": "^23.0.0",
     "lucide-react": "0.460.0",

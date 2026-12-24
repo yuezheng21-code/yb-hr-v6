@@ -188,6 +188,9 @@ app = FastAPI(
     version="7.0.0",
     lifespan=lifespan,
     default_response_class=SafeJSONResponse,
+    # JSON sent without a Content-Type is read as before: the framework's newer default refuses it (422), and the systems
+    # of customers that push to us are not ours to change
+    strict_content_type=False,
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
@@ -206,7 +209,7 @@ app.add_middleware(TextGZipMiddleware, minimum_size=1000)
 
 @app.middleware("http")
 async def db_readiness_gate(request: Request, call_next):
-    if request.url.path.startswith("/api/"):
+    if request.scope["path"].startswith("/api/"):   # not request.url.path: it is rebuilt from the caller's Host header
         with _db_lock:
             ready = _db_ready
             failed = _db_failed

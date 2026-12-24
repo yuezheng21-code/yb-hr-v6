@@ -278,7 +278,8 @@ def test_open_api_and_signed_webhooks():
             tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == SLUG))
             first = openapi.deliver_webhooks(db, tenant.id)
             assert first["sent"] == 1                                                 # one failed (retry later), one sent
-            d = db.scalars(select(openapi.WebhookDelivery).where(openapi.WebhookDelivery.status == "pending")).all()
+            d = db.scalars(select(openapi.WebhookDelivery).where(openapi.WebhookDelivery.tenant_id == tenant.id,   # other tests leave theirs in the same database
+                                                                openapi.WebhookDelivery.status == "pending")).all()
             assert len(d) == 1 and d[0].attempts == 1 and d[0].response_code == 500
     finally:
         openapi.HTTP_CLIENT = None
