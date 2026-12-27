@@ -328,7 +328,7 @@ def backups(db: Session, ctx: Context) -> list[Finding]:
 JOB_NAMES = {
     "termination(s)": "离职生效", "contract pay switch(es)": "合同工资变更", "salary change(s)": "调薪生效",
     "staff change(s)": "人员变动生效", "clock correction follow-up(s)": "打卡更正跟进", "timesheet draft(s) from clock": "打卡生成工时草稿",
-    "working-time statement(s)": "工时单生成", "compliance reminder(s)": "合规提醒", "onboarding document follow-up(s)": "入职材料跟进",
+    "working-time statement(s)": "工时单生成", "compliance reminder(s)": "合规提醒", "assignment notice(s) sent": "派遣通知", "onboarding document follow-up(s)": "入职材料跟进",
     "missing-hours reminder(s) before the payroll cutoff": "截止前工时缺失提醒",
 }
 
@@ -370,6 +370,8 @@ CHECKS = [
     Check("hr.first_day", "hr", "新人第一天前还缺的", first_days),
     Check("hr.no_login", "hr", "新人没有登录账号", new_without_login),
     Check("hr.entry", "hr", "入职法定手续", S.entry_steps),
+    Check("hr.hirer_address", "hr", "派遣客户缺地址", S.hirer_addresses),
+    Check("hr.assignment_notice", "hr", "派遣通知发不出", S.assignment_notices),
     Check("hr.leaver_report", "hr", "离职报外国人管理局", S.leaver_reports),
     Check("hr.bem", "hr", "长病假后的重返岗位谈话", S.bem),
     Check("hr.night_exam", "hr", "夜班体检", S.night_exams),

@@ -218,7 +218,8 @@ class StatutoryTests(unittest.TestCase):
         later = A.Context(today=DAY + timedelta(days=90), now=NOW, reader=A._reader())
         self.assertEqual([f.employee for f in S.entry_steps(self.db, later)], [new.id])
 
-    def test_the_first_shift_is_not_blocked_by_the_new_steps(self):
+    def test_the_steps_do_not_stop_a_placement(self):
+        """Two of them stop the first clock-in (services/prestart, test_f39_prestart) — planning somebody ahead stays possible."""
         from backend.services.hr_readiness import REQUIRED_TASKS
         self.assertFalse(set(ENTRY_STEPS) & set(REQUIRED_TASKS))
 

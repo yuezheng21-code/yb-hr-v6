@@ -679,3 +679,188 @@ Gesetzliche/r Vertreter/in (bei Minderjährigen beide Elternteile, soweit gemein
 """,
     },
 ]
+
+# ── Hinweise und Einladungen, die das Gesetz oder die Rechtsprechung verlangt (owner, 2026-12-27) ─────────────────────────
+# Quellen, geprüft am 27.12.2026: BUrlG § 7 Abs. 3 mit BAG 19.02.2019 – 9 AZR 423/16; SGB IX § 167 Abs. 2 mit BAG 20.11.2014 –
+# 2 AZR 755/13 und 15.12.2022 – 2 AZR 162/22; SchwarzArbG §§ 2a, 8 Abs. 2 und 5.
+_BRIEFKOPF = """{{company.name}}
+{{company.address}}
+
+An {{employee.name}} (Personalnummer {{employee.emp_no}})
+{{employee.address}}
+
+Datum: {{today}}
+
+Guten Tag {{employee.name}},"""
+
+TEMPLATES += [
+    {
+        "code": "URLAUBSHINWEIS",
+        "name": "Hinweis auf offenen Urlaub（年假提醒）",
+        "category": "other",
+        "language": "de",
+        "description": "每年 1 月（入职当年在入职时）发给每个员工，10 月给还有剩余的人再发一次。必须写清这个人今年有几天、请他及时申请、不申请年底作废；"
+                       "没有这样告知，年假不会过期（BAG 19.02.2019 – 9 AZR 423/16）。天数由系统按年假账户带出，发出前请核对。" + LEGAL_NOTE,
+        "body": """# Hinweis auf Ihren Urlaub im Kalenderjahr {{urlaubsjahr|Kalenderjahr}}
+
+""" + _BRIEFKOPF + """
+
+wir informieren Sie über Ihren Urlaub im Kalenderjahr {{urlaubsjahr|Kalenderjahr}} (Stand {{today}}):
+
+Urlaubsanspruch für {{urlaubsjahr|Kalenderjahr}}: **{{urlaub_anspruch|Urlaubsanspruch dieses Jahres (Tage)}} Arbeitstage**
+Aus dem Vorjahr übertragen: **{{urlaub_uebertrag|Übertragene Tage aus dem Vorjahr (keine: 0)}} Arbeitstage**
+Bereits genommen oder genehmigt: {{urlaub_genommen|Genommene und genehmigte Tage}} Arbeitstage
+Noch offen: **{{urlaub_offen|Noch offene Tage insgesamt}} Arbeitstage**
+
+## Bitte beantragen Sie Ihren Urlaub rechtzeitig
+Wir fordern Sie auf, Ihren offenen Urlaub so rechtzeitig zu beantragen, dass Sie ihn bis zum **31.12.{{urlaubsjahr|Kalenderjahr}}** vollständig nehmen können. Aus dem Vorjahr übertragene Tage nehmen Sie bitte bis zum **31.03.{{urlaubsjahr|Kalenderjahr}}**. Den Antrag stellen Sie in der Mitarbeiter-App oder bei der Personalabteilung.
+
+## Was geschieht, wenn Sie den Urlaub nicht beantragen
+Urlaub, den Sie in diesem Jahr nehmen könnten, aber trotz dieses Hinweises nicht beantragen, **verfällt mit Ablauf des 31.12.{{urlaubsjahr|Kalenderjahr}}**. Aus dem Vorjahr übertragene Tage verfallen mit Ablauf des 31.03.{{urlaubsjahr|Kalenderjahr}}.
+Auf das nächste Jahr wird Urlaub nur übertragen, wenn dringende betriebliche Gründe oder Gründe in Ihrer Person (zum Beispiel eine Erkrankung) dies rechtfertigen. Er muss dann in den ersten drei Monaten des nächsten Jahres genommen werden (§ 7 Abs. 3 BUrlG).
+
+Konnten Sie Urlaub nicht nehmen, weil wir einen Antrag abgelehnt haben oder weil Sie arbeitsunfähig waren, melden Sie sich bitte bei uns. Das gilt auch, wenn Sie eine der Zahlen für falsch halten.
+
+Mit freundlichen Grüßen
+
+______________________________
+{{company.name}}
+{{company.representative}}
+
+Erhalten am: ______________     Unterschrift: ______________________
+""",
+    },
+    {
+        "code": "AUSWEISHINWEIS",
+        "name": "Hinweis: Ausweis mitführen, § 2a SchwarzArbG（随身带证件的书面告知）",
+        "category": "other",
+        "language": "de",
+        "description": "每个员工第一天开工前书面交给本人并签收，整个在职期间保存，海关检查时马上拿出来（SchwarzArbG § 2a Abs. 2）。没登记的新人第一次打卡会被拒。"
+                       "公司漏了最多罚 1,000 €，员工不带证件最多罚 5,000 €（§ 8）。第二页附中文和英文翻译，方便本人看懂。" + LEGAL_NOTE,
+        "body": """# Hinweis: Ausweis mitführen (§ 2a SchwarzArbG)
+
+""" + _BRIEFKOPF + """
+
+Sie arbeiten in einem Wirtschaftsbereich, für den das Schwarzarbeitsbekämpfungsgesetz (SchwarzArbG) besondere Regeln vorsieht: **{{branche|Wirtschaftsbereich nach § 2a Abs. 1 SchwarzArbG}}**.
+
+## Ihre Pflicht
+Sie sind gesetzlich verpflichtet, bei der Arbeit immer eines dieser Dokumente bei sich zu haben und den Behörden der Zollverwaltung sowie den nach Landesrecht zuständigen Behörden auf Verlangen vorzulegen (§ 2a Abs. 1 und 3 SchwarzArbG): **Personalausweis, Pass, Passersatz oder Ausweisersatz.**
+
+Führerschein, Gesundheitskarte, Firmenausweis, eine Kopie oder ein Foto auf dem Handy reichen nicht aus. Haben Sie einen Aufenthaltstitel, führen Sie ihn bitte zusätzlich mit.
+
+## Folgen eines Verstoßes
+Wer das Dokument nicht mitführt oder nicht rechtzeitig vorlegt, handelt ordnungswidrig. Es droht eine Geldbuße bis zu 5.000 Euro (§ 8 Abs. 2 Nr. 1 und Abs. 5 SchwarzArbG).
+
+Ist Ihr Dokument abgelaufen, verloren oder gestohlen, melden Sie sich bitte sofort bei der Personalabteilung.
+Wir bewahren diesen Hinweis für die Dauer Ihrer Tätigkeit auf und legen ihn den Behörden auf Verlangen vor.
+
+______________________________
+{{company.name}}
+{{company.representative}}
+
+**Empfangsbestätigung:** Ich habe diesen Hinweis vor Beginn meiner Arbeit schriftlich erhalten und verstanden.
+
+Datum: ______________     Unterschrift ({{employee.name}}): ______________________________
+
+---
+
+# Übersetzung – 翻译 – Translation
+
+Nur zur Information. Verbindlich ist der deutsche Text auf der ersten Seite.
+
+## 中文
+你工作的行业受《打击非法用工法》（SchwarzArbG）第 2a 条约束。工作时必须随身带着身份证、护照、护照替代证件或身份证替代证件的原件，海关和州主管机关检查时要出示。驾照、医保卡、工牌、复印件或手机照片不算。有居留许可的，请一起带上。
+没带或不及时出示，最多可罚 5,000 欧元。证件过期、丢失或被偷，请马上告诉人事。
+请在第一页签名，确认开工前已经收到这份书面告知。
+
+## English
+You work in an industry covered by section 2a of the German Act to Combat Undeclared Work (SchwarzArbG). At work you must always carry your original identity card, passport, passport substitute or identity card substitute and show it to the customs authorities and the competent state authorities on request. A driving licence, health card, company badge, copy or photo on your phone is not enough. If you have a residence permit, please carry it as well.
+If you do not carry the document or do not show it in time, you may be fined up to 5,000 euros. If your document has expired or was lost or stolen, please tell HR at once.
+Please sign the first page to confirm that you received this written notice before starting work.
+""",
+    },
+    {
+        "code": "BEM_EINLADUNG",
+        "name": "Einladung zum BEM-Gespräch（长病假后的重返岗位谈话邀请）",
+        "category": "other",
+        "language": "de",
+        "description": "12 个月内病假合计超过 6 周必须邀请（SGB IX § 167 Abs. 2），本人可以不接受。信里不写诊断，也不问诊断。只下载寄给本人，"
+                       "单独放 BEM 档案，系统不让存进一般人事档案；寄出后在智能体的那件事里登记「已发出邀请」。" + LEGAL_NOTE,
+        "body": """# Einladung zum Betrieblichen Eingliederungsmanagement (BEM)
+
+**Persönlich – vertraulich**
+
+""" + _BRIEFKOPF + """
+
+Sie waren in den vergangenen zwölf Monaten insgesamt länger als sechs Wochen arbeitsunfähig. In diesem Fall bietet der Arbeitgeber ein Betriebliches Eingliederungsmanagement (BEM) nach § 167 Abs. 2 SGB IX an. Dazu laden wir Sie herzlich ein.
+
+## Worum es geht
+Wir möchten gemeinsam mit Ihnen klären, wie Ihre Arbeitsunfähigkeit möglichst überwunden werden kann, mit welchen Leistungen oder Hilfen erneuter Arbeitsunfähigkeit vorgebeugt und wie Ihr Arbeitsplatz erhalten werden kann.
+Das Gespräch ist ergebnisoffen. Jeder sinnvolle Vorschlag wird geprüft, auch Ihre eigenen. Möglich sind zum Beispiel: Änderungen am Arbeitsplatz oder an den Arbeitsmitteln, andere Aufgaben, andere Arbeitszeiten, eine stufenweise Wiedereingliederung oder Leistungen der Krankenkasse, der Rentenversicherung oder des Integrationsamtes (Inklusionsamtes).
+
+## Ihre Teilnahme ist freiwillig
+Sie entscheiden selbst, ob Sie teilnehmen. Eine Zustimmung können Sie jederzeit ohne Angabe von Gründen für die Zukunft zurücknehmen.
+Sie müssen uns **keine Diagnose** und keine Krankheitsursache nennen.
+Eine Ablehnung ist keine Pflichtverletzung. Bitte beachten Sie aber: Käme es später zu einer krankheitsbedingten Kündigung, könnte sich der Arbeitgeber darauf berufen, dass er Ihnen ein BEM angeboten hat.
+
+## Wer am Gespräch teilnimmt
+Für den Arbeitgeber: {{bem_person|Zuständige Person für das BEM (Name, Funktion)}}
+Nur wenn Sie einverstanden sind: der Betriebsrat, die Schwerbehindertenvertretung (jeweils soweit vorhanden), die Betriebsärztin oder der Betriebsarzt, die Rehabilitationsträger und das Integrationsamt (Inklusionsamt).
+Sie können zusätzlich eine **Vertrauensperson Ihrer Wahl** mitbringen, auch von außerhalb des Betriebs.
+
+## Ablauf
+1. Erstgespräch: Wir erklären das Verfahren und klären, was Sie sich wünschen.
+2. Gemeinsam suchen wir nach passenden Maßnahmen.
+3. Vereinbarte Maßnahmen werden umgesetzt und nach einiger Zeit zusammen überprüft.
+4. Das BEM endet, wenn das Ziel erreicht ist, keine weiteren Maßnahmen in Frage kommen oder Sie es beenden möchten.
+
+## Welche Daten wir verarbeiten
+**Welche:** Ihren Namen, Ihre Kontaktdaten, Beginn und Ende Ihrer Arbeitsunfähigkeiten in den letzten zwölf Monaten, Ihre Antwort auf dieses Schreiben, Angaben, die Sie im Gespräch freiwillig machen (zum Beispiel, welche Tätigkeiten Ihnen schwerfallen), und die vereinbarten Maßnahmen.
+**Wofür:** ausschließlich für das BEM, nicht für Leistungs- oder Verhaltenskontrollen.
+**Wer sie sieht:** nur die oben genannte Person des Arbeitgebers und die Personen, deren Teilnahme Sie zustimmen. An andere Stellen geben wir Angaben zu Ihrer Gesundheit nur mit Ihrer ausdrücklichen Einwilligung weiter.
+**Wo und wie lange:** in einer eigenen BEM-Akte, getrennt von der Personalakte. Gelöscht wird sie {{bem_loeschung|Löschfrist der BEM-Akte}}. In der Personalakte steht nur, dass und wann ein BEM angeboten, angenommen oder abgelehnt und beendet wurde.
+**Rechtsgrundlage:** § 167 Abs. 2 SGB IX in Verbindung mit Art. 6 Abs. 1 Buchst. c und Art. 9 Abs. 2 Buchst. b DSGVO, § 26 Abs. 3 BDSG; soweit Sie einwilligen, Art. 9 Abs. 2 Buchst. a DSGVO. Das BEM hängt nicht davon ab, dass Sie eine gesonderte Datenschutzerklärung unterschreiben.
+**Ihre Rechte:** Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung, Widerspruch, Widerruf einer Einwilligung für die Zukunft und Beschwerde bei der Datenschutzaufsichtsbehörde. Datenschutzkontakt: {{datenschutz_kontakt|Datenschutzbeauftragte/r oder Datenschutzkontakt (Name, E-Mail)}}
+
+## Ihre Antwort
+Bitte schicken Sie uns die Rückmeldung auf der nächsten Seite bis zum **{{rueckmeldung_bis|Rückmeldung bis (Datum)}}**. Wenn wir nichts von Ihnen hören, werten wir das nicht als Zustimmung; wir fragen dann noch einmal nach.
+Fragen beantwortet Ihnen gern: {{bem_kontakt|Ansprechpartner für Rückfragen (Name, Telefon, E-Mail)}}
+
+Mit freundlichen Grüßen
+
+______________________________
+{{company.name}}
+{{company.representative}}
+
+---
+
+# Rückmeldung zum Betrieblichen Eingliederungsmanagement (BEM)
+
+**Vertraulich** – bitte zurück an: {{bem_person|Zuständige Person für das BEM (Name, Funktion)}}, bis zum {{rueckmeldung_bis|Rückmeldung bis (Datum)}}
+
+Name: {{employee.name}} (Personalnummer {{employee.emp_no}})
+
+[   ]  Ja, ich möchte am BEM teilnehmen.
+
+[   ]  Ich möchte zuerst nur ein unverbindliches Informationsgespräch.
+
+[   ]  Nein, ich möchte zurzeit nicht teilnehmen.
+
+**Wenn Sie teilnehmen:** Wer soll dabei sein? (freiwillig, mehrere möglich)
+
+[   ]  Betriebsrat
+
+[   ]  Schwerbehindertenvertretung
+
+[   ]  Betriebsärztin / Betriebsarzt
+
+[   ]  Vertrauensperson meiner Wahl: ________________________________________
+
+Terminwunsch: ____________________     Telefon: ____________________
+
+Ich weiß, dass die Teilnahme freiwillig ist und dass ich meine Zustimmung jederzeit für die Zukunft zurücknehmen kann.
+
+Ort, Datum: ____________________     Unterschrift: ______________________________
+""",
+    },
+]

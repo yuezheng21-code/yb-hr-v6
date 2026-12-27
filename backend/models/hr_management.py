@@ -307,3 +307,30 @@ class StatutoryStep(Base):
     note: Mapped[Optional[str]] = mapped_column(String(500))
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class AssignmentNotice(Base):
+    """What an own employee was told in Textform before being lent out (§ 11 Abs. 2 / 2a AÜG): that they work as an agency
+    worker, and the company name and address of the hirer — for one AÜG placement (work_assignments) or one nomination
+    under an intra-group leasing contract. Append-only, with the text as sent: the latest row of a placement and person is
+    what they know; a change of hirer, address, site or start is a new row (services/assignment_notice.py)."""
+    __tablename__ = "assignment_notices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(12), nullable=False)          # assignment / nomination
+    source_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    chain: Mapped[str] = mapped_column(String(60), nullable=False, unique=True)   # source:id:person:previous row — never sent twice
+    kind: Mapped[str] = mapped_column(String(10), nullable=False, default="notice")   # notice / cancelled
+    channel: Mapped[str] = mapped_column(String(10), nullable=False)         # app / paper
+    hirer_ref: Mapped[str] = mapped_column(String(30), nullable=False)       # customer:<id> / entity:<id>
+    hirer_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    hirer_address: Mapped[str] = mapped_column(String(500), nullable=False)
+    site: Mapped[Optional[str]] = mapped_column(String(400))
+    starts_on: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)     # system_messages.id, for the read receipt
+    given_on: Mapped[date] = mapped_column(Date, nullable=False)             # sent, or handed over on paper
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

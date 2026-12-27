@@ -3513,5 +3513,10 @@
     "de": "Assistenzagenten",
     "en": "Agents",
     "ar": "الوكلاء الأذكياء"
+  },
+  "入职的法定手续还没有登记（即时申报、随身带证件的书面告知），现在还不能开始上班：请马上找人事办理": {
+    "de": "Die gesetzlichen Eintrittsschritte sind noch nicht eingetragen (Sofortmeldung, schriftlicher Hinweis zum Mitführen des Ausweises). Sie können noch nicht mit der Arbeit beginnen: Bitte wenden Sie sich sofort an die Personalabteilung.",
+    "en": "The legal steps for new employees are not recorded yet (immediate registration, written notice to carry your ID). You cannot start work yet: please contact HR right away.",
+    "ar": "لم تُسجَّل بعد الإجراءات القانونية لبدء العمل (الإبلاغ الفوري والإشعار الخطي بحمل وثيقة الهوية). لا يمكنك بدء العمل الآن: يرجى التواصل فورًا مع قسم الموارد البشرية."
   }
 }

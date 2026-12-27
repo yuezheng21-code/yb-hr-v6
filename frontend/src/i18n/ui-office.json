@@ -20707,5 +20707,95 @@
   },
   "· 等本人签收": {
     "de": "· Bestätigung durch die Person steht noch aus"
+  },
+  "派遣通知": {
+    "de": "Einsatzmitteilungen"
+  },
+  "每次派遣前，系统自动把客户的公司名称、地址和开始日期发给本人（德文，附本人语言的翻译）；客户、地址、地点或开始日期变了会再发。没有登录账号的人，请打印德文通知，开工前交给本人签收，再在这里登记。": {
+    "de": "Vor jeder Überlassung schickt das System der Person automatisch Firma und Anschrift des Entleihers und den Beginn (auf Deutsch, mit Übersetzung in ihre Sprache). Ändern sich Entleiher, Anschrift, Einsatzort oder Beginn, wird die Mitteilung erneut verschickt. Für Personen ohne Benutzerkonto drucken Sie bitte die deutsche Mitteilung aus, übergeben sie vor Arbeitsbeginn gegen Unterschrift und tragen das hier ein."
+  },
+  "现在没有派遣中的员工。": {
+    "de": "Zurzeit ist niemand überlassen."
+  },
+  "还没通知到的派遣：": {
+    "de": "Überlassungen ohne Mitteilung: "
+  },
+  "客户公司和地址": {
+    "de": "Entleiher und Anschrift"
+  },
+  "已发给本人": {
+    "de": "An die Person gesendet"
+  },
+  "已书面交给本人": {
+    "de": "Schriftlich übergeben"
+  },
+  "还没读": {
+    "de": "noch nicht gelesen"
+  },
+  "晚了：派遣已经开始": {
+    "de": "Verspätet: Die Überlassung hatte schon begonnen"
+  },
+  "一小时内自动发": {
+    "de": "Wird innerhalb einer Stunde gesendet"
+  },
+  "还没通知": {
+    "de": "Noch nicht mitgeteilt"
+  },
+  "客户没有完整的地址": {
+    "de": "Die Anschrift des Entleihers ist unvollständig"
+  },
+  "本人没有能用的登录账号": {
+    "de": "Die Person hat kein aktives Benutzerkonto"
+  },
+  "打印德文通知": {
+    "de": "Mitteilung drucken"
+  },
+  "交给本人的日期": {
+    "de": "Datum der Übergabe"
+  },
+  "读取派遣通知失败": {
+    "de": "Einsatzmitteilungen konnten nicht geladen werden"
+  },
+  "打印失败": {
+    "de": "Drucken fehlgeschlagen"
+  },
+  "登记失败": {
+    "de": "Eintragen fehlgeschlagen"
+  },
+  "派遣通知已自动发给本人": {
+    "de": "Die Einsatzmitteilung wurde automatisch an die Person gesendet"
+  },
+  "派遣通知还没发出：客户没有完整的地址，请财务在「财务 › 客户」里补上": {
+    "de": "Die Einsatzmitteilung wurde noch nicht gesendet: Die Anschrift des Kunden ist unvollständig. Bitte die Buchhaltung, sie unter „Finanzen › Kunden“ zu ergänzen"
+  },
+  "派遣通知还没发出：借入公司没有完整的地址，请管理员在「集团公司与内部结算」里补上": {
+    "de": "Die Einsatzmitteilung wurde noch nicht gesendet: Die Anschrift des Entleihers ist unvollständig. Bitte die Administration, sie unter „Konzernfirmen & Verrechnung“ zu ergänzen"
+  },
+  "派遣通知发不出：本人没有能用的登录账号，请人事在「派遣通知」里打印德文通知，开工前交给本人签收": {
+    "de": "Die Einsatzmitteilung kann nicht gesendet werden: Die Person hat kein aktives Benutzerkonto. Bitte die Personalabteilung, die Mitteilung unter „Einsatzmitteilungen“ zu drucken und vor Arbeitsbeginn gegen Unterschrift zu übergeben"
+  },
+  "没有这次派遣，或者已经取消、结束": {
+    "de": "Diese Überlassung gibt es nicht, oder sie wurde abgesagt bzw. ist beendet"
+  },
+  "交给本人的日期只能是今天或最近一年内的日子": {
+    "de": "Das Datum der Übergabe darf nur heute oder innerhalb des letzten Jahres liegen"
+  },
+  "已书面交给本人并签收": {
+    "de": "Schriftlich übergeben und quittiert"
+  },
+  "法定手续没登记：入职即时申报（Sofortmeldung）": {
+    "de": "Gesetzlicher Schritt nicht eingetragen: Sofortmeldung beim Eintritt"
+  },
+  "法定手续没登记：书面告知要随身带证件": {
+    "de": "Gesetzlicher Schritt nicht eingetragen: Schriftlicher Hinweis zur Mitführungspflicht von Ausweispapieren"
+  },
+  "即时申报和证件告知没登记的，不管哪个岗位，第一次上班都打不了卡。这两步由人事办：办好后点「办理」，在「入职任务」里选「已完成」。": {
+    "de": "Solange Sofortmeldung und Ausweishinweis nicht eingetragen sind, ist das erste Einstempeln gesperrt, unabhängig von der Position. Beide Schritte erledigt die Personalabteilung: danach auf „Bearbeiten“ klicken und bei den Onboarding-Aufgaben „Abgeschlossen“ wählen."
+  },
+  "入职法定手续的打卡检查已在系统设置里关闭：没登记即时申报或证件告知的新员工现在也能打卡。": {
+    "de": "Die Prüfung der gesetzlichen Eintrittsschritte ist in den Systemeinstellungen ausgeschaltet: Neue Mitarbeiter können derzeit auch ohne eingetragene Sofortmeldung oder Ausweishinweis einstempeln."
+  },
+  "入职法定手续：即时申报或证件告知没登记，新员工第一次上班打不了卡（只在紧急时临时关闭）": {
+    "de": "Gesetzliche Eintrittsschritte: Ohne eingetragene Sofortmeldung und Ausweishinweis ist das erste Einstempeln neuer Mitarbeiter gesperrt (nur im Notfall vorübergehend ausschalten)"
   }
 }

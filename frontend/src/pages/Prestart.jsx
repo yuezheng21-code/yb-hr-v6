@@ -34,8 +34,10 @@ export default function Prestart({ token }) {
         <div>
           <h2 style={{ margin: 0 }}>岗前准备</h2>
           <div className="tm" style={{ marginTop: 6 }}>工人第一次上班前，人事专员或驻仓经理要在系统里办完：签好的劳动合同、入职任务、培训记录（职业安全、现场 SOP、工时记录）、安全用品发放并由本人签收。没办完的新工人不能上班打卡。</div>
+          <div className="mz-hint" style={{ marginTop: 6 }}>即时申报和证件告知没登记的，不管哪个岗位，第一次上班都打不了卡。这两步由人事办：办好后点「办理」，在「入职任务」里选「已完成」。</div>
           <div className="mz-hint" style={{ marginTop: 6 }}>入职材料本人没交的，可以点「代交」替他录入和拍照。</div>
           {!data.gate_enabled && <div className="mz-hint" style={{ color: 'var(--rd, #c0392b)', marginTop: 6 }}>上班打卡检查已在系统设置里关闭：没办完的新工人现在也能打卡。</div>}
+          {data.statutory_gate_enabled === false && <div className="mz-hint" style={{ color: 'var(--rd, #c0392b)', marginTop: 6 }}>入职法定手续的打卡检查已在系统设置里关闭：没登记即时申报或证件告知的新员工现在也能打卡。</div>}
         </div>
         <label className="mz-muted"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> 也看已经上岗的人</label>
       </div>

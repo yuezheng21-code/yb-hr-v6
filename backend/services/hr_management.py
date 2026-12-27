@@ -21,28 +21,35 @@ DEFAULT_ONBOARDING_TASKS = (
 )
 
 
-# Statutory steps for people who join from now on (owner, 2026-12-27). They stand in the onboarding list, but do not block the
-# first shift (hr_readiness.REQUIRED_TASKS): that would be a rule for the owner to decide. "Not applicable" needs a reason.
+# Statutory steps for people who join from now on (owner, 2026-12-27). "Not applicable" needs a reason. The first two stop the
+# newcomer's first clock-in until they are recorded (services/prestart.STATUTORY_CODES); a placement is not stopped by them
+# (hr_readiness.REQUIRED_TASKS).
 ENTRY_STEPS = {
     "sofortmeldung": ("入职即时申报（Sofortmeldung）",
                       "最晚在第一天开工时向养老保险机构报好，不能补到第二天（SGB IV § 28a Abs. 4）；物流、运输、清洁行业都要。"
                       "只做派遣、税务师确认不用报的，选「不适用」"),
     "id_notice": ("书面告知要随身带证件",
-                  "开工前书面交给本人并签收，存档，检查时要能拿出来（SchwarzArbG § 2a Abs. 2）"),
+                  "开工前书面交给本人并签收，存档，检查时要能拿出来（SchwarzArbG § 2a Abs. 2）；德文模板在「文书模板」：AUSWEISHINWEIS"),
     "aueg_leaflet": ("派遣员工说明书（AÜG-Merkblatt）",
-                     "签合同时交劳动局最新版说明书，本人要求时给母语版（AÜG § 11 Abs. 2）；不做派遣的选「不适用」"),
+                     "签合同时交劳动局最新版说明书（2027 年起也可以发完整的电子版），本人要求时给母语版（AÜG § 11 Abs. 2）；不做派遣的选「不适用」"),
     "faire_integration": ("告知可以免费咨询劳动法（Faire Integration）",
                           "签合同时人还住在欧盟以外的，最晚第一天用文字告诉本人，写上最近咨询点的联系方式（AufenthG § 45c）；其他情况选「不适用」"),
 }
 ENTRY_NEW_DAYS = 30
 
 
+def joined_on(employee) -> Optional[date]:
+    """The first day; for somebody whose joining date nobody filled in, the day the record was made (a forgotten date must
+    not make a newcomer look like somebody who has been here for long)."""
+    return employee.join_date or (employee.created_at.date() if employee.created_at else None)
+
+
 def entry_step_codes(db, employee, today: Optional[date] = None) -> list[tuple[str, str, str]]:
     """(code, title, how) of the statutory entry steps of an own employee who joined at most 30 days ago or joins later;
     nothing for everybody who was here before, and nothing for supplier staff (their employer does it)."""
     today = today or business_date()
-    if (employee.source_type or "own") != "own" or employee.join_date is None \
-            or employee.join_date < today - timedelta(days=ENTRY_NEW_DAYS):
+    joined = joined_on(employee)
+    if (employee.source_type or "own") != "own" or joined is None or joined < today - timedelta(days=ENTRY_NEW_DAYS):
         return []
     codes = ["sofortmeldung", "id_notice"]
     if employee.entity_id:

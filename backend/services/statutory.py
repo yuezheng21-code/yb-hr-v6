@@ -263,7 +263,7 @@ def free_sundays(db: Session, ctx: Context) -> list[Finding]:
 def entry_steps(db: Session, ctx: Context) -> list[Finding]:
     """New people whose statutory entry steps are not recorded: from the day before they start; a step that stands open in
     the list is kept in view however long ago the person started."""
-    from backend.services.hr_management import ENTRY_STEPS, entry_step_codes
+    from backend.services.hr_management import ENTRY_STEPS, entry_step_codes, joined_on
     tasks: dict[int, dict[str, str]] = defaultdict(dict)
     for emp_id, code, status in db.execute(select(
             EmployeeOnboardingTask.employee_id, EmployeeOnboardingTask.task_code, EmployeeOnboardingTask.status).where(
@@ -271,9 +271,9 @@ def entry_steps(db: Session, ctx: Context) -> list[Finding]:
         tasks[emp_id][code] = status
     open_ids = [i for i, box in tasks.items() if "pending" in box.values()]
     out = []
-    for e in db.scalars(select(Employee).where(Employee.status == "active", Employee.join_date.is_not(None),
-                                               Employee.join_date <= ctx.today + timedelta(days=1),
-                                               or_(Employee.join_date >= ctx.today - timedelta(days=ENTRY_LOOK_BACK),
+    joined = func.coalesce(Employee.join_date, func.date(Employee.created_at))
+    for e in db.scalars(select(Employee).where(Employee.status == "active", joined <= ctx.today + timedelta(days=1),
+                                               or_(joined >= ctx.today - timedelta(days=ENTRY_LOOK_BACK),
                                                    Employee.id.in_(open_ids)))).all():
         have = tasks.get(e.id, {})
         codes = {code for code, _title, _how in entry_step_codes(db, e, ctx.today)} | set(have)
@@ -281,11 +281,13 @@ def entry_steps(db: Session, ctx: Context) -> list[Finding]:
                    if code in codes and have.get(code) not in ("completed", "not_applicable")]
         if not missing or not _own(e):
             continue
-        started = e.join_date <= ctx.today
+        started = joined_on(e) <= ctx.today
         out.append(Finding(
             key=f"hr.entry:{e.id}", title=f"{_who(e)}{'已经入职' if started else '明天入职'}，还有 {len(missing)} 项法定手续没登记",
             detail="\n".join(f"· {title}：{how}" for title, how in missing)
-                   + "\n办好后在「人事管理」这个人的「入职任务」里逐项选「已完成」；清单里没有这几项的，先点「初始化入职清单」。",
+                   + ("" if e.join_date else "\n档案里没有入职日期，先按建档日期算：请补填。")
+                   + "\n办好后在「人事管理」这个人的「入职任务」里逐项选「已完成」；清单里没有这几项的，先点「初始化入职清单」。"
+                     "即时申报或证件告知没登记，第一次上班打卡会被拒。",
             route="role:hr", severity="high", employee=e.id, href="/hr-management", due_days=1))
     return out
 
@@ -352,6 +354,7 @@ def bem(db: Session, ctx: Context) -> list[Finding]:
         out.append(Finding(
             key=f"hr.bem:{e.id}", title=f"{_who(e)}：要书面提出「重返岗位谈话」（BEM）",
             detail="近 12 个月病假合计超过 6 周（42 个日历日，含周末）。雇主必须主动提出 BEM，本人可以不接受（SGB IX § 167 Abs. 2）。"
+                   "邀请信用文书模板「BEM_EINLADUNG」，只下载寄给本人。"
                    "没提过就因病解约，在法庭上基本站不住。邀请里要写明目的、自愿、会用到哪些数据。不要问诊断，也不要在这里写病情。"
                    "发出邀请后在这里点「登记已办」；之后再病满 6 周会重新提醒。",
             route="role:hr", severity="medium", employee=e.id, href=f"/employees/{e.id}", due_days=7))
@@ -455,12 +458,51 @@ def mass_dismissals(db: Session, ctx: Context) -> list[Finding]:
     return out
 
 
+# ── before every Überlassung (§ 11 Abs. 2, 2a AÜG) ─────────────────────────────
+
+def _notice_severity(starts: list[date], today: date) -> str:
+    return "high" if min(starts) <= today + timedelta(days=3) else "medium"
+
+
+def hirer_addresses(db: Session, ctx: Context) -> list[Finding]:
+    """Hirers without a complete address: nobody lent to them can be told where they go."""
+    from backend.services import assignment_notice as N
+    box: dict[str, list] = defaultdict(list)
+    for p, _last, obstacle in N.due(db, ctx.today):
+        if obstacle == N.NO_ADDRESS:
+            box[p.hirer_ref].append(p)
+    out = []
+    for ref, rows in box.items():
+        entity = ref.startswith("entity:")
+        out.append(Finding(
+            key=f"hr.hirer_address:{ref}", title=f"{rows[0].hirer} 没有完整的地址，{len(rows)} 名派遣员工的派遣通知发不出",
+            detail="每次派遣前要用文字告诉员工客户的公司名称和地址（AÜG § 11 Abs. 2 / 2a，漏一次最多罚 2,000 €）。"
+                   + ("在「集团公司与内部结算」里补上这家公司的地址" if entity else "在「财务 › 客户」里补上地址（街道、门牌、邮编、城市）")
+                   + "，保存后一小时内系统自动发给本人。",
+            route="role:admin" if entity else "role:fin", severity=_notice_severity([p.start for p in rows], ctx.today),
+            href="/group" if entity else "/finance?tab=customers", due_days=1))
+    return out
+
+
+def assignment_notices(db: Session, ctx: Context) -> list[Finding]:
+    """People who go to a hirer and cannot be told in the app: HR hands the printed notice over."""
+    from backend.services import assignment_notice as N
+    return [Finding(
+        key=f"hr.assignment_notice:{p.source}:{p.source_id}:{p.employee.id}",
+        title=f"{_who(p.employee)} {p.start.isoformat()} 起派到 {p.hirer}，派遣通知发不出：没有能用的登录账号",
+        detail="每次派遣前要用文字告诉员工客户的公司名称和地址（AÜG § 11 Abs. 2 / 2a，漏一次最多罚 2,000 €）。"
+               "给他开账号，系统一小时内自动发；或者在「驻场编制 › 派遣通知」打印德文通知，开工前交给本人签收，再点「登记已办」。",
+        route="role:hr", severity=_notice_severity([p.start], ctx.today), employee=p.employee.id,
+        href="/staffing", due_days=1) for p, _last, obstacle in N.due(db, ctx.today) if obstacle == N.NO_ACCOUNT]
+
+
 # ── what a person records ─────────────────────────────────────────────────────
 
 RECORD_ROLES = {"admin", "hr"}
 RECORDS = {
     "hr.leaver_report": {"step": "authority_report", "outcomes": {"reported": "已向外国人管理局报告", "not_needed": "确认不用报"}},
     "hr.bem": {"step": "bem", "outcomes": {"offered": "已发出邀请", "declined": "本人不接受", "finished": "已谈完"}},
+    "hr.assignment_notice": {"step": "assignment_notice", "outcomes": {"handed": "已书面交给本人并签收"}},
     "hr.night_exam": {"step": "night_exam", "outcomes": {"offered": "已书面提供体检", "done": "已做体检"}},
     "hr.mass_dismissal": {"step": "mass_dismissal", "outcomes": {"reported": "已向劳动局申报", "not_needed": "律师确认不用报"}},
 }
@@ -489,6 +531,14 @@ def record(db: Session, item, *, done_on: date, outcome: str, note: str, employe
     if not today - timedelta(days=365) <= done_on <= today:
         raise ValueError("日期只能是今天或最近一年内的日子")
     names = ""
+    if item.check == "hr.assignment_notice":       # kept with its text in a register of its own
+        from backend.services import assignment_notice as N
+        _check, source, source_id, _person = item.key.split(":")
+        p = N.find(db, source, int(source_id), today)
+        if p is None or p.employee.id != item.employee_id:
+            raise ValueError("这次派遣已经取消或结束，不用再通知")
+        N.record_paper(db, p, done_on, actor, today)
+        return f"{spec['outcomes'][outcome]}，{done_on.isoformat()}" + (f"。说明：{note}" if note else "")
     if item.check == "hr.night_exam":
         due = {e.id: e for e in night_exam_due(db, today)}
         chosen = [due[i] for i in dict.fromkeys(employee_ids) if i in due]

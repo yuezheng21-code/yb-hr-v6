@@ -661,7 +661,8 @@ def access_logs(limit: int = Query(100, ge=1, le=500), user: User = Depends(get_
 @router.get("/prestart")
 def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = Depends(get_current_user), db=Depends(get_db)):
     """岗前准备: own site workers of the account's scope who have not clocked in yet (include_started=1: everybody) with
-    what still stops their first shift (services/prestart). 人事 and 驻仓经理 work it off before the first day."""
+    what still stops their first shift (services/prestart), and other own newcomers whose statutory entry steps are not
+    recorded. 人事 and 驻仓经理 work it off before the first day."""
     from backend.services import prestart
     from backend.services.access import business_date as today_
     if user.role not in PRESTART_SITE_ROLES:
@@ -672,12 +673,14 @@ def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = 
     day = today_()
     items = []
     for person in rows:
-        if not prestart.applies(db, person):
+        on_site = prestart.applies(db, person)
+        statutory = prestart.statutory_items(db, person, day)      # Sofortmeldung, ID notice: also for office newcomers
+        if not on_site and not statutory:
             continue
         has_started = prestart.started(db, person.id)
         if has_started and not include_started:
             continue
-        missing = prestart.open_items(db, person, max(day, person.join_date or day))
+        missing = statutory + (prestart.open_items(db, person, max(day, person.join_date or day)) if on_site else [])
         items.append({"employee_id": person.id, "emp_no": person.emp_no, "name": person.name,
                       "warehouse": person.primary_warehouse, "position": person.position,
                       "join_date": person.join_date.isoformat() if person.join_date else None,
@@ -694,7 +697,7 @@ def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = 
         if row["documents"] is not None and not may_hand_in:
             row["documents"]["can_hand_in"] = False
     items.sort(key=lambda r: (r["ready"], r["started"], r["join_date"] or "9999"))
-    return {"items": items, "gate_enabled": prestart.gate_enabled(),
+    return {"items": items, "gate_enabled": prestart.gate_enabled(), "statutory_gate_enabled": prestart.statutory_gate_enabled(),
             "open": sum(1 for r in items if not r["ready"] and not r["started"])}
 
 
