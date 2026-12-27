@@ -3,6 +3,7 @@ can do with an item (我来处理 / 处理好了 / 暂不处理 · 已决定). E
 scope (services/agents.may_see); the round can be started by hand and an agent paused by the administrator."""
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -15,6 +16,7 @@ from backend.middleware.auth import get_current_user
 from backend.models.agents import AgentEvent, AgentItem, AgentRun
 from backend.models.user import User
 from backend.services import agents as A
+from backend.services import statutory as S
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -114,7 +116,8 @@ def items(view: str = Query("mine"), agent: Optional[str] = Query(None), limit: 
 def item(item_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = _item(db, item_id, user)
     events = db.scalars(select(AgentEvent).where(AgentEvent.item_id == row.id).order_by(AgentEvent.at, AgentEvent.id)).all()
-    return {**_view(db, row, user), "events": [{"at": _iso(e.at), "actor": e.actor, "kind": e.kind, "text": e.text} for e in events]}
+    form = S.record_form(db, row, A.local_now().date()) if row.status == "open" and user.role in S.RECORD_ROLES else None
+    return {**_view(db, row, user), "record": form, "events": [{"at": _iso(e.at), "actor": e.actor, "kind": e.kind, "text": e.text} for e in events]}
 
 
 class NoteIn(BaseModel):
@@ -140,6 +143,29 @@ def done(item_id: int, body: NoteIn, user: User = Depends(get_current_user), db:
     row = _item(db, item_id, user)
     _may_act(db, user, row)
     A.done(db, row, user, body.note.strip())
+    db.refresh(row)
+    return _view(db, row, user)
+
+
+class RecordIn(BaseModel):
+    done_on: date
+    outcome: str = Field(..., min_length=2, max_length=20)
+    note: str = Field("", max_length=500)
+    employee_ids: list[int] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/items/{item_id}/record")
+def record(item_id: int, body: RecordIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Record the statutory step behind an item (reported, offered, not needed because …); HR and the administrator."""
+    row = _item(db, item_id, user)
+    if user.role not in S.RECORD_ROLES:
+        raise HTTPException(403, "法定手续由人事或管理员登记")
+    _may_act(db, user, row)
+    try:
+        A.record(db, row, user, done_on=body.done_on, outcome=body.outcome, note=body.note.strip(), employee_ids=body.employee_ids)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
     db.refresh(row)
     return _view(db, row, user)
 

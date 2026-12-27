@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.models.employee import Employee
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
+from backend.services import statutory as S
 from backend.services.agents import Check, Context, Finding, backup_off, steps
 
 
@@ -368,6 +369,11 @@ CHECKS = [
     Check("hr.contract", "hr", "合同到期", contracts),
     Check("hr.first_day", "hr", "新人第一天前还缺的", first_days),
     Check("hr.no_login", "hr", "新人没有登录账号", new_without_login),
+    Check("hr.entry", "hr", "入职法定手续", S.entry_steps),
+    Check("hr.leaver_report", "hr", "离职报外国人管理局", S.leaver_reports),
+    Check("hr.bem", "hr", "长病假后的重返岗位谈话", S.bem),
+    Check("hr.night_exam", "hr", "夜班体检", S.night_exams),
+    Check("hr.mass_dismissal", "hr", "集中解约申报", S.mass_dismissals),
     Check("site.records", "site", "作业记录没审批", waiting_records),
     Check("site.no_lead", "site", "仓库没有驻仓经理", sites_without_lead),
     Check("pay.timesheets", "pay", "截止前没审的工时", timesheets_before_cutoff),
@@ -376,6 +382,10 @@ CHECKS = [
     Check("law.aueg", "law", "派遣期限和同酬", aueg),
     Check("law.obligations", "law", "合规必须项过期", obligations),
     Check("law.skills", "law", "资质到期", qualifications),
+    Check("law.average", "law", "平均每周工时", S.average_hours),
+    Check("law.night_average", "law", "夜班员工平均工时", S.night_average),
+    Check("law.rest_day", "law", "周日和节假日补休", S.rest_days),
+    Check("law.free_sundays", "law", "每年 15 个不上班的周日", S.free_sundays),
     # sys.backup (backups) is off: the owner decided on 2026-11-21 not to set up the automatic backup for now, so the agent
     # does not keep asking. Put the line back when that changes: Check("sys.backup", "sys", "自动备份", backups),
     Check("sys.jobs", "sys", "后台任务", jobs),

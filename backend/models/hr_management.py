@@ -289,3 +289,21 @@ class EmployeePPEIssue(Base):
     issued_by: Mapped[Optional[str]] = mapped_column(String(100))
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class StatutoryStep(Base):
+    """A statutory step a person has taken for an employee (or, without one, for a company) — reported to the immigration
+    office, 「BEM」 offered, night-work examination offered, mass-dismissal notice filed: which step, on which day, with what
+    result, who recorded it. Append-only: the agents (services/statutory.py) read it to know that a duty is done. The BEM
+    rows say that somebody was ill for long, so only HR and the administrator may see or write them; no diagnoses here."""
+    __tablename__ = "statutory_steps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
+    step: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    ref: Mapped[Optional[str]] = mapped_column(String(160), index=True)      # what it is about when that is not a person
+    done_on: Mapped[date] = mapped_column(Date, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(String(500))
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

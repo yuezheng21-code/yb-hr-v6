@@ -35,7 +35,7 @@ from backend.services.access import (
     business_date, effective_warehouse_codes, permissions, require_employee_access,
     require_permission, scoped_employees,
 )
-from backend.services.hr_management import ensure_onboarding_tasks
+from backend.services.hr_management import ENTRY_STEPS, ensure_onboarding_tasks
 from backend.services.hr_readiness import employee_assignment_readiness
 
 
@@ -840,6 +840,8 @@ def update_onboarding_task(task_id: int, body: OnboardingTaskUpdate,
     _prestart_scope(db, task.employee_id, user, "hr.onboarding.write")
     if user.role in PRESTART_SITE_ROLES and task.task_code not in SITE_TASKS:
         raise HTTPException(403, "这项入职任务由人事办理（雇佣条款、工作许可、工资资料）；驻仓经理办培训、安全用品和现场任务")
+    if body.status == "not_applicable" and task.task_code in ENTRY_STEPS and len((body.notes or "").strip()) < 5:
+        raise HTTPException(400, "这是法定手续：选「不适用」要先写明原因")
     if body.document_id is not None:
         doc = db.get(EmployeeDocument, body.document_id)
         if doc is None or doc.employee_id != task.employee_id or doc.is_deleted:

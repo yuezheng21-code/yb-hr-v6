@@ -1,5 +1,8 @@
 """Shared HR lifecycle helpers."""
-from datetime import timedelta
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Optional
 
 from sqlalchemy import select
 
@@ -18,6 +21,40 @@ DEFAULT_ONBOARDING_TASKS = (
 )
 
 
+# Statutory steps for people who join from now on (owner, 2026-12-27). They stand in the onboarding list, but do not block the
+# first shift (hr_readiness.REQUIRED_TASKS): that would be a rule for the owner to decide. "Not applicable" needs a reason.
+ENTRY_STEPS = {
+    "sofortmeldung": ("入职即时申报（Sofortmeldung）",
+                      "最晚在第一天开工时向养老保险机构报好，不能补到第二天（SGB IV § 28a Abs. 4）；物流、运输、清洁行业都要。"
+                      "只做派遣、税务师确认不用报的，选「不适用」"),
+    "id_notice": ("书面告知要随身带证件",
+                  "开工前书面交给本人并签收，存档，检查时要能拿出来（SchwarzArbG § 2a Abs. 2）"),
+    "aueg_leaflet": ("派遣员工说明书（AÜG-Merkblatt）",
+                     "签合同时交劳动局最新版说明书，本人要求时给母语版（AÜG § 11 Abs. 2）；不做派遣的选「不适用」"),
+    "faire_integration": ("告知可以免费咨询劳动法（Faire Integration）",
+                          "签合同时人还住在欧盟以外的，最晚第一天用文字告诉本人，写上最近咨询点的联系方式（AufenthG § 45c）；其他情况选「不适用」"),
+}
+ENTRY_NEW_DAYS = 30
+
+
+def entry_step_codes(db, employee, today: Optional[date] = None) -> list[tuple[str, str, str]]:
+    """(code, title, how) of the statutory entry steps of an own employee who joined at most 30 days ago or joins later;
+    nothing for everybody who was here before, and nothing for supplier staff (their employer does it)."""
+    today = today or business_date()
+    if (employee.source_type or "own") != "own" or employee.join_date is None \
+            or employee.join_date < today - timedelta(days=ENTRY_NEW_DAYS):
+        return []
+    codes = ["sofortmeldung", "id_notice"]
+    if employee.entity_id:
+        from backend.models.group import LegalEntity
+        entity = db.get(LegalEntity, employee.entity_id)
+        if entity is not None and (entity.aueg_permit_no or "").strip():
+            codes.append("aueg_leaflet")
+    if employee.permit_type and employee.permit_type != "not_required":
+        codes.append("faire_integration")
+    return [(code, *ENTRY_STEPS[code]) for code in codes]
+
+
 def ensure_onboarding_tasks(db, employee, actor: str | None = None) -> list[EmployeeOnboardingTask]:
     """Create missing checklist items once, without overwriting completed work."""
     existing = set(
@@ -28,7 +65,8 @@ def ensure_onboarding_tasks(db, employee, actor: str | None = None) -> list[Empl
         ).all()
     )
     base_date = employee.join_date or business_date()
-    for task_code, title, category, due_days, required in DEFAULT_ONBOARDING_TASKS:
+    entry = tuple((code, title, "compliance", 0, True) for code, title, _how in entry_step_codes(db, employee))
+    for task_code, title, category, due_days, required in DEFAULT_ONBOARDING_TASKS + entry:
         if task_code in existing:
             continue
         db.add(

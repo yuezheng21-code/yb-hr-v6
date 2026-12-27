@@ -19,7 +19,7 @@ from backend.models.agents import AgentItem, AgentEvent, AgentRun  # noqa: F401
 from backend.models.integration import IntegrationConfig  # noqa: F401
 from backend.models.audit_log import AuditLog  # noqa: F401
 from backend.models.system_setting import SystemSetting  # noqa: F401
-from backend.models.hr_management import (TalentSourceEvent, TalentDemandMatch, EmployeeOnboardingTask, EmployeeTrainingRecord, EmployeePPEIssue, PositionGrade, CompensationStructure, EmployeeCompensation, VacationBalanceAdjustment, TimeAccountEntry, AuegComplianceRule, MinimumWageRule, HRDataAccessLog, OvertimeMonthlyRule, MonthlyRewardPointAccrual)  # noqa: F401
+from backend.models.hr_management import (TalentSourceEvent, TalentDemandMatch, EmployeeOnboardingTask, EmployeeTrainingRecord, EmployeePPEIssue, PositionGrade, CompensationStructure, EmployeeCompensation, VacationBalanceAdjustment, TimeAccountEntry, AuegComplianceRule, MinimumWageRule, HRDataAccessLog, OvertimeMonthlyRule, MonthlyRewardPointAccrual, StatutoryStep)  # noqa: F401
 from backend.models.personnel import FileBlob, EmployeeDocument, EmployeeContract, LeaveRecord, EmployeeEvent, DocTemplate, SopDocument, SopAck, SopMedia, ShortTermYear  # noqa: F401
 from backend.models.website import Lead  # noqa: F401
 from backend.models.customer_project import CustomerProject, CustomerProjectEvent  # noqa: F401

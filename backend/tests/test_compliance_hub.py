@@ -156,7 +156,7 @@ class PlaybookTests(ComplianceHubTests):
     def test_playbooks_carry_live_contacts_and_report_to_admin(self):
         rows = R.playbooks(self.admin, self.db)
         self.assertEqual({p["key"] for p in rows}, {"late_receivables_tax", "fks_inspection", "drv_audit", "tax_audit", "accident",
-                                                    "strike", "late_wages", "extra_workload", "claims"})
+                                                    "strike", "late_wages", "extra_workload", "claims", "pregnancy", "data_breach"})
         fks = next(p for p in rows if p["key"] == "fks_inspection")
         self.assertTrue(all(c["missing"] for c in fks["contacts"]))  # nobody appointed yet
         a = R.create_advisor(R.AdvisorIn(category="labor_law", firm="Kanzlei Arbeitsrecht", status="contracted", phone="0211 3"),

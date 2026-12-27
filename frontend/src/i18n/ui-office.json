@@ -20614,5 +20614,98 @@
   },
   "已更换": {
     "de": "Ersetzt"
+  },
+  "办理日期": {
+    "de": "Datum der Erledigung"
+  },
+  "办理结果": {
+    "de": "Ergebnis"
+  },
+  "登记已办": {
+    "de": "Erledigung eintragen"
+  },
+  "办好的手续记在这里，以后检查时拿得出来。不要写病情、诊断或体检结果。": {
+    "de": "Erledigte Schritte hier eintragen, damit sie bei einer Prüfung belegt sind. Keine Krankheiten, Diagnosen oder Untersuchungsergebnisse eintragen."
+  },
+  "说明（必填：为什么不用报）": {
+    "de": "Begründung (Pflichtfeld: warum keine Meldung nötig ist)"
+  },
+  "说明（不适用时必填）": {
+    "de": "Begründung (Pflichtfeld bei „Nicht anwendbar“)"
+  },
+  "已向外国人管理局报告": {
+    "de": "Der Ausländerbehörde gemeldet"
+  },
+  "确认不用报": {
+    "de": "Meldung nachweislich nicht nötig"
+  },
+  "已发出邀请": {
+    "de": "Einladung verschickt"
+  },
+  "本人不接受": {
+    "de": "Von der Person abgelehnt"
+  },
+  "已谈完": {
+    "de": "Gespräch abgeschlossen"
+  },
+  "已书面提供体检": {
+    "de": "Untersuchung schriftlich angeboten"
+  },
+  "已做体检": {
+    "de": "Untersuchung durchgeführt"
+  },
+  "已向劳动局申报": {
+    "de": "Der Agentur für Arbeit angezeigt"
+  },
+  "律师确认不用报": {
+    "de": "Laut Anwalt keine Anzeige nötig"
+  },
+  "入职法定手续（即时申报、证件告知等）没登记": {
+    "de": "Gesetzliche Schritte beim Eintritt nicht eingetragen (Sofortmeldung, Hinweis zur Ausweispflicht usw.)"
+  },
+  "有居留许可的人离职，要报外国人管理局": {
+    "de": "Austritt von Personen mit Aufenthaltstitel: Mitteilung an die Ausländerbehörde"
+  },
+  "长病假后要提出重返岗位谈话（BEM）": {
+    "de": "Angebot des betrieblichen Eingliederungsmanagements (BEM) nach langer Krankheit"
+  },
+  "夜班员工的体检": {
+    "de": "Arbeitsmedizinische Untersuchung für Nachtarbeitende"
+  },
+  "30 天内解约人数到了申报线": {
+    "de": "Entlassungen innerhalb von 30 Tagen erreichen die Grenze zur Massenentlassungsanzeige"
+  },
+  "工时超平均、周日补休（合规智能体交过来）": {
+    "de": "Zu hohe Durchschnittsarbeitszeit, Ersatzruhetage (vom Compliance-Agenten übergeben)"
+  },
+  "平均每周超过 48 小时（24 周，夜班员工 4 周）": {
+    "de": "Mehr als 48 Stunden pro Woche im Schnitt (24 Wochen, bei Nachtarbeit 4 Wochen)"
+  },
+  "周日、节假日上班后的补休": {
+    "de": "Ersatzruhetage nach Sonn- und Feiertagsarbeit"
+  },
+  "每人每年至少 15 个不上班的周日": {
+    "de": "Mindestens 15 beschäftigungsfreie Sonntage pro Person und Jahr"
+  },
+  "入职即时申报（Sofortmeldung）": {
+    "de": "Sofortmeldung beim Eintritt"
+  },
+  "书面告知要随身带证件": {
+    "de": "Schriftlicher Hinweis zur Mitführungspflicht von Ausweispapieren"
+  },
+  "派遣员工说明书（AÜG-Merkblatt）": {
+    "de": "Merkblatt für Leiharbeitnehmer (AÜG)"
+  },
+  "告知可以免费咨询劳动法（Faire Integration）": {
+    "de": "Hinweis auf kostenlose Arbeitsrechtsberatung (Faire Integration)"
+  },
+  "员工怀孕": {
+    "de": "Schwangerschaft einer Mitarbeiterin"
+  },
+  "数据泄露": {
+    "de": "Datenschutzvorfall"
+  },
+  "· 等本人签收": {
+    "de": "· Bestätigung durch die Person steht noch aus"
   }
 }
