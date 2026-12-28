@@ -230,6 +230,7 @@ canvas{filter:saturate(1.24) contrast(1.06) brightness(1.03)}
 <script src="sfx.js"></script>
 <script src="pass.js"></script>
 <script src="shift-play.js"></script>
+<script src="team-cost.js"></script>
 <script>
 (function(){
 "use strict";
@@ -1659,6 +1660,42 @@ function msnTick(s,final){
   });
   msnDraw(s);
 }
+/* ================= 班组成本账（算法在 team-cost.js） ================= */
+function costJam(s){
+  if(s.type==='unload'){if(!s.sopDone)return null;
+    var w=s.waits.filter(function(x){return !x.haulBy})[0],blk=s.crew.filter(function(c){return c.blk})[0],full=s.pals.filter(function(p){return p.slot&&p.n>=8&&!p.wrapped})[0];
+    if(blk){var part=s.pals.filter(function(p){return p.slot&&p.n>0&&!p.wrapped}).sort(function(a,b){return b.n-a.n})[0],t=full||part||w;return t?{key:'blk',who:blk.name+'没地方放货，停手了',do_:t===w?'把打好膜的托盘拉走':'先把满的那托打膜拉走',x:t.x,z:t.z}:null}
+    if(s.waits.filter(function(x){return !x.haulBy}).length>1)return {key:'wait',who:'门口压了两托没人拉',do_:'顺手拉走一托',x:w.x,z:w.z};
+    if(full&&s.myRole!=='in')return {key:'full',who:full.id+' 满托了',do_:'点数打膜，别让柜里等托位',x:full.x,z:full.z};
+    return null}
+  if(s.type==='load'){
+    if(s.door.length>=3&&s.cw<3)return {key:'door',who:'车门口堆满 3 箱',do_:'进车里帮着码',x:0,z:-6.6};
+    if(s.stage.length>=4)return {key:'stage',who:'待装位堆了 '+s.stage.length+' 箱',do_:'去核单，递到车门',x:2.6,z:-4.1};
+    if(!s.door.length&&!s.stage.length&&!s.hand&&s.crew.every(function(c){return !c.box})&&loadWork(s,'pick')){for(var i=0;i<s.heap.length;i++){var b=s.heap[i];if(!b.extra&&s.need[b.code]>stagedOf(b.code)){var q=heapPos(i);return {key:'dry',who:'后面断货了，车里在等',do_:'先去混堆挑货',x:q.x,z:q.z}}}}}
+  return null}
+function costTick(s,dt){
+  if(ASSESS||s.inst||!window.LRDCOST)return;var me=s.me,now=s.time0-s.time;
+  if(!s.cost)s.cost=LRDCOST.start(['你'].concat(s.crew.map(function(c){return c.name})));
+  var stop=!!(s.fks&&s.fks.st==='wait')||!!(s.fight&&!s.fight.done);
+  LRDCOST.tick(s.cost,[{x:me.x,z:me.z,busy:s.busy>0||!!s.hand||!!s.carryPal,off:stop}].concat(s.crew.map(function(c){return {x:c.x,z:c.z,busy:!!c.box||!!c.haul||c.wrapT>0||!!c.dsBox||(s.type==='unload'&&c.role==='in'&&!!c.goal),off:stop||c.gone||c.stop>3}})),dt,s.time0,s.time<0);
+  if((s.costT=(s.costT||0)-dt)>0)return;s.costT=.5;
+  meIdle(s);var ev=LRDCOST.jam(s.cost,now,costJam(s),s.idleK);
+  if(ev&&ev.solved){feed('配合：你一搭手，活又动起来了');if(!DAILY&&s.cost.relief<=5){s.value+=1;s.vlog.push('主动解围：'+ev.solved.who+'（+1）')}floatAt(me.x,2.1,me.z,'配合 +1','v')}
+  if(ev&&ev.show&&hasGL&&!(s.scanT>0)){clearBeacons();beacon(ev.show.x,ev.show.z,0xffb21a);s.scanT=4}
+  costDraw(s)}
+function costDraw(s){
+  var e=document.getElementById('costB');if(!e){e=document.createElement('div');e.id='costB';document.body.appendChild(e)}
+  var c=s.cost;if(!c||s.phase==='end'){e.style.display='none';return}
+  var b=LRDCOST.bill(c,s.err),j=c.jam&&c.jam.shown?c.jam:null,h='<div><i class="ico i-coin"></i>'+(s.type==='load'?'这车':s.type==='ds'?'这班':'这柜')+' <b>€'+Math.round(b.total)+'</b><span class="'+(b.wait>=5?'w':'')+'">白等 €'+Math.round(b.wait)+'</span></div>'+(j?'<p><b>'+j.who+'</b>'+j.do_+'</p>':'');
+  if(e._h!==h){e._h=h;e.innerHTML=h}e.style.display='block'}
+function costCard(s,errs){
+  if(!s.cost||ASSESS)return '';var b=LRDCOST.bill(s.cost,errs),u=s.type==='load'?'这一车':s.type==='ds'?'这个班':'这一柜',E=function(v){return '€'+v.toFixed(0)};
+  C.costBest=C.costBest||{};var old=C.costBest[s.type],rec=!s.left&&(old==null||b.total<old-.5);if(rec)C.costBest[s.type]=Math.round(b.total*10)/10;
+  var TIP={wait:'最大的浪费是<b>站着等</b>。自己手上没活，就看谁那边堆住了，过去搭一把；你被堵住了，也要开口叫人。',walk:s.type==='unload'?'最大的浪费是<b>空手走路</b>。去的时候带空托，回来带满托，一趟办两件事；东西放近一点。':'最大的浪费是<b>空手走路</b>。守住自己那一段，把货递给下一个人，别一个人从头跑到尾；先拿离得近的。',truck:'最大的浪费是<b>司机在等</b>。快到点了就别分岗位，三个人先一起把车弄完。',rework:'最大的浪费是<b>返工</b>。放之前多看一眼代码，比放错再翻托盘便宜。','':'几乎没有浪费，三个人接得上。'}[b.worst];
+  return '<section class="cost"><h3><i class="ico i-coin"></i>班组成本账</h3><div class="ct"><div><span>'+u+'花了</span><b>'+E(b.total)+'</b></div><div><span>按标准</span><b>'+E(b.std)+'</b></div><div class="'+(b.save>=0?'g':'r')+'"><span>'+(b.save>=0?'省了':'多花')+'</span><b>'+E(Math.abs(b.save))+'</b></div></div>'+
+    '<div class="cw">'+[['站着等',b.wait],['空手走',b.walk],['司机等',b.truck],['返工',b.rework]].map(function(x){return '<div><span>'+x[0]+'</span><u><i style="width:'+Math.min(100,x[1]/Math.max(1,b.total)*100).toFixed(0)+'%"></i></u><b>'+E(x[1])+'</b></div>'}).join('')+'</div>'+
+    '<div class="cp">'+b.people.map(function(q){return '<div><span>'+q.n+'</span><u><i style="width:'+(q.work*100).toFixed(1)+'%"></i><i class="k" style="width:'+(q.walk*100).toFixed(1)+'%"></i><i class="x" style="width:'+(q.wait*100).toFixed(1)+'%"></i></u></div>'}).join('')+'<small><i></i>干活 <i class="k"></i>空走 <i class="x"></i>站着等</small></div>'+
+    '<p>'+TIP+(b.relief?' 你主动解围 '+b.relief+' 次。':'')+'</p><p class="lbl">'+(rec?'这是你最省的一次。':old!=null?'你最省的一次是 '+E(old)+'。':'')+'快不是目的：省在不等、不空走、不返工，安全和点数一步不能省。单价是教学示例，不是公司真实成本。</p></section>'}
 function msnDraw(s){
   var e=document.getElementById('msnB'),l=document.getElementById('msnL');
   if(!e){
@@ -1768,6 +1805,7 @@ function step(dt){
   if(s.type==='unload')if(s.myRole==='door')s.pals.forEach(function(pl){if(pl.slot&&pl.n>=8&&!pl.wrapped){pl.waitW=(pl.waitW||0)+dt;if(pl.waitW>(rk(C.g)<2?10:14)){pl.waitW=0;s.value-=1;s.vlog.push(pl.id+' 满托放着没点数打膜，组长过来打了（−1）');toast(pl.id+' 满托放着没人点数打膜，组长过来打了','',2000);parkPal(pl)}}});
   if(s.type==='ds')dsTick(dt);
   s.crew.forEach(function(c){crewTick(c,dt)});
+  costTick(s,dt);
   if(s.type==='load')checkLoadEnd(s,dt);
   hudUpdate();
 }
@@ -1877,7 +1915,7 @@ function countStep(){
   Array.prototype.forEach.call(document.querySelectorAll('tr.pick'),function(tr){tr.addEventListener('click',function(){ans(tr.dataset.k)})});
   $('#allOk').addEventListener('click',function(){ans(null)});
 }
-function settle(){if(S)evFinal(S);if(S&&S.msn)msnTick(S,true);var _cm=document.getElementById('cmb');if(_cm)_cm.style.opacity=0;var _mb=document.getElementById('msnB');if(_mb)_mb.style.display='none';var _ml=document.getElementById('msnL');if(_ml)_ml.style.display='none';
+function settle(){if(S)evFinal(S);if(S&&S.msn)msnTick(S,true);var _cm=document.getElementById('cmb');if(_cm)_cm.style.opacity=0;var _mb=document.getElementById('msnB');if(_mb)_mb.style.display='none';var _cb=document.getElementById('costB');if(_cb)_cb.style.display='none';var _ml=document.getElementById('msnL');if(_ml)_ml.style.display='none';
   var s=S,r=rk(C.g);
   if(s.inst){instSettle();return}
   if(s.plan)ShiftPlay.remember(s,C);
@@ -1933,7 +1971,8 @@ function settle(){if(S)evFinal(S);if(S&&S.msn)msnTick(S,true);var _cm=document.g
   var VT={A:'优秀',B:'胜任',C:'待提高',D:'不合格'}[L];SND(L==='A'||L==='B'?'win':'lose');
   var vic='<div class="vic vic-'+L+'"><div class="vic-glow"></div><div class="vic-wing l"></div><div class="vic-wing r"></div><div class="vic-plate"><b>'+VT+'</b></div><div class="vic-sub">第 '+C.month+' 个月收工 · KPI '+sc+' · '+L+'</div></div>'+
     '<div class="vic-row">'+[['效','柜效',Math.round(eff),Math.min(100,eff)],['值','现场价值',(s.value>=0?'+':'')+s.value,clamp(50+s.value*2,0,100)],['誉','领导口碑',(repD>=0?'+':'')+repD,C.rep]].map(function(x){return '<div class="vr"><i>'+x[0]+'</i><div><span>'+x[1]+'</span><b>'+x[2]+'</b><em><u style="width:'+Math.round(x[3])+'%"></u></em></div></div>'}).join('')+'</div>';
-  show(vic+achHtml(_ach)+'<dl class="kv">'+rows.map(function(x){return '<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>'}).join('')+'</dl>'+
+  var _cc=costCard(s,s.err+mixedLeft);save();
+  show(vic+achHtml(_ach)+_cc+'<dl class="kv">'+rows.map(function(x){return '<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>'}).join('')+'</dl>'+
     (s.vlog.length?'<p class="tip">现场价值：'+s.vlog.slice(0,6).join('；')+'</p>':'<p class="tip">这个月只是在搬箱子。巡查混托、处理隐患、带新人、交底这些事，领导都看在眼里。</p>')+
     (tierUp?'<p class="verdict good">级内升档：'+TIER[C.tier]+'档，时薪 +€'+TIER_H[C.tier].toFixed(2)+'</p>':'')+
     '<p class="lbl">KPI = 柜效 35% + 准确 30% + 出勤 20% + 状态 15%；A ≥ 76，B ≥ 66。</p>'+

@@ -43,3 +43,15 @@ body:has(#langs) .bar i,body:has(#sim) .steps span.on,.bar i{background:linear-g
 #cog .ico,#ctlB .ico{vertical-align:middle}
 #paperB .ico{font-size:1.5em;vertical-align:-.4em}
 .ch.lock::after{background-color:transparent!important;border:0!important;clip-path:none!important}
+/* 班组成本账 */
+#costB{position:fixed;left:8px;top:190px;z-index:5;display:none;max-width:210px;font-size:12px;color:var(--ui-ink);pointer-events:none}
+#costB>div{display:inline-flex;align-items:center;gap:5px;padding:4px 9px 4px 5px;border-radius:4px;background:rgba(17,28,38,.9);border:1px solid var(--ui-edge)}
+#costB .ico{font-size:20px}#costB b{color:#ffcf6b;font-variant-numeric:tabular-nums}#costB span{color:var(--ui-mu);margin-inline-start:4px}#costB span.w{color:#ff9d8a;font-weight:700}
+#costB p{margin:4px 0 0;padding:6px 9px;border-radius:4px;background:rgba(66,40,8,.94);border:1px solid var(--ui-sig);line-height:1.4;font-size:12.5px}#costB p b{display:block;color:#ffcf6b}
+.cost{margin:12px 0;padding:12px;border-radius:6px;background:rgba(10,18,26,.6);border:1px solid var(--ui-edge)}
+.cost h3{display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:16px}.cost h3 .ico{font-size:26px}
+.cost .ct{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}.cost .ct div{padding:7px 4px;border-radius:4px;background:rgba(255,255,255,.05)}.cost .ct span{display:block;font-size:12px;color:var(--ui-mu)}.cost .ct b{font-size:22px;font-variant-numeric:tabular-nums}.cost .g b{color:#63d99a}.cost .r b{color:#ff9d8a}
+.cost .cw{margin-top:10px}.cost .cw>div,.cost .cp>div{display:grid;grid-template-columns:52px 1fr 40px;align-items:center;gap:8px;font-size:13px;margin:4px 0}.cost .cp>div{grid-template-columns:52px 1fr}
+.cost u{display:flex;height:10px;border-radius:5px;overflow:hidden;background:rgba(255,255,255,.09);text-decoration:none}.cost u i{display:block;height:100%;background:#ff8d78}.cost .cw b{text-align:end;font-variant-numeric:tabular-nums}
+.cost .cp{margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}.cost .cp i{background:#58c98c}.cost .cp i.k{background:#f0b03c}.cost .cp i.x{background:#ff8d78}
+.cost small{display:block;font-size:12px;color:var(--ui-mu)}.cost small i{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 3px 0 8px}
