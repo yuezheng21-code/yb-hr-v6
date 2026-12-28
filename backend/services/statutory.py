@@ -287,7 +287,7 @@ def entry_steps(db: Session, ctx: Context) -> list[Finding]:
             detail="\n".join(f"· {title}：{how}" for title, how in missing)
                    + ("" if e.join_date else "\n档案里没有入职日期，先按建档日期算：请补填。")
                    + "\n办好后在「人事管理」这个人的「入职任务」里逐项选「已完成」；清单里没有这几项的，先点「初始化入职清单」。"
-                     "即时申报或证件告知没登记，第一次上班打卡会被拒。",
+                     "证件告知签收后，驻仓经理也可以在「岗前准备」里登记。即时申报或证件告知没登记，第一次上班打卡会被拒。",
             route="role:hr", severity="high", employee=e.id, href="/hr-management", due_days=1))
     return out
 

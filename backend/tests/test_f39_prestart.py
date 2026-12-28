@@ -144,7 +144,7 @@ class PrestartTests(unittest.TestCase):
             self.punch_in(self.anna)
         detail = caught.exception.detail
         self.assertEqual((caught.exception.status_code, detail["code"], detail["blockers"]), (409, "prestart_incomplete", STATUTORY))
-        self.assertEqual(detail["message"], prestart.STATUTORY_MESSAGE)          # HR does it, not the site manager
+        self.assertEqual(detail["message"], prestart.STATUTORY_MESSAGE)
         self.db.rollback()
         told = self.db.scalar(select(SystemMessage).where(SystemMessage.recipient_role == "hr"))
         self.assertIn("AUSWEISHINWEIS", told.body)
@@ -207,6 +207,20 @@ class PrestartTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as caught:
             H.update_onboarding_task(tasks["payroll_setup"].id, H.OnboardingTaskUpdate(status="completed"), self.lead, self.db)
         self.assertEqual(caught.exception.status_code, 403)
+        # the signed ID notice (owner, 2026-12-28); neither the Sofortmeldung nor 「不适用」, which are HR's
+        H.update_onboarding_task(tasks["id_notice"].id, H.OnboardingTaskUpdate(status="completed"), self.lead, self.db)
+        self.assertEqual((tasks["id_notice"].status, tasks["id_notice"].completed_by), ("completed", "Lead1"))
+        self.assertEqual([b for b in prestart.first_shift_blockers(self.db, self.anna, DAY) if b in STATUTORY], STATUTORY[:1])
+        refused = [(self.lead, "sofortmeldung", "completed"), (self.lead, "id_notice", "not_applicable"),
+                   (self.other_lead, "id_notice", "pending")]
+        for who, code, status in refused:
+            with self.assertRaises(HTTPException) as caught:
+                H.update_onboarding_task(tasks[code].id, H.OnboardingTaskUpdate(status=status, notes="nicht nötig, weil"), who, self.db)
+            self.assertEqual(caught.exception.status_code, 404 if who is self.other_lead else 403)
+        H.update_onboarding_task(tasks["id_notice"].id, H.OnboardingTaskUpdate(status="not_applicable", notes="anderer Betrieb"),
+                                 self.hr, self.db)
+        with self.assertRaises(HTTPException):                                       # what HR decided stays
+            H.update_onboarding_task(tasks["id_notice"].id, H.OnboardingTaskUpdate(status="pending"), self.lead, self.db)
         with self.assertRaises(HTTPException) as caught:
             H.get_employee_readiness(self.anna.id, self.other_lead, self.db)        # another site
         self.assertEqual(caught.exception.status_code, 404)

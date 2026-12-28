@@ -187,7 +187,7 @@ OBLIGATIONS = [
      "渠道合同、员工告知记录、处理记录（保密保存）", "GVP；外部监察员；联邦外部举报机构：https://www.bundesjustizamt.de", None),
     ("ENTRY_STATUTORY", "labor_law", "新员工入职的法定手续", "SGB IV § 28a Abs. 4；SchwarzArbG § 2a；AÜG § 11 Abs. 2", "event", "hr", "labor_law",
      "每个新员工", "最晚开工时做完即时申报（Sofortmeldung），物流、运输、清洁行业都要；开工前书面告知随身带证件并签收；派遣员工签合同时给劳动局的说明书。"
-     "系统在「入职任务」里列出；即时申报或证件告知没登记，新人第一次打卡会被拒。证件告知用文书模板 AUSWEISHINWEIS。", "申报回执、签收的告知书、说明书签收", "税务师（申报）；系统：人事管理 › 入职任务", None),
+     "系统在「入职任务」里列出；即时申报或证件告知没登记，新人第一次打卡会被拒。证件告知用文书模板 AUSWEISHINWEIS，签收后人事或驻仓经理登记。", "申报回执、签收的告知书、说明书签收", "税务师（申报）；系统：人事管理 › 入职任务", None),
     ("ID_NOTICE_ALL", "labor_law", "在职员工补齐「随身带证件」书面告知", "SchwarzArbG § 2a Abs. 2", "once", "hr", "labor_law", None,
      "检查每个在职员工的档案：没有签过书面告知的补一份（文书模板 AUSWEISHINWEIS，附中文、英文翻译），保存好，海关检查时要能马上拿出来。",
      "每人一份签收的告知书", "海关（反黑工）：https://www.zoll.de", ("date", 2027, 1, 31)),

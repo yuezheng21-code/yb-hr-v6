@@ -72,9 +72,10 @@ def _employee_scope(db, employee_id: int, user: User, permission: str):
 
 # 岗前准备 (services/prestart, owner 2026-11-18): 人事专员 or 驻仓经理 make sure the onboarding papers, trainings and PPE
 # are done before a worker's first shift. A site manager does it for the people of their sites — trainings, PPE and the
-# site tasks; the employment terms, work permit and payroll tasks stay with HR.
+# site tasks, and the ID notice the person has signed (owner, 2026-12-28); the employment terms, work permit, payroll tasks
+# and the Sofortmeldung stay with HR, and so does the decision that the ID notice is not needed.
 PRESTART_SITE_ROLES = frozenset({"warehouse_manager", "wh"})
-SITE_TASKS = frozenset({"workplace_safety", "site_sop", "clocking_training", "ppe_setup"})
+SITE_TASKS = frozenset({"workplace_safety", "site_sop", "clocking_training", "ppe_setup", "id_notice"})
 
 
 def _prestart_scope(db, employee_id: int, user: User, permission: str):
@@ -842,7 +843,9 @@ def update_onboarding_task(task_id: int, body: OnboardingTaskUpdate,
         raise HTTPException(404, "入职任务不存在")
     _prestart_scope(db, task.employee_id, user, "hr.onboarding.write")
     if user.role in PRESTART_SITE_ROLES and task.task_code not in SITE_TASKS:
-        raise HTTPException(403, "这项入职任务由人事办理（雇佣条款、工作许可、工资资料）；驻仓经理办培训、安全用品和现场任务")
+        raise HTTPException(403, "这项入职任务由人事办理（雇佣条款、工作许可、工资资料、即时申报）；驻仓经理办培训、安全用品、现场任务和证件告知")
+    if user.role in PRESTART_SITE_ROLES and task.task_code in ENTRY_STEPS and "not_applicable" in (body.status, task.status):
+        raise HTTPException(403, "证件告知选「不适用」由人事决定；驻仓经理只登记本人已经签收")
     if body.status == "not_applicable" and task.task_code in ENTRY_STEPS and len((body.notes or "").strip()) < 5:
         raise HTTPException(400, "这是法定手续：选「不适用」要先写明原因")
     if body.document_id is not None:

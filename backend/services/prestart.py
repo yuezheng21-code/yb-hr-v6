@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 PRESTART_MESSAGE = "岗前手续还没有在系统里办完，不能开始上班：请找驻仓经理或人事补完岗前材料、培训和安全用品"
 PRESTART_CODE = "prestart_incomplete"
-STATUTORY_MESSAGE = "入职的法定手续还没有登记（即时申报、随身带证件的书面告知），现在还不能开始上班：请马上找人事办理"
+STATUTORY_MESSAGE = "入职的法定手续还没有登记（即时申报、随身带证件的书面告知），现在还不能开始上班：请马上找驻仓经理或人事办理"
 STATUTORY_PREFIX = "法定手续没登记："
 STATUTORY_CODES = ("sofortmeldung", "id_notice")      # of services/hr_management.ENTRY_STEPS: the law wants them before the work begins
 
@@ -104,8 +104,8 @@ def notify_refused(db: Session, employee, warehouse_code: Optional[str], blocker
             body += ("请人事或驻仓经理在「岗前准备」里补完（劳动合同、入职任务、培训记录、安全用品发放和签收），"
                      "补完后他就能打卡上班。")
         if statutory:
-            body += ("法定手续由人事办：即时申报马上在 SV-Meldeportal 报好（或请税务师报）；证件告知用文书模板「AUSWEISHINWEIS」打印，"
-                     "本人签收后存档。办好后在这个人的「入职任务」里选「已完成」，他就能打卡。开工前没办好的，先不要让他干活。")
+            body += ("法定手续：即时申报由人事马上在 SV-Meldeportal 报好（或请税务师报）；证件告知由人事用文书模板「AUSWEISHINWEIS」打印，"
+                     "本人签收后存档，驻仓经理或人事都可以登记。办好后在这个人的「入职任务」里选「已完成」，他就能打卡。开工前没办好的，先不要让他干活。")
         body += "如果他已经干了活：真实的开始和结束时间要用「补卡」如实补录，不能不记，也不能往后改。"
         recipients = [("role", "hr")]
         recipients += [("user", u.username) for u in site_leads(session, LiveIssue(
