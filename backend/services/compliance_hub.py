@@ -10,11 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.models.compliance import ComplianceObligation, ExternalAdvisor
-from backend.seed.compliance import ADVISOR_CATEGORIES, OBLIGATIONS
+from backend.seed.compliance import ADVISOR_CATEGORIES, OBLIGATIONS, SUPERSEDED
 
 FREQUENCIES = {"once": "一次", "monthly": "每月", "quarterly": "每季度", "semiannual": "每半年", "yearly": "每年",
                "biennial": "每 2 年", "event": "按事件"}
 MONTHS = {"monthly": 1, "quarterly": 3, "semiannual": 6, "yearly": 12, "biennial": 24}
+OBLIGATION_FIELDS = ("code", "category", "title", "legal_basis", "frequency", "owner_dept", "advisor_category", "applies_if",
+                     "how_to", "evidence", "sources")
 DEPTS = {"admin": "行政", "hr": "人事", "fin": "财务", "ops": "运营"}
 DEPT_ROLE = {"admin": "admin", "hr": "hr", "fin": "fin", "ops": "mgr"}
 REMIND_DAYS = (30, 14, 7, 0)
@@ -37,6 +39,8 @@ def first_due(due, today: date) -> Optional[date]:
     if kind == "yearly":
         d = date(today.year, due[1], due[2])
         return d if d >= today else date(today.year + 1, due[1], due[2])
+    if kind == "date":       # a fixed first day; a system set up later starts today
+        return max(date(*due[1:]), today)
     if kind == "semiannual":
         cands = sorted(date(today.year + k, m, dd) for k in (0, 1) for m, dd in due[1])
         return next(c for c in cands if c >= today)
@@ -55,9 +59,14 @@ def next_after(o: ComplianceObligation, done_on: date) -> Optional[date]:
 
 
 def seed(db: Session, today: date) -> int:
-    """Create missing obligations (codes already present are never overwritten: 行政 may have edited them)."""
-    have = set(db.scalars(select(ComplianceObligation.code)).all())
-    n = 0
+    """Create missing obligations (codes already present are never overwritten: 行政 may have edited them). Only a default
+    text the law has overtaken is replaced, and only where the row still carries it word for word (SUPERSEDED)."""
+    rows = {o.code: o for o in db.scalars(select(ComplianceObligation)).all()}
+    have, n = set(rows), 0
+    current = {o[0]: dict(zip(OBLIGATION_FIELDS, o)) for o in OBLIGATIONS}
+    for (code, field), old in SUPERSEDED.items():
+        if code in rows and getattr(rows[code], field) in old:
+            setattr(rows[code], field, current[code][field])
     for (code, cat, title, basis, freq, dept, adv_cat, applies, how, evidence, sources, due) in OBLIGATIONS:
         if code in have:
             continue

@@ -387,6 +387,7 @@ def _run_due_jobs(db) -> None:
             ("SLA report notice(s)", sla_monthly_notice),
             ("missing-hours reminder(s) before the payroll cutoff", lambda db: __import__("backend.services.pay_gate", fromlist=["pay_gate"]).remind_missing_hours(db)),
             ("client-WMS access re-checked after placement end(s)", revoke_ended_placements),
+            ("assignment notice(s) sent", lambda db: __import__("backend.services.assignment_notice", fromlist=["assignment_notice"]).send_due(db)),
             ("onboarding document follow-up(s)", lambda db: __import__("backend.services.onboarding_docs", fromlist=["onboarding_docs"]).follow_up(db)))
     from backend.services import agents
     for label, job in jobs:

@@ -1917,6 +1917,50 @@ class RenderIn(BaseModel):
     event_id: Optional[int] = None
 
 
+# Letters that never go into the general personnel file (health data belong in a BEM file of its own, § 167 Abs. 2 SGB IX).
+NOT_FILED = {"BEM_EINLADUNG": "这封信只下载寄给本人，不存进人事档案：回执和谈话内容涉及健康信息，要单独放 BEM 档案，只有负责 BEM 的人能看。"
+                              "寄出后，在智能体「长病假后的重返岗位谈话」那件事里登记「已发出邀请」"}
+
+
+def _vacation_values(db: Session, user: User, emp: Employee, values: dict) -> list[str]:
+    """Fill the numbers of URLAUBSHINWEIS from the vacation account of the year (what HR typed wins); returns what to check."""
+    from backend.routers.hr_management import vacation_balances
+    values.setdefault("urlaubsjahr", str(business_date().year))
+    year = values["urlaubsjahr"].strip()
+    if not (year.isdigit() and 2000 <= int(year) <= 2100):
+        return ["年份要写四位数字，例如 2027"]
+    account = vacation_balances(year=int(year), employee_id=emp.id, user=user, db=db)
+    row = account[0] if account else None
+    if row is None or row["entitlement"] is None:
+        return ["没有生效的劳动合同，系统算不出年假天数：请自己填，发出前核对"]
+
+    def german(n: float) -> str:
+        return f"{round(n, 2):g}".replace(".", ",")
+
+    def number(key: str) -> Optional[float]:
+        try:
+            return float(values[key].replace(",", "."))
+        except ValueError:
+            return None
+
+    out, adjusted = [], row["adjustments"]
+    values.setdefault("urlaub_anspruch", german(row["entitlement"] + min(adjusted, 0)))
+    values.setdefault("urlaub_uebertrag", german(max(adjusted, 0)))
+    values.setdefault("urlaub_genommen", german(row["used"]))
+    parts = [number(k) for k in ("urlaub_anspruch", "urlaub_uebertrag", "urlaub_genommen")]
+    if None in parts:
+        out.append("天数只能写数字，例如 24 或 4,5")
+    else:
+        values.setdefault("urlaub_offen", german(parts[0] + parts[1] - parts[2]))
+    if adjusted:
+        out.append(f"年假账户今年有手工调整 {adjusted:+g} 天：" + ("系统先算作「从上年结转」，" if adjusted > 0 else "系统已从今年的天数里减掉，") + "发出前请核对")
+    if row["pending"]:
+        out.append(f"还有 {row['pending']:g} 天年假申请没批，没有算进「已休或已批」")
+    if emp.severe_disability:
+        out.append("本人登记为重度残疾：每年另有 5 天附加假（§ 208 SGB IX），请确认天数里已经包括")
+    return out
+
+
 @router.post("/templates/{tpl_id}/render")
 def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """按模板为员工生成文书：preview 返回 HTML；docx / pdf 直接下载；save / save_pdf 生成 DOCX / PDF 存入员工档案。"""
@@ -1952,10 +1996,19 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
                 warnings.insert(0, msg)
         else:
             warnings.append("填好第一个和最后一个用工日后，系统自动计算今年累计天数")
+    elif t.code == "URLAUBSHINWEIS":
+        warnings += _vacation_values(db, user, emp, values)
+    elif t.code == "AUSWEISHINWEIS":
+        values.setdefault("branche", "Speditions-, Transport- und damit verbundenes Logistikgewerbe (§ 2a Abs. 1 Nr. 4 SchwarzArbG)")
+    not_filed = NOT_FILED.get(t.code)
+    if not_filed:
+        warnings.append(not_filed)
+        if body.mode in ("save", "save_pdf"):
+            raise HTTPException(400, not_filed)
     text, missing = fill(t.body, ctx, values)
     title = (body.title or f"{t.name.split('（')[0]} – {emp.name}")[:200]
     if body.mode == "preview":
-        return {"html": to_html(text), "missing": missing, "title": title, "warnings": warnings,
+        return {"html": to_html(text), "missing": missing, "title": title, "warnings": warnings, "can_file": not not_filed,
                 "fields": [{**f, "value": values.get(f["key"]) or ctx.get(f["key"], "")} for f in fields_of(t.body)]}
     if body.mode not in ("docx", "pdf", "save", "save_pdf"):
         raise HTTPException(400, "mode 只能是 preview / docx / pdf / save / save_pdf")

@@ -23,6 +23,9 @@ const statusLabel = (v) => ({
 // 安全用品发放记录的状态 (hr_management.update_ppe_issue)
 const PPE_STATUS = { issued: '已发放', returned: '已归还', damaged: '已损坏', lost: '已丢失', replaced: '已更换' };
 
+// onboarding tasks whose "not applicable" needs a reason (services/hr_management.ENTRY_STEPS)
+const NOTE_TASKS = ['work_authorization', 'sofortmeldung', 'id_notice', 'aueg_leaflet', 'faire_integration'];
+
 export default function HRManagement({ token, user }) {
   const navigate = useNavigate();
   const toast = useToast();
@@ -550,7 +553,7 @@ export function OnboardingPanel({ employee, token, toast }) {
     {tasks.length === 0 ? <div className="ab" style={{ gap: 8, alignItems: 'center' }}><span className="tm">尚未建立任务清单。</span>
       <button className="mz-btn mz-btn-s" onClick={async () => { try { await api('/api/v1/hr/employees/' + employee.id + '/onboarding/initialize', { method: 'POST', token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>建立入职任务清单</button></div> : tasks.map(task => <div key={task.id} className="ab" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--bd)' }}>
       <span>{task.title} {task.required ? '· 必需' : ''} {task.due_date ? '· 截止 ' + task.due_date : ''}</span>
-      {task.task_code === 'work_authorization' && <input className="si" placeholder="工作资格核验说明（不适用时必填）" value={task.notes || ''} onChange={e => setTasks(rows => rows.map(row => row.id === task.id ? { ...row, notes: e.target.value } : row))} onBlur={async e => { try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: task.status, notes: e.target.value }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }} />}
+      {NOTE_TASKS.includes(task.task_code) && <input className="si" placeholder={task.task_code === 'work_authorization' ? '工作资格核验说明（不适用时必填）' : '说明（不适用时必填）'} value={task.notes || ''} onChange={e => setTasks(rows => rows.map(row => row.id === task.id ? { ...row, notes: e.target.value } : row))} onBlur={async e => { try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: task.status, notes: e.target.value }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }} />}
       <select className="si" value={task.status} onChange={async e => {
         try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: e.target.value, notes: task.notes || null }, token }); await load(); }
         catch (err) { toast(err.message, 'err'); }

@@ -83,6 +83,9 @@ DEFAULTS: dict[str, Any] = {
     # 岗前准备 (services/prestart, owner 2026-11-18): an own site worker's first clock-in waits until the onboarding
     # papers, trainings and PPE are done in the system. Off only in an emergency (then the 岗前准备 list still shows it).
     "prestart_gate": True,
+    # 法定手续 (services/prestart.STATUTORY_CODES, owner 2026-12-27): the first clock-in of every own newcomer waits until the
+    # Sofortmeldung and the written ID notice are recorded. A switch of its own, off only in an emergency.
+    "entry_steps_gate": True,
     # 到点必须下班 (services/shift_limits, owner 2026-11-18): nobody is dispatched or starts a job once the day's 10 h are
     # reached, or before the 11 h rest is over. Off only in an emergency (§ 14 ArbZG); the reminders and findings stay.
     "shift_limit_gate": True,

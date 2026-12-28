@@ -35,7 +35,7 @@ from backend.services.access import (
     business_date, effective_warehouse_codes, permissions, require_employee_access,
     require_permission, scoped_employees,
 )
-from backend.services.hr_management import ensure_onboarding_tasks
+from backend.services.hr_management import ENTRY_STEPS, ensure_onboarding_tasks
 from backend.services.hr_readiness import employee_assignment_readiness
 
 
@@ -72,9 +72,10 @@ def _employee_scope(db, employee_id: int, user: User, permission: str):
 
 # 岗前准备 (services/prestart, owner 2026-11-18): 人事专员 or 驻仓经理 make sure the onboarding papers, trainings and PPE
 # are done before a worker's first shift. A site manager does it for the people of their sites — trainings, PPE and the
-# site tasks; the employment terms, work permit and payroll tasks stay with HR.
+# site tasks, and the ID notice the person has signed (owner, 2026-12-28); the employment terms, work permit, payroll tasks
+# and the Sofortmeldung stay with HR, and so does the decision that the ID notice is not needed.
 PRESTART_SITE_ROLES = frozenset({"warehouse_manager", "wh"})
-SITE_TASKS = frozenset({"workplace_safety", "site_sop", "clocking_training", "ppe_setup"})
+SITE_TASKS = frozenset({"workplace_safety", "site_sop", "clocking_training", "ppe_setup", "id_notice"})
 
 
 def _prestart_scope(db, employee_id: int, user: User, permission: str):
@@ -661,7 +662,8 @@ def access_logs(limit: int = Query(100, ge=1, le=500), user: User = Depends(get_
 @router.get("/prestart")
 def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = Depends(get_current_user), db=Depends(get_db)):
     """岗前准备: own site workers of the account's scope who have not clocked in yet (include_started=1: everybody) with
-    what still stops their first shift (services/prestart). 人事 and 驻仓经理 work it off before the first day."""
+    what still stops their first shift (services/prestart), and other own newcomers whose statutory entry steps are not
+    recorded. 人事 and 驻仓经理 work it off before the first day."""
     from backend.services import prestart
     from backend.services.access import business_date as today_
     if user.role not in PRESTART_SITE_ROLES:
@@ -672,12 +674,14 @@ def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = 
     day = today_()
     items = []
     for person in rows:
-        if not prestart.applies(db, person):
+        on_site = prestart.applies(db, person)
+        statutory = prestart.statutory_items(db, person, day)      # Sofortmeldung, ID notice: also for office newcomers
+        if not on_site and not statutory:
             continue
         has_started = prestart.started(db, person.id)
         if has_started and not include_started:
             continue
-        missing = prestart.open_items(db, person, max(day, person.join_date or day))
+        missing = statutory + (prestart.open_items(db, person, max(day, person.join_date or day)) if on_site else [])
         items.append({"employee_id": person.id, "emp_no": person.emp_no, "name": person.name,
                       "warehouse": person.primary_warehouse, "position": person.position,
                       "join_date": person.join_date.isoformat() if person.join_date else None,
@@ -694,7 +698,7 @@ def prestart_overview(include_started: int = Query(0, ge=0, le=1), user: User = 
         if row["documents"] is not None and not may_hand_in:
             row["documents"]["can_hand_in"] = False
     items.sort(key=lambda r: (r["ready"], r["started"], r["join_date"] or "9999"))
-    return {"items": items, "gate_enabled": prestart.gate_enabled(),
+    return {"items": items, "gate_enabled": prestart.gate_enabled(), "statutory_gate_enabled": prestart.statutory_gate_enabled(),
             "open": sum(1 for r in items if not r["ready"] and not r["started"])}
 
 
@@ -839,7 +843,11 @@ def update_onboarding_task(task_id: int, body: OnboardingTaskUpdate,
         raise HTTPException(404, "入职任务不存在")
     _prestart_scope(db, task.employee_id, user, "hr.onboarding.write")
     if user.role in PRESTART_SITE_ROLES and task.task_code not in SITE_TASKS:
-        raise HTTPException(403, "这项入职任务由人事办理（雇佣条款、工作许可、工资资料）；驻仓经理办培训、安全用品和现场任务")
+        raise HTTPException(403, "这项入职任务由人事办理（雇佣条款、工作许可、工资资料、即时申报）；驻仓经理办培训、安全用品、现场任务和证件告知")
+    if user.role in PRESTART_SITE_ROLES and task.task_code in ENTRY_STEPS and "not_applicable" in (body.status, task.status):
+        raise HTTPException(403, "证件告知选「不适用」由人事决定；驻仓经理只登记本人已经签收")
+    if body.status == "not_applicable" and task.task_code in ENTRY_STEPS and len((body.notes or "").strip()) < 5:
+        raise HTTPException(400, "这是法定手续：选「不适用」要先写明原因")
     if body.document_id is not None:
         doc = db.get(EmployeeDocument, body.document_id)
         if doc is None or doc.employee_id != task.employee_id or doc.is_deleted:

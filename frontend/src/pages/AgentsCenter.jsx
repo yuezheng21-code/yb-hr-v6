@@ -17,7 +17,7 @@ const VIEWS = [['mine', '交给我的'], ['decisions', '要决定的'], ['open',
 const SEVERITY = { high: ['紧急', 'var(--rd, #c0392b)'], medium: ['一般', 'var(--og, #ea580c)'], low: ['不急', 'var(--tx3)'] };
 const EVENT = {
   found: '发现', handed: '交接', asked: '交给', skipped: '没人可找', reminded: '提醒', escalated: '往上交', claimed: '认领',
-  done: '说办好了', still_there: '复查：还在', dismissed: '暂不处理', reopened: '重新打开', resolved: '结束', changed: '情况有变',
+  done: '说办好了', recorded: '登记', still_there: '复查：还在', dismissed: '暂不处理', reopened: '重新打开', resolved: '结束', changed: '情况有变',
 };
 const STATUS = { open: '进行中', resolved: '已结束', dismissed: '暂不处理' };
 
@@ -52,10 +52,42 @@ function AgentCard({ agent, canManage, onPause, lang }) {
   );
 }
 
+/** 登记已办: the statutory step behind an item (reported, offered, not needed because …), kept in the register so the agent
+ *  knows (services/statutory.py). Only HR and the administrator get `record` from the server. */
+function RecordForm({ form, busy, onSave }) {
+  const today = new Date().toLocaleDateString('sv-SE');
+  const [day, setDay] = useState(today);
+  const [outcome, setOutcome] = useState(form.outcomes[0].key);
+  const [note, setNote] = useState('');
+  const [chosen, setChosen] = useState([]);
+  const needsNote = form.outcomes.find(o => o.key === outcome)?.note_required;
+  const ready = day && day <= today && (!needsNote || note.trim().length >= 5) && (!form.people || chosen.length > 0);
+  return (
+    <div className="mz-card" style={{ padding: 10, display: 'grid', gap: 8 }}>
+      <div className="mz-muted" style={{ fontSize: 12 }}>办好的手续记在这里，以后检查时拿得出来。不要写病情、诊断或体检结果。</div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <label className="mz-muted" style={{ fontSize: 12 }}>办理日期<input className="mz-input" style={{ marginInlineStart: 6 }} type="date" max={today} value={day} onChange={e => setDay(e.target.value)} /></label>
+        <label className="mz-muted" style={{ fontSize: 12 }}>办理结果<select className="mz-select" style={{ marginInlineStart: 6 }} value={outcome} onChange={e => setOutcome(e.target.value)}>
+          {form.outcomes.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+        </select></label>
+      </div>
+      {form.people && <div style={{ display: 'grid', gap: 4, maxHeight: 220, overflowY: 'auto', fontSize: 13 }}>
+        <label style={{ display: 'flex', gap: 6 }}><input type="checkbox" checked={chosen.length === form.people.length}
+          onChange={e => setChosen(e.target.checked ? form.people.map(p => p.id) : [])} />全选</label>
+        {form.people.map(p => <label key={p.id} style={{ display: 'flex', gap: 6 }}><input type="checkbox" checked={chosen.includes(p.id)}
+          onChange={e => setChosen(e.target.checked ? [...chosen, p.id] : chosen.filter(i => i !== p.id))} /><bdi>{p.name}</bdi></label>)}
+      </div>}
+      <input className="mz-input" maxLength={500} placeholder={needsNote ? '说明（必填：为什么不用报）' : '说明（可不填）'} value={note} onChange={e => setNote(e.target.value)} />
+      <div><button type="button" className="mz-btn mz-btn-primary mz-btn-s" disabled={busy || !ready}
+        onClick={() => onSave({ done_on: day, outcome, note: note.trim(), employee_ids: chosen })}>登记</button></div>
+    </div>
+  );
+}
+
 function ItemModal({ id, token, toast, onClose, lang }) {
   const navigate = useNavigate();
   const [d, setD] = useState(null);
-  const [mode, setMode] = useState(null);           // 'done' | 'dismiss'
+  const [mode, setMode] = useState(null);           // 'record' | 'done' | 'dismiss'
   const [note, setNote] = useState('');
   const [days, setDays] = useState(14);
   const [busy, setBusy] = useState(false);
@@ -94,9 +126,11 @@ function ItemModal({ id, token, toast, onClose, lang }) {
         {open && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {d.href && <button type="button" className="mz-btn mz-btn-primary mz-btn-s" onClick={() => navigate(d.href)}>去处理</button>}
           {!d.claimed_by && <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => act('claim', undefined, '好的，这件事暂时不往上交')}>我来处理</button>}
-          <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => setMode(mode === 'done' ? null : 'done')}>处理好了</button>
+          {d.record ? <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => setMode(mode === 'record' ? null : 'record')}>登记已办</button>
+            : <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => setMode(mode === 'done' ? null : 'done')}>处理好了</button>}
           <button type="button" className="mz-btn mz-btn-s" disabled={busy} onClick={() => setMode(mode === 'dismiss' ? null : 'dismiss')}>{d.kind === 'decision' ? '已决定' : '暂不处理'}</button>
         </div>}
+        {open && d.record && mode === 'record' && <RecordForm form={d.record} busy={busy} onSave={body => act('record', body, '已登记')} />}
         {open && mode === 'done' && <div className="mz-card" style={{ padding: 10, display: 'grid', gap: 8 }}>
           <div className="mz-muted" style={{ fontSize: 12 }}>智能体会马上复查：情况不在了就结束这件事，还在的话会告诉你。</div>
           <input className="mz-input" maxLength={500} placeholder="说明（可不填）" value={note} onChange={e => setNote(e.target.value)} />

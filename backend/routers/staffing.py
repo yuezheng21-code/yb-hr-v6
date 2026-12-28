@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, true
 from sqlalchemy.exc import IntegrityError
@@ -28,7 +28,7 @@ from backend.models.verification import VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.services.hr_readiness import employee_assignment_readiness
 from backend.services.ausbildung import assignment_check
-from backend.services import may_work
+from backend.services import assignment_notice, may_work
 from backend.services.access import (
     business_date,
     effective_warehouse_codes,
@@ -854,7 +854,8 @@ def create_assignment(
     _audit(db, user, "staffing.assignment.create", assignment)
     _commit(db)
     db.refresh(assignment)
-    return {"id": assignment.id, "status": assignment.status, "warnings": warnings}
+    out = {"id": assignment.id, "status": assignment.status, "warnings": warnings}
+    return out | {"aueg_notice": assignment_notice.after_saving(db, "assignment", assignment.id, business_date())}
 
 
 @router.put("/assignments/{assignment_id}")
@@ -880,7 +881,8 @@ def update_assignment(
     _commit(db)
     db.refresh(assignment)
     _revoke_lost_wms_access(db, assignment.employee_id)
-    return {"id": assignment.id, "status": assignment.status, "warnings": warnings}
+    out = {"id": assignment.id, "status": assignment.status, "warnings": warnings}
+    return out | {"aueg_notice": assignment_notice.after_saving(db, "assignment", assignment.id, business_date())}
 
 
 # ── 0.3：现有驻场的违规清单（只读）───────────────────────────────────────────────────────────────────────────────
@@ -1090,14 +1092,16 @@ def create_leasing_nomination(agreement_id: int, body: LeasingNominationIn, user
         raise HTTPException(422, "点名书要在借出的第一天之前（最晚当天）发出：发出日不能晚于开始日期")
     if body.named_on < row.signed_on:
         raise HTTPException(422, f"点名书引用这份已签的集团内派遣合同，不能早于合同签署日 {row.signed_on:%d.%m.%Y}")
-    db.add(IntraGroupLeasingNomination(agreement_id=row.id, employee_id=employee.id, valid_from=body.valid_from,
-                                       valid_until=body.valid_until, named_on=body.named_on, notes=body.notes,
-                                       status="active", created_by=user.display_name or user.username))
+    nomination = IntraGroupLeasingNomination(agreement_id=row.id, employee_id=employee.id, valid_from=body.valid_from,
+                                             valid_until=body.valid_until, named_on=body.named_on, notes=body.notes,
+                                             status="active", created_by=user.display_name or user.username)
+    db.add(nomination)
     db.add(AuditLog(username=user.username or "", user_display=user.display_name, action="staffing.intragroup_aueg.nominate",
                     target_table="intragroup_leasing_agreements", target_id=str(row.id),
                     detail=f"employee_id={employee.id}; {body.valid_from}–{body.valid_until or '长期'}; 点名书 {body.named_on}"))
     _commit(db)
-    return _leasing_payload(db, row)
+    told = assignment_notice.after_saving(db, "nomination", nomination.id, business_date())
+    return _leasing_payload(db, row) | {"aueg_notice": told}
 
 
 @router.put("/intragroup-aueg/nominations/{nomination_id}")
@@ -1120,4 +1124,54 @@ def update_leasing_nomination(nomination_id: int, body: LeasingNominationUpdate,
                     target_table="intragroup_leasing_nominations", target_id=str(nomination.id),
                     detail=f"status={nomination.status}; valid_until={nomination.valid_until}"))
     _commit(db)
+    assignment_notice.after_saving(db, "nomination", nomination.id, business_date())
     return _leasing_payload(db, db.get(IntraGroupLeasingAgreement, nomination.agreement_id))
+
+
+# ── 派遣通知（AÜG § 11 Abs. 2 / 2a）：每次派遣前告诉本人客户的名称和地址 ──────────────────────────────────────────
+class NoticeHandedIn(BaseModel):
+    given_on: date
+
+
+def _notice_placement(db: Session, user: User, source: str, source_id: int):
+    _leasing_authorize(user, write=True)
+    p = assignment_notice.find(db, source, source_id, business_date())
+    if p is None:
+        raise HTTPException(404, "没有这次派遣，或者已经取消、结束")
+    _employee_in_scope(db, user, p.employee.id)
+    return p
+
+
+@router.get("/assignment-notices")
+def list_assignment_notices(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """正在进行和计划中的派遣，本人有没有收到通知、哪天收到；还没通知到的排在前面。只给人事和管理员。"""
+    _leasing_authorize(user, write=True)
+    mine = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
+    return assignment_notice.overview(db, business_date(), mine)
+
+
+@router.get("/assignment-notices/{source}/{source_id}/pdf")
+def print_assignment_notice(source: str, source_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """德文通知，打印后交给没有账号的人签收。"""
+    p = _notice_placement(db, user, source, source_id)
+    if not p.address:
+        raise HTTPException(422, f"{p.hirer} 还没有完整的地址：先补上地址，再打印")
+    return Response(content=assignment_notice.letter(db, p), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="Einsatzmitteilung_{p.source}_{p.source_id}.pdf"',
+                             "Cache-Control": "private, no-store"})
+
+
+@router.post("/assignment-notices/{source}/{source_id}/handed", status_code=201)
+def handed_assignment_notice(source: str, source_id: int, body: NoticeHandedIn, user: User = Depends(get_current_user),
+                             db: Session = Depends(get_db)):
+    """打印的通知已经交给本人签收：登记日期（内容一起存下来）。"""
+    p = _notice_placement(db, user, source, source_id)
+    try:
+        row = assignment_notice.record_paper(db, p, body.given_on, user.display_name or user.username, business_date())
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
+    db.add(AuditLog(username=user.username or "", user_display=user.display_name, action="staffing.assignment_notice.handed",
+                    target_table="assignment_notices", target_id=str(row.id), detail=f"{source} {source_id}; {body.given_on}"))
+    _commit(db)
+    return {"ok": True}

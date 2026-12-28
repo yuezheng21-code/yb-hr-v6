@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 import unittest
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -54,6 +55,9 @@ class PersonnelSecurityTests(unittest.TestCase):
         self.db.commit()
 
     def tearDown(self):
+        for t in threading.enumerate():       # an approved termination revokes the WMS access in the background
+            if t.name.startswith("yb-termination-revoke-"):
+                t.join(timeout=10)
         self.db.close()
         self.engine.dispose()
 

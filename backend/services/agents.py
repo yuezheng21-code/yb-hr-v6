@@ -47,17 +47,20 @@ SENDER = "智能体"
 
 AGENTS = {
     "hr": {"name": "人事智能体", "color": "#2563eb",
-           "watches": ["工作许可、证件快到期", "合同快到期：续签还是结束", "新人第一天上班前还缺什么", "新人没有登录账号"],
+           "watches": ["工作许可、证件快到期", "合同快到期：续签还是结束", "新人第一天上班前还缺什么", "新人没有登录账号",
+                       "入职法定手续（即时申报、证件告知等）没登记", "有居留许可的人离职，要报外国人管理局", "长病假后要提出重返岗位谈话（BEM）",
+                       "夜班员工的体检", "30 天内解约人数到了申报线"],
            "asks": "人事"},
     "site": {"name": "现场智能体", "color": "#ea580c",
              "watches": ["现场要办的岗前培训和安全用品（人事智能体交过来）", "作业记录多天没审批", "工资月截止前没审的工时（工时结算智能体交过来）",
-                         "资质复训（合规智能体交过来）", "仓库没有驻仓经理"],
+                         "资质复训（合规智能体交过来）", "工时超平均、周日补休（合规智能体交过来）", "仓库没有驻仓经理"],
              "asks": "驻仓经理，没人管时区域经理、运营总监"},
     "pay": {"name": "工时结算智能体", "color": "#059669",
             "watches": ["工资月截止前等财务审批的工时", "上个工资月过了 10 号还没锁定", "工人对工时单的异议没人处理"],
             "asks": "财务、人事"},
     "law": {"name": "合规智能体", "color": "#7c3aed",
-            "watches": ["派遣期限（18 个月）和同酬（9 个月）节点", "合规必须项过了期限没完成", "叉车证等资质快到期"],
+            "watches": ["派遣期限（18 个月）和同酬（9 个月）节点", "合规必须项过了期限没完成", "叉车证等资质快到期",
+                        "平均每周超过 48 小时（24 周，夜班员工 4 周）", "周日、节假日上班后的补休", "每人每年至少 15 个不上班的周日"],
             "asks": "人事、行政，各部门负责的必须项给各部门"},
     "sys": {"name": "系统自检智能体", "color": "#64748b",
             "watches": ["后台任务出错", "在职的人账号却停用了、工人账号没有员工档案", "智能体自己的检查出错"],
@@ -67,6 +70,8 @@ MAY = ["发现问题并说明是什么、为什么", "交给负责这件事的�
        "情况不在了就自己结束这件事"]
 NEVER = ["不改工时、工资、合同、账号、权限和设置", "不批准、不驳回任何申请", "不拒绝、不删除、不修改工时记录", "不替人做决定：需要决定的只交给人"]
 TOP_ROLES = {"admin", "ceo", "chair"}
+HEALTH_CHECKS = {"hr.bem"}     # says that somebody was ill for long (Art. 9 GDPR): only HR and the administrator, nobody else
+HEALTH_ROLES = {"admin", "hr"}
 SITE_ROLES = {"warehouse_manager", "team_leader", "wh", "mgr", "regional_manager", "operations_director"}
 DOMAIN_ROLES = {"hr": {"hr"}, "site": {"warehouse_manager", "wh", "regional_manager", "operations_director"},
                 "pay": {"fin", "hr"}, "law": {"hr", "fin"}, "sys": set()}
@@ -227,6 +232,8 @@ def viewer_roles(item: AgentItem) -> set[str]:
 
 
 def may_see(db: Session, user: User, item: AgentItem) -> bool:
+    if item.check in HEALTH_CHECKS and user.role not in HEALTH_ROLES:
+        return False
     if user.role in TOP_ROLES or user.id in assigned_ids(item):
         return True
     if user.role not in viewer_roles(item):
@@ -467,6 +474,10 @@ def done(db: Session, item: AgentItem, user: User, note: str = "") -> dict:
     who = user.display_name or user.username
     _event(db, item, who, "done", f"{who} 说处理好了。" + (f"说明：{note}" if note else ""))
     db.commit()
+    return _recheck(db, item)
+
+
+def _recheck(db: Session, item: AgentItem) -> dict:
     chk = next((c for c in checks() if c.key == item.check), None)
     if chk is None:
         return {"status": item.status}
@@ -477,6 +488,22 @@ def done(db: Session, item: AgentItem, user: User, note: str = "") -> dict:
         _event(db, item, name(item.agent), "still_there", f"{name(item.agent)} 马上复查了：情况还在（{item.title}）。")
         db.commit()
     return {"status": item.status}
+
+
+def record(db: Session, item: AgentItem, user: User, *, done_on: date, outcome: str, note: str, employee_ids: list[int]) -> dict:
+    """The person records the statutory step that was taken (services/statutory.py): kept in the register, then the check
+    runs again. ValueError with the reason when the entry is not complete."""
+    from backend.services import statutory
+    who = user.display_name or user.username
+    text = statutory.record(db, item, done_on=done_on, outcome=outcome, note=note, employee_ids=employee_ids, actor=who,
+                            today=local_now().date())
+    _event(db, item, who, "recorded", f"{who} 登记：{text}")
+    db.commit()
+    result = _recheck(db, item)
+    if item.status == "resolved":
+        item.resolution = f"{who} 登记：{text}"[:500]
+        db.commit()
+    return result
 
 
 def dismiss(db: Session, item: AgentItem, user: User, reason: str, days: int) -> None:

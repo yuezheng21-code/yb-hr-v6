@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
+import AssignmentNotices, { NOTICE_AFTER_SAVING } from '../components/AssignmentNotices.jsx';
 
 const today = () => {
   const now = new Date();
@@ -278,7 +279,7 @@ const blankNomination = () => ({ agreement_id: '', employee_id: '', valid_from: 
 
 // 集团内派遣合同（集团内 AÜV）：Rental 579 把自己的员工借给 Yuan Bo / CDW 的承揽、服务包时，先登记合同（Textform，第一天前签）
 // 再点名这个人；没有合同和点名，驻场会被拒（雇主必须等于工作包的合同公司）
-function IntraGroupLeasingPanel({ token, user, employees }) {
+function IntraGroupLeasingPanel({ token, user, employees, onNominated }) {
   const [rows, setRows] = useState([]);
   const [entities, setEntities] = useState([]);
   const [lease, setLease] = useState(blankLease());
@@ -295,7 +296,7 @@ function IntraGroupLeasingPanel({ token, user, employees }) {
     api('/api/v1/group/entities', { token }).then(list => setEntities((list || []).filter(e => e.status === 'active'))).catch(() => setEntities([]));
   }, [token]);
   const fail = err => { setError(err.message || '保存失败'); setItems(err.detail?.blockers || []); };
-  const done = text => { setError(''); setItems([]); setNotice(text); window.setTimeout(() => setNotice(''), 3500); reload(); };
+  const done = text => { setError(''); setItems([]); setNotice(text); window.setTimeout(() => setNotice(''), 8000); reload(); onNominated?.(); };
   async function addLease(event) {
     event.preventDefault();
     try {
@@ -309,11 +310,12 @@ function IntraGroupLeasingPanel({ token, user, employees }) {
   async function addNomination(event) {
     event.preventDefault();
     try {
-      await api('/api/v1/staffing/intragroup-aueg/' + nomination.agreement_id + '/nominations', { method: 'POST', token, body: {
+      const saved = await api('/api/v1/staffing/intragroup-aueg/' + nomination.agreement_id + '/nominations', { method: 'POST', token, body: {
         employee_id: Number(nomination.employee_id), valid_from: nomination.valid_from, valid_until: nomination.valid_until || null,
         named_on: nomination.named_on } });
       setNomination(blankNomination());
-      done('已点名');
+      const told = saved?.aueg_notice === 'no_address' ? NOTICE_AFTER_SAVING.no_entity_address : NOTICE_AFTER_SAVING[saved?.aueg_notice];
+      done(<><span>已点名</span>{told && <> · <span>{told}</span></>}</>);
     } catch (err) { fail(err); }
   }
   async function endRow(path, body, text) {
@@ -428,6 +430,7 @@ export default function StaffingAssignments({ token, user }) {
   const [error, setError] = useState('');
   const [errorItems, setErrorItems] = useState([]);
   const [notice, setNotice] = useState('');
+  const [saves, setSaves] = useState(0);          // the notices are read again after each placement
   const canWrite = ['admin', 'hr', 'mgr'].includes(user?.role);
   const navigate = useNavigate();
 
@@ -492,11 +495,13 @@ export default function StaffingAssignments({ token, user }) {
       notes: form.notes || null,
     };
     try {
-      await api('/api/v1/staffing/assignments' + (editingId ? '/' + editingId : ''), {
+      const saved = await api('/api/v1/staffing/assignments' + (editingId ? '/' + editingId : ''), {
         method: editingId ? 'PUT' : 'POST', token, body,
       });
-      setNotice(editingId ? '派工已更新' : '派工已建立');
-      window.setTimeout(() => setNotice(''), 3500);
+      const told = NOTICE_AFTER_SAVING[saved?.aueg_notice];
+      setNotice(<><span>{editingId ? '派工已更新' : '派工已建立'}</span>{told && <> · <span>{told}</span></>}</>);
+      window.setTimeout(() => setNotice(''), told ? 8000 : 3500);
+      setSaves(n => n + 1);
       reset();
       await reload();
     } catch (err) {
@@ -599,7 +604,8 @@ export default function StaffingAssignments({ token, user }) {
           empty="当前范围没有派工记录"
         />
       </section>
-      {['admin', 'hr', 'operations_director'].includes(user?.role) && <IntraGroupLeasingPanel token={token} user={user} employees={employees} />}
+      {['admin', 'hr', 'operations_director'].includes(user?.role) && <IntraGroupLeasingPanel token={token} user={user} employees={employees} onNominated={() => setSaves(n => n + 1)} />}
+      {['admin', 'hr'].includes(user?.role) && <AssignmentNotices token={token} version={saves} style={cardStyle} />}
       {['admin', 'hr'].includes(user?.role) && <PlacementViolationsPanel token={token} />}
       {['admin', 'hr', 'mgr', 'wh'].includes(user?.role) && <StaffScopeAssignmentsPanel token={token} user={user} />}
     </div>

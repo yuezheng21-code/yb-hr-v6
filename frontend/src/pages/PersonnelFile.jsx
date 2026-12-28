@@ -710,6 +710,7 @@ export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose,
   }, [tplId, JSON.stringify(values)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const manual = (preview?.fields || []).filter(x => !x.auto);
+  const canFile = canWrite && preview?.can_file !== false;       // BEM 邀请信只下载，不进人事档案
   const autoMissing = (preview?.fields || []).filter(x => x.auto && !x.value);
 
   const save = async () => {
@@ -753,8 +754,8 @@ export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose,
             </div>
             {manual.length > 0 && <div className="mz-section">需要填写</div>}
             {manual.map(x => (
-              <div key={x.key} className="mz-field"><label>{x.label}{x.optional ? '' : ' *'}</label>
-                <textarea className="mz-input" style={{ height: 'auto', minHeight: 34, padding: '7px 10px' }} rows={x.label.length > 30 ? 3 : 1}
+              <div key={x.key} className="mz-field"><label>{x.label}{x.optional || (x.value && !values[x.key]) ? '' : ' *'}</label>
+                <textarea className="mz-input" placeholder={values[x.key] ? '' : x.value || ''} style={{ height: 'auto', minHeight: 34, padding: '7px 10px' }} rows={x.label.length > 30 ? 3 : 1}
                   value={values[x.key] || ''} onChange={e => setValues({ ...values, [x.key]: e.target.value })} /></div>
             ))}
             {autoMissing.length > 0 && <>
@@ -775,9 +776,9 @@ export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose,
           <span className="mz-muted" style={{ marginRight: 'auto' }}>{preview?.missing.length ? `还有 ${preview.missing.length} 个字段未填（预览中以 [方括号] 显示）` : ''}</span>
           <button className="mz-btn" onClick={() => download('docx')} disabled={!tpl}>下载 Word</button>
           <button className="mz-btn" onClick={() => download('pdf')} disabled={!tpl}>下载 PDF</button>
-          {canWrite && <button className="mz-btn" disabled={busy || !tpl || preview?.missing.length > 0} title="生成 PDF 存入档案，并跳到「发邮件」：附件、收件人、主题已带上" onClick={() => oneClick('mail')}>生成并发邮件</button>}
-          {canWrite && <button className="mz-btn" disabled={busy || !tpl || preview?.missing.length > 0} title="生成 PDF 存入档案，并跳到「信函 / 挂号信」新建表单：收件人地址已带上" onClick={() => oneClick('letter')}>生成并建信函</button>}
-          {canWrite && <button className="mz-btn mz-btn-p" disabled={busy || !tpl || preview?.missing.length > 0} onClick={save}>生成并存入档案</button>}
+          {canFile && <button className="mz-btn" disabled={busy || !tpl || preview?.missing.length > 0} title="生成 PDF 存入档案，并跳到「发邮件」：附件、收件人、主题已带上" onClick={() => oneClick('mail')}>生成并发邮件</button>}
+          {canFile && <button className="mz-btn" disabled={busy || !tpl || preview?.missing.length > 0} title="生成 PDF 存入档案，并跳到「信函 / 挂号信」新建表单：收件人地址已带上" onClick={() => oneClick('letter')}>生成并建信函</button>}
+          {canFile && <button className="mz-btn mz-btn-p" disabled={busy || !tpl || preview?.missing.length > 0} onClick={save}>生成并存入档案</button>}
         </div>
       </div>
     </div>
