@@ -94,10 +94,12 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-
 .chk div{font-size:13px}.chk div::before{content:"○ ";color:var(--muted)}.chk div.ok::before{content:"● ";color:var(--ok)}
 .lbl{font-size:11.5px;color:var(--muted)}
 #lanes{padding:4px 6px!important;overflow:hidden!important;display:block!important}
-#yard{display:block;border-radius:10px;border:1px solid rgba(216,178,90,.35);box-shadow:0 6px 18px rgba(0,0,0,.45);touch-action:manipulation}
+#yard{display:block;border-radius:10px;border:1px solid rgba(240,176,60,.35);box-shadow:0 6px 18px rgba(0,0,0,.45);touch-action:manipulation}
 </style>
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="hall.css">
+<link rel="stylesheet" href="icons.css">
+<link rel="stylesheet" href="ui.css">
 <script src="symbols.js"></script>
 <script src="hall.js"></script>
 </head>
@@ -289,7 +291,7 @@ function render(){
     var j=d.job,cs=s.crews.filter(function(c){return c.at.z==='dock'&&c.at.site===tab&&c.at.d===i&&!c.walk}),late=j&&s.t>j.due;
     L+='<div class="lane'+(late?' late':'')+(sel?' tgt':'')+'" data-site="'+tab+'" data-d="'+i+'"><div class="h"><span class="no">'+d.no+'</span>';
     if(j){var left=j.due-s.t,pct=Math.min(100,j.done/j.work*100),eta=crewSum(tab,i)>0?(j.work-j.done)/crewSum(tab,i):1e9;
-      L+='<span class="jb">'+(j.type==='ctn'?'🟩 柜 ':'🚛 车 ')+'<b>'+j.code+'</b>'+(d.fork?' · <span class="badc">叉车坏</span>':'')+'</span><span class="due '+(left<0?'l':eta>left?'w':'g')+'">'+(left<0?'超 '+Math.round(-left):Math.round(left))+'′</span></div><div class="pg"><i style="width:'+pct+'%"></i></div>';
+      L+='<span class="jb">'+(j.type==='ctn'?'<i class="ico i-cont"></i> 柜 ':'<i class="ico i-site"></i> 车 ')+'<b>'+j.code+'</b>'+(d.fork?' · <span class="badc">叉车坏</span>':'')+'</span><span class="due '+(left<0?'l':eta>left?'w':'g')+'">'+(left<0?'超 '+Math.round(-left):Math.round(left))+'′</span></div><div class="pg"><i style="width:'+pct+'%"></i></div>';
     }else L+='<span class="jb empty">'+(d.type==='in'?'空着，等柜':'空着，等车')+(d.fork?' · <span class="badc">叉车坏</span>':'')+'</span></div>';
     L+='<div class="row">';
     if(j)j.iss.forEach(function(x){L+='<span class="iss'+(x.k==='mix'?' y':'')+'">'+(x.k==='icpt'?'拦截票！':'混托')+'</span>'});
@@ -366,7 +368,7 @@ function drawMap(){
   Hall.yard(g);
   // 仓库建筑
   g.fillStyle='#405569';g.fillRect(0,0,300,54);g.fillStyle='#536d80';for(i=0;i<300;i+=12)g.fillRect(i,0,6,54);
-  g.fillStyle='#2a2f36';g.fillRect(0,54,300,8);yText(g,(S.par?s.sites[tab].name:'北港快转仓'),150,14,11,'#f6e3ad','center',1);
+  g.fillStyle='#2a2f36';g.fillRect(0,54,300,8);yText(g,(S.par?s.sites[tab].name:'北港快转仓'),150,14,11,'#ffdf9a','center',1);
   // 月台
   var st=s.sites[tab],dw=dockW();
   st.docks.forEach(function(d,i){var x=dockX(i),j=d.job,late=j&&s.t>j.due,eta=j&&crewSum(tab,i)>0?(j.work-j.done)/crewSum(tab,i):1e9,warn=j&&!late&&eta>j.due-s.t;

@@ -4154,14 +4154,17 @@ function make(o){var k=window.LRDNATIVE;window.LRDNATIVE=1;try{return make0(o)}f
 function make0(o){ // o:{vest,hat,skin}
   var root=T.SkeletonUtils.clone(SRC.scene),bones={},srcMeshes=[];SRC.scene.traverse(function(m){if(m.isSkinnedMesh)srcMeshes.push(m)});var mi=0;
   var pal=[hex(SKIN[(o.skin||0)%SKIN.length]),hex(o.vest),hex(0x2b3a55),hex(0x1f2a40),hex(0x15171a),hex(0x9aa3ad),hex(0xf2f5f8)];
+  var kit=window.LRDKIT&&LRDKIT.ok&&window.LRDMODELDATA.worker?LRDKIT:null,done=false;   /* 有 Blender 工人就换外形，骨架和动作不变 */
   root.traverse(function(m){if(m.isBone)bones[m.name.replace('mixamorig','').replace(':','')]=m;
+    if(kit&&m.isSkinnedMesh){if(done){m.visible=false;return}done=true;
+      m.geometry=kit.geo('worker',{pal:{64:o.vest,128:SKIN[(o.skin||0)%SKIN.length],191:o.hat}});m.material=kit.mat(true);m.castShadow=true;m.receiveShadow=true;m.frustumCulled=false;return}
     if(m.isSkinnedMesh){var sg=srcMeshes[mi++].geometry,reg=sg.userData.reg,g2=new T.BufferGeometry();for(var k in sg.attributes)g2.setAttribute(k,sg.attributes[k]);g2.setIndex(sg.index);g2.boundingSphere=sg.boundingSphere;g2.boundingBox=sg.boundingBox;
       var col=new Float32Array(reg.length*3);for(var i=0;i<reg.length;i++){var c=pal[reg[i]];col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b}
       g2.setAttribute('color',new T.BufferAttribute(col,3));m.geometry=g2;
       m.material=new T.MeshStandardMaterial({vertexColors:true,skinning:true,roughness:.62,metalness:.02});m.castShadow=true;m.receiveShadow=false;m.frustumCulled=false}});
   var wrap=new T.Group();wrap.add(root);root.updateMatrixWorld(true);var v0=new T.Vector3(),hy=bones.Head.getWorldPosition(v0).y,fy=(bones.LeftToeBase||bones.LeftFoot).getWorldPosition(v0).y,h=(hy-fy)/.885||1;root.scale.multiplyScalar(H/h);root.position.y=-fy*H/h;root.updateMatrixWorld(true);
   // 安全帽挂在头骨上
-  var hd=bones.Head;if(hd){var hg=new T.Group();hg.scale.setScalar(1/(hd.getWorldScale(new T.Vector3()).x||1));
+  var hd=bones.Head;if(hd&&!kit){var hg=new T.Group();hg.scale.setScalar(1/(hd.getWorldScale(new T.Vector3()).x||1));
     var hm=new T.MeshStandardMaterial({color:hex(o.hat),roughness:.28,metalness:.05});
     var dome=new T.Mesh(new T.SphereGeometry(.125,22,10,0,Math.PI*2,0,Math.PI/2),hm);dome.scale.set(1,1.02,1.12);dome.position.set(0,.115,.012);
     var brim=new T.Mesh(new T.CylinderGeometry(.14,.14,.014,22),hm);brim.scale.set(1,1,1.2);brim.position.set(0,.117,.03);
@@ -4174,11 +4177,13 @@ function aim(b,ch,d,k,wq){if(!b||!ch)return;b.updateWorldMatrix(true,false);ch.u
   va.setFromMatrixPosition(b.matrixWorld);vb.setFromMatrixPosition(ch.matrixWorld).sub(va).normalize();vd.copy(d).applyQuaternion(wq).normalize();
   q1.setFromUnitVectors(vb,vd);b.getWorldQuaternion(q2);q1.multiply(q2);b.parent.getWorldQuaternion(q3);q3.invert().multiply(q1);b.quaternion.slerp(q3,k)}
 var DL=[new T.Vector3(.16,-.82,.38),new T.Vector3(-.2,-.05,1)],DR=[new T.Vector3(-.16,-.82,.38),new T.Vector3(.2,-.05,1)],wq=new T.Quaternion();
-function update(c,dt,v,carry){ // v 速度(m/s)
+var SIT=[new T.Vector3(.1,-.12,1),new T.Vector3(.02,-1,.28),new T.Vector3(-.1,-.12,1),new T.Vector3(-.02,-1,.28)];
+function update(c,dt,v,carry,sit){ // v 速度(m/s)
   var a=c.act,w=Math.min(1,v/1.6),r=Math.max(0,Math.min(1,(v-2.6)/2));
   if(a.idle)a.idle.setEffectiveWeight(1-w);if(a.walk){a.walk.setEffectiveWeight(w*(1-r));a.walk.setEffectiveTimeScale(Math.max(.6,v/1.5))}if(a.run){a.run.setEffectiveWeight(w*r);a.run.setEffectiveTimeScale(Math.max(.7,v/4.2))}
   c.mixer.update(dt);c.ck=(c.ck||0)+((carry?1:0)-(c.ck||0))*Math.min(1,dt*8);
   if(c.ck>.01){var b=c.bones,k=c.ck;c.obj.getWorldQuaternion(wq);
-    aim(b.LeftArm,b.LeftForeArm,DL[0],k,wq);aim(b.LeftForeArm,b.LeftHand,DL[1],k,wq);aim(b.RightArm,b.RightForeArm,DR[0],k,wq);aim(b.RightForeArm,b.RightHand,DR[1],k,wq)}}
+    aim(b.LeftArm,b.LeftForeArm,DL[0],k,wq);aim(b.LeftForeArm,b.LeftHand,DL[1],k,wq);aim(b.RightArm,b.RightForeArm,DR[0],k,wq);aim(b.RightForeArm,b.RightHand,DR[1],k,wq)}
+  if(sit){b=c.bones;c.obj.getWorldQuaternion(wq);aim(b.LeftUpLeg,b.LeftLeg,SIT[0],1,wq);aim(b.LeftLeg,b.LeftFoot,SIT[1],1,wq);aim(b.RightUpLeg,b.RightLeg,SIT[2],1,wq);aim(b.RightLeg,b.RightFoot,SIT[3],1,wq)}}
 window.LRDCHAR={load:load,ready:ready,ok:function(){return STATE===2},make:make,update:update,H:H};
 })();

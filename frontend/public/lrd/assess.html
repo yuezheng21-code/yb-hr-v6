@@ -41,6 +41,8 @@ td.n{text-align:right;white-space:nowrap}
 @media print{body{background:#fff;color:#000}#app{max-width:none}.box{background:#fff;border-color:#999}p,li,td,th,h1,h2,h3,.mu{color:#000!important}.noprint{display:none!important}}
 </style>
 <link rel="stylesheet" href="hall.css">
+<link rel="stylesheet" href="icons.css">
+<link rel="stylesheet" href="ui.css">
 </head>
 <body>
 <div id="app"></div>
@@ -155,7 +157,7 @@ function start(){
    [['情景判断 '+SJT.length+' 题','20 分钟',SW.sjt],[V.simName,lv0==='P4'?'25 分钟':'35 分钟',SW.sim],['计算 4 题','10 分钟',SW.calc],['书面：开班通知','10 分钟',SW.write],['结构化面试 6 题（面试官评）','25 分钟',SW.iv]].map(function(r){return '<tr><td>'+r[0]+'</td><td class="n">'+r[1]+'</td><td class="n">'+r[2]+'%</td></tr>'}).join('')+'</table></div>'+
    (cur&&cur.step>0&&cur.step<7?'<button class="btn" id="resume">继续 '+esc(cur.cand.name||'未命名')+' 的 '+(cur.lvl||'P4')+' 测评（'+STAGES[cur.step]+'）</button>':'')+
    '<button class="btn'+(cur&&cur.step>0&&cur.step<7?' alt':'')+'" id="new">开始新的测评</button>'+
-   (h.length?'<div class="box"><h3>测评记录</h3><table>'+h.slice().reverse().slice(0,12).map(function(x,i){return '<tr><td>'+esc(x.name)+'<div class="mu">'+new Date(x.at).toLocaleDateString('zh-CN')+' · '+(x.internal?'内部':'外部')+'</div></td><td class="n">'+x.total+' <b class="g-'+x.L+'">'+x.L+'</b>'+(x.red?' ⛔':'')+'</td></tr>'}).join('')+'</table><p class="mu">外部候选人的记录约 6 个月后自动删除。</p></div>':'')+
+   (h.length?'<div class="box"><h3>测评记录</h3><table>'+h.slice().reverse().slice(0,12).map(function(x,i){return '<tr><td>'+esc(x.name)+'<div class="mu">'+new Date(x.at).toLocaleDateString('zh-CN')+' · '+(x.internal?'内部':'外部')+'</div></td><td class="n">'+x.total+' <b class="g-'+x.L+'">'+x.L+'</b>'+(x.red?' <i class="ico i-stop"></i>':'')+'</td></tr>'}).join('')+'</table><p class="mu">外部候选人的记录约 6 个月后自动删除。</p></div>':'')+
    (EMB?'<button class="btn alt noprint" id="hub">回生涯大厅</button>':'');
   [].forEach.call(document.querySelectorAll('[data-lv]'),function(b){b.onclick=function(){window.__lv=b.dataset.lv;start()}});
   if($('#resume'))$('#resume').onclick=function(){A=cur;setLevel(A.lvl||'P4');R[A.step]()};
@@ -341,7 +343,7 @@ function report(){
    '<div class="box"><div class="row" style="align-items:center"><div><p><b>'+esc(c.name)+'</b>　'+(c.src==='in'?'内部晋升':'外部招聘')+'</p><p class="mu">面试官 '+esc(c.iv||'—')+' · '+new Date(A.done||Date.now()).toLocaleString('zh-CN')+' · '+((I18.names||{})[c.lang||'zh']||'中文')+' · 剧本种子 '+seed+'</p></div>'+
    '<div style="flex:0 0 auto;text-align:right"><div class="big">'+r.total+'</div><div class="grade g-'+r.L+'">'+r.L+'</div></div></div>'+
    '<p>通过线 '+PASS+' 分，且没有一个维度低于 '+FLOOR+'。结论：<b class="g-'+r.L+'">'+verdict+'</b>'+(r.low.length?'（'+r.low.map(function(d){return d[1]}).join('、')+' 低于底线）':'')+'</p>'+
-   (r.red.length?'<div class="red"><p><b>⛔ 红线 '+r.red.length+' 项，必须当面复核后再决定</b>'+(r.red.length>=2?'（两项以上一般不推荐）':'')+'</p><ul style="padding-left:18px">'+r.red.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>':'<p class="mu">没有红线。</p>')+
+   (r.red.length?'<div class="red"><p><b><i class="ico i-stop"></i> 红线 '+r.red.length+' 项，必须当面复核后再决定</b>'+(r.red.length>=2?'（两项以上一般不推荐）':'')+'</p><ul style="padding-left:18px">'+r.red.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>':'<p class="mu">没有红线。</p>')+
    '<p class="mu">分数只作参考，录用和晋升由面试官和用人经理决定，并写明理由。</p></div>';
   h+='<div class="box">'+radar(r.D)+'</div>';
   h+='<div class="box"><h3>各环节</h3><table><tr><th>环节</th><th class="n">得分</th><th class="n">占比</th></tr>'+
