@@ -52,10 +52,12 @@ input{width:100%;padding:11px;border-radius:6px;border:1px solid #6a7077;backgro
 </style>
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="hall.css">
+<link rel="stylesheet" href="icons.css">
+<link rel="stylesheet" href="ui.css">
 </head>
 <body>
 <div id="app">
-  <div id="top"><h1 id="ttl"></h1><div id="langs"></div><button id="hubB" class="noprint">⌂</button></div>
+  <div id="top"><h1 id="ttl"></h1><div id="langs"></div><button id="hubB" class="noprint" aria-label="回大厅"><i class="ico i-home"></i></button></div>
   <main id="main"></main>
 </div>
 <script src="pass.js"></script>
@@ -96,19 +98,19 @@ var U={
 
 /* ================= 四章内容 ================= */
 var CH=[
-{id:'gate',e:'🪪',t:L('入职与上岗','Einstieg und Freigabe','Starting work','بدء العمل'),
+{id:'gate',e:'<i class="ico i-onb"></i>',t:L('入职与上岗','Einstieg und Freigabe','Starting work','بدء العمل'),
  cards:[
-  {e:'📝',h:L('先签合同，再干活','Erst Vertrag, dann Arbeit','Contract first, then work','العقد أولًا ثم العمل'),b:[
+  {e:'<i class="ico i-assess"></i>',h:L('先签合同，再干活','Erst Vertrag, dann Arbeit','Contract first, then work','العقد أولًا ثم العمل'),b:[
     L('合同签好、身份和工作许可核验好、社保报到做好，才能排进生产班。','Erst wenn Vertrag unterschrieben, Ausweis und Arbeitserlaubnis geprüft und die Sozialversicherung gemeldet sind, wirst du für Schichten eingeplant.','Only when the contract is signed, ID and work permit are checked and social insurance is registered can you be put on a shift.','لا تُدرج في الورديات إلا بعد توقيع العقد والتحقق من الهوية وتصريح العمل وتسجيل التأمين الاجتماعي.'),
     L('岗位了解日（Schnuppertag）只能看、问、了解，不能干生产活。没有「先免费干几天试试」这种事。','Am Schnuppertag nur zuschauen und fragen, keine produktive Arbeit. „Erst mal ein paar Tage gratis arbeiten“ gibt es nicht.','On a trial-visit day you only watch and ask, no productive work. There is no “work a few days for free first”.','في يوم التعرّف تشاهد وتسأل فقط ولا تعمل إنتاجيًا. لا يوجد «اعمل بضعة أيام مجانًا أولًا».'),
     L('护照、身份证是你自己的，任何人都不能替你「保管」。上班随身带证件，海关可能来查。','Pass und Ausweis gehören dir, niemand darf sie „aufbewahren“. Immer bei der Arbeit dabeihaben – der Zoll kann kontrollieren.','Your passport and ID are yours; nobody may “keep” them for you. Always carry them at work – customs may check.','جواز السفر والهوية ملكك، ولا يحق لأحد «الاحتفاظ» بهما. احملهما دائمًا في العمل، فقد تفتّش الجمارك.')]},
-  {e:'🦺',h:L('领劳保用品要签收','Schutzausrüstung quittieren','Sign for your safety gear','وقّع على استلام معدات الحماية'),b:[
+  {e:'<i class="ico i-vest"></i>',h:L('领劳保用品要签收','Schutzausrüstung quittieren','Sign for your safety gear','وقّع على استلام معدات الحماية'),b:[
     L('领到什么、尺码、日期都要登记，你签字。','Was du bekommst, Größe und Datum werden eingetragen, du unterschreibst.','What you get, size and date are recorded and you sign.','يُسجَّل ما تستلمه والمقاس والتاريخ وتوقّع.'),
     L('坏了、丢了马上告诉负责人换新的；离职时要还。','Kaputt oder verloren: sofort der Leitung sagen, du bekommst neue. Beim Austritt zurückgeben.','Broken or lost: tell the lead at once for a replacement. Return it when you leave.','إذا تلفت أو ضاعت أبلغ المسؤول فورًا لتحصل على بديل، وأعدها عند ترك العمل.')]},
-  {e:'🗣️',h:L('安全指导要当面讲、听得懂','Unterweisung: persönlich und verständlich','Safety briefing: in person and understood','إرشادات السلامة: شخصيًا وبلغة مفهومة'),b:[
+  {e:'<i class="ico i-chat"></i>',h:L('安全指导要当面讲、听得懂','Unterweisung: persönlich und verständlich','Safety briefing: in person and understood','إرشادات السلامة: شخصيًا وبلغة مفهومة'),b:[
     L('现场负责人当面讲、带你实操，你签字确认。听不懂就说，可以换你懂的语言再讲。只点「已读」不算。','Die Leitung erklärt dir persönlich und zeigt es dir vor Ort, du unterschreibst. Verstehst du etwas nicht, sag es – es wird in deiner Sprache wiederholt. Nur „gelesen“ klicken reicht nicht.','The site lead explains in person and shows you on site; you sign. If you do not understand, say so – it is repeated in your language. Just clicking “read” is not enough.','يشرح المسؤول شخصيًا ويُريك عمليًا وتوقّع. إن لم تفهم قل ذلك، ويُعاد بلغتك. الضغط على «قرأت» وحده لا يكفي.'),
     L('开叉车这类活，要有证，还要公司书面授权，两样都有才能排。','Für Stapler und Ähnliches brauchst du einen Schein und eine schriftliche Beauftragung der Firma – beides.','For forklifts and similar you need a licence and written authorisation from the company – both.','لقيادة الرافعة ونحوها تحتاج رخصة وتفويضًا كتابيًا من الشركة، كليهما.')]},
-  {e:'✅',h:L('上岗放行','Freigabe zum Einsatz','Cleared to work','الإذن بالعمل'),b:[
+  {e:'<i class="ico i-check"></i>',h:L('上岗放行','Freigabe zum Einsatz','Cleared to work','الإذن بالعمل'),b:[
     L('合同、证件和许可、工资和工时信息、社保报到、劳保签收、通用安全培训、岗位培训和授权、打卡和权限，八项都齐了，系统才显示「可上岗」。','Vertrag, Ausweis und Erlaubnis, Lohn- und Arbeitszeitdaten, Sozialversicherungsmeldung, Schutzausrüstung, allgemeine Unterweisung, Tätigkeitsschulung und Befugnis, Zeiterfassung und Rechte: erst wenn alle acht stimmen, steht „einsatzbereit“ im System.','Contract, ID and permit, pay and hours data, social insurance, safety gear, general briefing, job training and authorisation, clock-in and access: only when all eight are done does the system show “cleared”.','العقد، الهوية والتصريح، بيانات الأجر والساعات، تسجيل التأمين، معدات الحماية، إرشادات السلامة العامة، تدريب الوظيفة والتفويض، تسجيل الحضور والصلاحيات: عند اكتمال الثمانية فقط يظهر «جاهز للعمل».'),
     L('打卡要在仓库附近（大约 1 公里内）用手机打，不能让别人代打。','Ein- und ausstempeln mit dem Handy in der Nähe des Lagers (etwa 1 km), nie für andere.','Clock in and out with your phone near the warehouse (about 1 km), never for someone else.','سجّل الحضور والانصراف بهاتفك قرب المستودع (نحو ١ كم)، ولا تسجّل لغيرك أبدًا.')]}
  ],
@@ -119,19 +121,19 @@ var CH=[
   {q:L('安全指导是德语讲的，你只听懂一半。','Die Unterweisung war auf Deutsch, du hast die Hälfte verstanden.','The briefing was in German and you understood half.','كانت الإرشادات بالألمانية وفهمت نصفها.'),o:[L('签字算了','Trotzdem unterschreiben','Sign anyway','أوقّع على أي حال'),L('告诉负责人，要求用你懂的语言再讲一遍','Der Leitung sagen und in deiner Sprache wiederholen lassen','Tell the lead and ask for it again in your language','أخبر المسؤول واطلب إعادتها بلغتك')],a:1,w:L('签字表示你懂了。不懂就签，出了事对你最不利。','Mit der Unterschrift bestätigst du, dass du es verstanden hast.','Your signature says you understood it.','توقيعك يعني أنك فهمت.')},
   {q:L('同事上班忘带手机，让你帮他打卡。','Ein Kollege hat sein Handy vergessen und bittet dich, für ihn zu stempeln.','A colleague forgot his phone and asks you to clock in for him.','نسي زميلك هاتفه ويطلب أن تسجّل حضوره.'),o:[L('帮他打','Für ihn stempeln','Clock in for him','أسجّل له'),L('不打，让他找组长补登记','Nein, er soll es der Leitung melden','No, he should tell the lead to record it','لا، يبلغ المسؤول ليسجّله')],a:1,w:L('替别人打卡是伪造工时记录，两个人都可能被警告。','Für andere stempeln ist Fälschung der Arbeitszeit – beide können abgemahnt werden.','Clocking in for others falsifies working time – both can get a warning.','التسجيل للآخرين تزوير لوقت العمل، وقد يُنذر الاثنان.')}
  ]},
-{id:'safe',e:'🦺',t:L('安全','Sicherheit','Safety','السلامة'),
+{id:'safe',e:'<i class="ico i-vest"></i>',t:L('安全','Sicherheit','Safety','السلامة'),
  cards:[
-  {e:'🦺',h:L('劳保装备','Schutzausrüstung','Protective gear','معدات الحماية'),b:[
+  {e:'<i class="ico i-vest"></i>',h:L('劳保装备','Schutzausrüstung','Protective gear','معدات الحماية'),b:[
     L('进仓必须穿安全鞋、反光背心，搬货戴手套。','Im Lager immer Sicherheitsschuhe und Warnweste, beim Tragen Handschuhe.','In the warehouse always wear safety shoes and a hi-vis vest; gloves when handling goods.','داخل المستودع: حذاء أمان وسترة عاكسة دائمًا، وقفازات عند حمل البضائع.'),
     L('不戴耳机听音乐：叉车的喇叭和喊声你得听见。','Keine Kopfhörer: Hupe und Zurufe musst du hören.','No headphones: you must hear forklift horns and shouts.','لا سماعات: يجب أن تسمع بوق الرافعة والنداءات.')]},
-  {e:'🚜',h:L('叉车和地牛','Stapler und Hubwagen','Forklifts and pallet jacks','الرافعات وعربات المنصات'),b:[
+  {e:'<i class="ico i-fork"></i>',h:L('叉车和地牛','Stapler und Hubwagen','Forklifts and pallet jacks','الرافعات وعربات المنصات'),b:[
     L('走人行通道，不走叉车道。叉车开过来，先停下，和司机对上眼再走。','Fußwege benutzen, nicht die Staplerwege. Kommt ein Stapler: stehen bleiben, Blickkontakt, dann gehen.','Use walkways, not forklift lanes. If a forklift comes: stop, make eye contact, then go.','استخدم ممرات المشاة لا ممرات الرافعات. إذا اقتربت رافعة: توقّف وتواصل بالعين مع السائق ثم امشِ.'),
     L('永远不站在升起的货叉下面。没有叉车证不能开叉车。','Nie unter angehobener Gabel stehen. Ohne Staplerschein kein Stapler.','Never stand under raised forks. No licence, no forklift.','لا تقف أبدًا تحت شوكة مرفوعة. بدون رخصة لا تقود الرافعة.')]},
-  {e:'📦',h:L('进柜前看三样','Vor dem Container: 3 Checks','Before entering a container: 3 checks','قبل دخول الحاوية: ٣ فحوصات'),b:[
+  {e:'<i class="ico i-train"></i>',h:L('进柜前看三样','Vor dem Container: 3 Checks','Before entering a container: 3 checks','قبل دخول الحاوية: ٣ فحوصات'),b:[
     L('车轮塞好了、月台板搭稳了。','Keile liegen, Überladebrücke liegt sicher.','Wheel chocks in place, dock plate secure.','مصدّات العجلات في مكانها ولوح الرصيف ثابت.'),
     L('柜门上有「熏蒸」(Begast / Fumigated) 标签：不准进，马上报告。','Aufkleber „Begast / Fumigated“: nicht betreten, sofort melden.','“Fumigated” label on the door: do not enter, report at once.','ملصق «مُبخَّر / Fumigated» على الباب: لا تدخل وأبلغ فورًا.'),
     L('太重的箱子两个人抬，用腿发力，不弯腰硬拽。','Schwere Kartons zu zweit, aus den Beinen heben, nicht mit krummem Rücken.','Heavy boxes with two people; lift with your legs, not a bent back.','الصناديق الثقيلة يحملها شخصان، ارفع بقوة الساقين لا بظهر منحنٍ.')]},
-  {e:'🚑',h:L('出事了怎么办','Wenn etwas passiert','If something happens','إذا حدث شيء'),b:[
+  {e:'<i class="ico i-aid"></i>',h:L('出事了怎么办','Wenn etwas passiert','If something happens','إذا حدث شيء'),b:[
     L('急救电话 112。急救箱和逃生通道在哪，第一天就要认清。','Notruf 112. Erste-Hilfe-Kasten und Fluchtwege am ersten Tag merken.','Emergency 112. Learn where the first-aid kit and escape routes are on day one.','رقم الطوارئ ١١٢. اعرف مكان صندوق الإسعاف ومخارج الطوارئ من اليوم الأول.'),
     L('受了伤再小也要告诉负责人，登记进急救本（Verbandbuch）。','Jede Verletzung, auch klein, der Leitung melden und ins Verbandbuch eintragen.','Report every injury, even small, and have it written in the first-aid book.','أبلغ عن أي إصابة ولو صغيرة وسجّلها في دفتر الإسعاف.'),
     L('逃生通道和消防栓前面不能堆货。','Fluchtwege und Feuerlöscher immer frei halten.','Never block escape routes or fire extinguishers.','لا تضع بضائع أمام مخارج الطوارئ أو طفايات الحريق.')]}
@@ -144,21 +146,21 @@ var CH=[
   {q:L('哪个可以进仓穿？','Was ist im Lager erlaubt?','What is OK to wear in the warehouse?','ما المسموح ارتداؤه في المستودع؟'),o:[L('运动鞋 + 反光背心','Turnschuhe + Warnweste','Trainers + hi-vis vest','حذاء رياضي + سترة عاكسة'),L('安全鞋 + 反光背心','Sicherheitsschuhe + Warnweste','Safety shoes + hi-vis vest','حذاء أمان + سترة عاكسة'),L('安全鞋 + 耳机','Sicherheitsschuhe + Kopfhörer','Safety shoes + headphones','حذاء أمان + سماعات')],a:1,w:L('安全鞋有钢头，防砸；耳机让你听不见叉车。','Sicherheitsschuhe schützen die Zehen; Kopfhörer machen taub für Stapler.','Safety shoes protect your toes; headphones block forklift sounds.','حذاء الأمان يحمي الأصابع، والسماعات تمنعك من سماع الرافعة.')},
   {q:L('叉车把托盘举起来了，你要拿下面的东西。','Die Gabel ist oben, du brauchst etwas darunter.','Forks are raised and you need something underneath.','الشوكة مرفوعة وتحتاج شيئًا تحتها.'),o:[L('快速钻过去拿','Schnell drunter greifen','Quickly reach under','امدّ يدك بسرعة'),L('等货叉放下、司机同意再拿','Warten bis Gabel unten und Fahrer okay','Wait until forks are down and driver agrees','انتظر نزول الشوكة وموافقة السائق')],a:1,w:L('货叉下面是最危险的地方，任何时候都不能站。','Unter der Gabel ist der gefährlichste Ort. Niemals.','Under the forks is the most dangerous place. Never.','تحت الشوكة أخطر مكان. أبدًا.')}
  ]},
-{id:'unload',e:'📦',t:L('拆柜','Container entladen','Unloading','تفريغ الحاوية'),
+{id:'unload',e:'<i class="ico i-train"></i>',t:L('拆柜','Container entladen','Unloading','تفريغ الحاوية'),
  cards:[
-  {e:'👥',h:L('三个人怎么分工','Wer macht was','Who does what','توزيع العمل'),b:[
+  {e:'<i class="ico i-team"></i>',h:L('三个人怎么分工','Wer macht was','Who does what','توزيع العمل'),b:[
     L('两个人在柜里卸，边卸边分；一个人在门口点数、复核、打膜、送库位。','Zwei entladen im Container und sortieren gleich; einer an der Tür zählt, prüft, wickelt, bringt auf den Platz.','Two unload inside and sort right away; one at the door counts, checks, wraps and takes pallets to the rack.','اثنان يفرّغان داخل الحاوية ويفرزان فورًا، وواحد عند الباب يعدّ ويراجع ويلفّ ويوصل المنصة إلى الرف.'),
     L('三个人可以轮换，开班前商量好。','Die drei können wechseln – vor Schichtbeginn absprechen.','The three can rotate – agree before the shift.','يمكن للثلاثة التبديل، اتفقوا قبل بدء الوردية.')]},
-  {e:'🏷️',h:L('看标签，一个托一个代码','Label lesen: eine Palette, ein Code','Read the label: one pallet, one code','اقرأ الملصق: منصة واحدة لكل رمز'),b:[
+  {e:'<i class="ico i-label"></i>',h:L('看标签，一个托一个代码','Label lesen: eine Palette, ein Code','Read the label: one pallet, one code','اقرأ الملصق: منصة واحدة لكل رمز'),b:[
     L('门口只有三个托位。箱子标签上的代码（比如 DTM2）和托一样才能放。','An der Tür gibt es nur drei Palettenplätze. Nur Kartons mit demselben Code (z. B. DTM2) auf eine Palette.','Only three pallet spots at the door. Only boxes with the same code (e.g. DTM2) on one pallet.','عند الباب ثلاثة أماكن فقط للمنصات. فقط الصناديق ذات الرمز نفسه (مثل DTM2) على منصة واحدة.'),
     L('跟托上不一样、又没空托的，先放旁边，最多 6 箱。','Anderer Code und kein freier Platz: kurz daneben abstellen, höchstens 6 Kartons.','Different code and no free spot: put it aside, max 6 boxes.','رمز مختلف ولا مكان فارغ: ضعه جانبًا، ٦ صناديق كحد أقصى.'),
     L('DTM1 和 DTM2 这种很像的，最容易放错，看清最后一位。','DTM1 und DTM2 sehen fast gleich aus – letzte Ziffer genau lesen.','DTM1 and DTM2 look almost the same – check the last digit.','DTM1 وDTM2 متشابهان جدًا، انظر إلى الرقم الأخير.')]},
-  {e:'⚠️',h:L('异常件和拦截货','Problemkartons und Sperrware','Problem boxes and blocked goods','الصناديق المخالفة والبضاعة المحجوزة'),b:[
+  {e:'<i class="ico i-warn"></i>',h:L('异常件和拦截货','Problemkartons und Sperrware','Problem boxes and blocked goods','الصناديق المخالفة والبضاعة المحجوزة'),b:[
     L('压瘪、破口、漏液的箱子：放门右边的异常托，拍照登记。','Eingedrückt, aufgerissen, ausgelaufen: auf die Problem-Palette rechts, Foto machen.','Crushed, torn, leaking: on the problem pallet on the right, take a photo.','مضغوط أو ممزق أو يسرّب: على منصة المشاكل يمينًا، والتقط صورة.'),
     L('拦截货外面的大标签和正常货一模一样。要看箱子上的小标签号码，和当天的拦截单对：对上了就是拦截货，不能发，放异常托。','Sperrware sieht außen normal aus. Die kleine Etikettennummer mit der Sperrliste des Tages vergleichen: Steht sie drauf, darf der Karton nicht raus – auf die Problem-Palette.','Blocked goods have a normal main label. Compare the small label number with today’s block list: if it is on the list, it must not ship – put it on the problem pallet.','البضاعة المحجوزة تبدو عادية من الخارج. قارن رقم الملصق الصغير بقائمة الحجز لليوم: إذا كان فيها فلا يُشحن، ضعه على منصة المشاكل.'),
     L('纸质拦截单开班前拿到，放在门口。单子上是全仓当天的号码，不只这一柜；有的号码只差一位，要逐位对。找到一个划掉一个，收工前数一数这柜的找齐没有。','Die Sperrliste auf Papier vor Schichtbeginn holen und an der Tür haben. Sie gilt für das ganze Lager, nicht nur für diesen Container; manche Nummern unterscheiden sich nur in einer Ziffer – jede Ziffer prüfen. Gefundene durchstreichen, vor Schichtende zählen, ob alle gefunden sind.','Get the paper block list before the shift and keep it at the door. It covers the whole warehouse, not just this container; some numbers differ by one digit – check every digit. Cross off each one you find and count before the end of the shift.','خذ قائمة الحجز الورقية قبل الوردية واتركها عند الباب. هي لكل المستودع لا لهذه الحاوية فقط، وبعض الأرقام تختلف برقم واحد، فراجع كل رقم. اشطب كل رقم تجده، وقبل نهاية الوردية تأكد أنك وجدتها كلها.'),
     L('快递件按渠道分开：UPS、DHL、GLS、DPD 各放各的托。快递员只收自己家的，混了会退回来，耽误发货。','Pakete nach Dienst trennen: UPS, DHL, GLS und DPD je auf ihre eigene Palette. Jeder Fahrer nimmt nur seine – Gemischtes kommt zurück.','Sort parcels by carrier: UPS, DHL, GLS and DPD each on their own pallet. Each driver only takes his own – mixed parcels come back.','افرز الطرود حسب الشركة: UPS وDHL وGLS وDPD كلٌّ على منصته. كل سائق يأخذ طروده فقط، والمختلط يُعاد.')]},
-  {e:'🔁',h:L('满托和零托','Volle und halbe Paletten','Full and part pallets','المنصات الكاملة والناقصة'),b:[
+  {e:'<i class="ico i-swap"></i>',h:L('满托和零托','Volle und halbe Paletten','Full and part pallets','المنصات الكاملة والناقصة'),b:[
     L('一托满 8 箱：点数、打膜，马上用地牛拉去库位。','8 Kartons = voll: zählen, wickeln, sofort mit dem Hubwagen auf den Platz.','8 boxes = full: count, wrap, take it to the rack right away.','٨ صناديق = كاملة: عُدّ، لفّ، وانقلها فورًا إلى الرف.'),
     L('只有一两箱的：柜里没这个代码了，直接拉走；托位堵死了，也先拉出去腾位置。','Nur 1–2 Kartons: wenn keiner mehr im Container ist, gleich weg; wenn alles voll ist, auch raus, um Platz zu machen.','Only 1–2 boxes: if no more in the container, take it; if every spot is blocked, take it out to make room.','صندوق أو اثنان فقط: إذا لم يبقَ منه في الحاوية خذه؛ وإذا امتلأت الأماكن أخرجه لإفساح المجال.'),
     L('没满又没堵就拉走，会多占一个库位。','Nicht voll und nicht blockiert? Dann warten – sonst ein Lagerplatz zu viel.','Not full and not blocked? Wait – otherwise you waste a rack spot.','ليست كاملة ولا يوجد ازدحام؟ انتظر، وإلا ستشغل مكانًا إضافيًا.')]}
@@ -171,16 +173,16 @@ var CH=[
   {q:L('同事把一箱压瘪的放到正常托上了。','Ein Kollege stellt einen eingedrückten Karton auf eine normale Palette.','A colleague puts a crushed box on a normal pallet.','زميل وضع صندوقًا مضغوطًا على منصة عادية.'),o:[L('不管，不是我放的','Egal, war nicht ich','Ignore it, not mine','لا شأن لي'),L('挑出来放异常托，告诉他怎么认','Rausnehmen, auf Problem-Palette, ihm zeigen woran man’s erkennt','Take it off, put it on the problem pallet, show him how to spot it','أخرجه إلى منصة المشاكل وأرِه كيف يميّزه')],a:1,w:L('复核就是门口那个人的价值：挑出来、教会他，下次就不会错。','Prüfen ist der Job an der Tür: rausnehmen, erklären, nächstes Mal klappt’s.','Checking is the door person’s value: take it off, explain, next time it’s right.','المراجعة هي قيمة من يقف عند الباب: أخرجه واشرح، وفي المرة القادمة سيصح.')},
   {q:L('一托满 8 箱了。','Eine Palette hat 8 Kartons.','A pallet has 8 boxes.','منصة فيها ٨ صناديق.'),o:[L('点数、打膜，马上送库位','Zählen, wickeln, sofort auf den Platz','Count, wrap, take to the rack now','عُدّ، لفّ، وانقلها فورًا'),L('先放着，下班一起拉','Stehen lassen, am Ende alle zusammen','Leave it, move all at the end','اتركها وانقلها كلها في النهاية')],a:0,w:L('门口只有三个托位，放着不运，柜里的人就没地方放货，只能停手。','Nur drei Plätze an der Tür – sonst müssen die im Container aufhören.','Only three spots at the door – otherwise the people inside must stop.','ثلاثة أماكن فقط عند الباب، وإلا سيتوقف من في الداخل.')}
  ]},
-{id:'load',e:'🚛',t:L('装车','Beladen','Loading','التحميل'),
+{id:'load',e:'<i class="ico i-site"></i>',t:L('装车','Beladen','Loading','التحميل'),
  cards:[
-  {e:'👥',h:L('三个岗位','Drei Aufgaben','Three jobs','ثلاث مهام'),b:[
+  {e:'<i class="ico i-team"></i>',h:L('三个岗位','Drei Aufgaben','Three jobs','ثلاث مهام'),b:[
     L('挑货：按装车单从混堆里挑货，放到待装位。','Kommissionieren: nach Ladeliste aus dem Haufen holen, bereitstellen.','Picking: take goods from the pile by the loading list, put them in the staging area.','الانتقاء: خذ البضائع حسب قائمة التحميل وضعها في منطقة التجهيز.'),
     L('核单递货：对单、先重后轻，递到车门（车门最多 3 箱）。','Prüfen und reichen: Liste prüfen, schwer vor leicht, an die Tür (max. 3 Kartons).','Check and hand: check the list, heavy before light, to the door (max 3 boxes).','المراجعة والتسليم: راجع القائمة، الثقيل قبل الخفيف، إلى باب الشاحنة (٣ صناديق كحد أقصى).'),
     L('码货：在车里码。三个人可以轮换。','Stapeln: im LKW stapeln. Die drei können wechseln.','Stacking: stack inside the truck. The three can rotate.','الرصّ: داخل الشاحنة. يمكن للثلاثة التبديل.')]},
-  {e:'⬇️',h:L('重的在下，轻的在上','Schwer unten, leicht oben','Heavy at the bottom, light on top','الثقيل في الأسفل والخفيف في الأعلى'),b:[
+  {e:'<i class="ico i-weight"></i>',h:L('重的在下，轻的在上','Schwer unten, leicht oben','Heavy at the bottom, light on top','الثقيل في الأسفل والخفيف في الأعلى'),b:[
     L('重货压在轻货上，下面的就压坏了。','Schweres auf Leichtem zerdrückt die unteren Kartons.','Heavy on light crushes the boxes below.','الثقيل فوق الخفيف يسحق الصناديق السفلى.'),
     L('从车厢最里面开始，一面墙一面墙往外装。','Von ganz hinten anfangen, Wand für Wand nach vorne.','Start at the very back, wall by wall towards the door.','ابدأ من أعمق نقطة، جدارًا بعد جدار نحو الباب.')]},
-  {e:'📋',h:L('核单','Liste prüfen','Check the list','مراجعة القائمة'),b:[
+  {e:'<i class="ico i-assess"></i>',h:L('核单','Liste prüfen','Check the list','مراجعة القائمة'),b:[
     L('不在装车单上的货，拿回混堆，绝不装上车。','Was nicht auf der Liste steht, zurück auf den Haufen – nie aufladen.','Anything not on the list goes back to the pile – never load it.','ما ليس في القائمة يعود إلى الكومة، لا تحمّله أبدًا.'),
     L('装错了车，货到了别的城市，客户要罚款。','Falsch geladen = Ware in falscher Stadt = Strafe für uns.','Wrong truck = goods in the wrong city = penalty for us.','شاحنة خاطئة = بضاعة في مدينة خاطئة = غرامة علينا.')]}
  ],
@@ -191,22 +193,22 @@ var CH=[
   {q:L('车门口已经堆了 3 箱，码货的人还没来拿。','An der Tür stehen schon 3 Kartons, der Stapler holt sie noch nicht.','3 boxes are already at the door, the stacker hasn’t taken them.','٣ صناديق عند الباب ولم يأخذها الرصّاص بعد.'),o:[L('继续往上堆','Weiter draufstapeln','Keep piling','استمر في التكديس'),L('等一下，或者进车帮他码','Kurz warten oder im LKW mitstapeln','Wait, or go in and help stack','انتظر أو ادخل وساعده')],a:1,w:L('车门口堆多了挡路，容易绊倒，也会压坏货。','Zu viel an der Tür versperrt den Weg und beschädigt Ware.','Too much at the door blocks the way and damages goods.','الكثير عند الباب يسدّ الطريق ويتلف البضاعة.')},
   {q:L('从哪里开始装？','Wo fängt man an?','Where do you start loading?','من أين تبدأ التحميل؟'),o:[L('车门口','An der Tür','At the door','عند الباب'),L('车厢最里面','Ganz hinten im LKW','At the very back','في أعمق نقطة')],a:1,w:L('从里往外，一面墙一面墙装满。','Von hinten nach vorne, Wand für Wand.','Back to front, wall by wall.','من الخلف إلى الأمام، جدارًا بعد جدار.')}
  ]},
-{id:'rules',e:'📝',t:L('制度与权利','Regeln und Rechte','Rules and rights','القواعد والحقوق'),
+{id:'rules',e:'<i class="ico i-assess"></i>',t:L('制度与权利','Regeln und Rechte','Rules and rights','القواعد والحقوق'),
  cards:[
-  {e:'⏱️',h:L('工时','Arbeitszeit','Working hours','ساعات العمل'),b:[
+  {e:'<i class="ico i-daily"></i>',h:L('工时','Arbeitszeit','Working hours','ساعات العمل'),b:[
     L('每天填工时单，组长签字，自己拍照留底。','Jeden Tag Stundenzettel, Leitung unterschreibt, du machst ein Foto.','Fill in the timesheet daily, lead signs, keep a photo.','املأ ورقة الساعات يوميًا، يوقّعها المسؤول، واحتفظ بصورة.'),
     L('干满 6 小时要休息至少 30 分钟，超过 9 小时至少 45 分钟。一天最多 10 小时。','Nach 6 Stunden mind. 30 Min. Pause, nach 9 Stunden mind. 45 Min. Höchstens 10 Stunden am Tag.','After 6 hours at least 30 min break, after 9 hours 45 min. Max 10 hours a day.','بعد ٦ ساعات استراحة ٣٠ دقيقة على الأقل، وبعد ٩ ساعات ٤٥ دقيقة. ١٠ ساعات يوميًا كحد أقصى.'),
     L('超过 8 小时算加班。干到 9.5 小时手机会收到「请准时下班」，满 10 小时系统不再给你派活，到点就下班。','Mehr als 8 Stunden = Überstunden. Nach 9,5 Stunden kommt eine Nachricht aufs Handy, nach 10 Stunden bekommst du keine Aufgaben mehr – dann Feierabend.','More than 8 hours = overtime. At 9.5 hours your phone tells you to finish on time; at 10 hours the system gives you no more tasks – go home.','أكثر من ٨ ساعات = عمل إضافي. عند ٩٫٥ ساعة تصلك رسالة للانصراف في الوقت، وعند ١٠ ساعات لا يعطيك النظام مهام أخرى، فانصرف.'),
     L('两个班之间至少休息 11 小时。','Zwischen zwei Schichten mindestens 11 Stunden Ruhe.','At least 11 hours rest between two shifts.','راحة ١١ ساعة على الأقل بين ورديتين.')]},
-  {e:'🤒',h:L('请病假','Krank melden','Calling in sick','الإبلاغ عن المرض'),b:[
+  {e:'<i class="ico i-aid"></i>',h:L('请病假','Krank melden','Calling in sick','الإبلاغ عن المرض'),b:[
     L('上班之前打电话或发消息给负责人，不能不来也不说。','Vor Schichtbeginn bei der Leitung melden – nie einfach fehlen.','Tell your lead before the shift starts – never just stay away.','أبلغ المسؤول قبل بدء الوردية، لا تغب دون إخبار.'),
     L('病假条（AU）一般第 4 天起要交，公司也可以要求更早。','Die Krankschreibung (AU) meist ab Tag 4, die Firma kann sie früher verlangen.','Sick note (AU) usually from day 4; the company may ask earlier.','الشهادة المرضية (AU) عادةً من اليوم الرابع، ويمكن للشركة طلبها أبكر.')]},
-  {e:'💶',h:L('工资不对怎么办','Lohn stimmt nicht','If your pay is wrong','إذا كان الراتب خاطئًا'),b:[
+  {e:'<i class="ico i-coin"></i>',h:L('工资不对怎么办','Lohn stimmt nicht','If your pay is wrong','إذا كان الراتب خاطئًا'),b:[
     L('拿着工时单，书面（邮件或纸）找组长和 HR，写清日期和小时数。','Mit Stundenzettel schriftlich (Mail oder Papier) bei Leitung und HR melden, Datum und Stunden nennen.','With your timesheet, write (email or paper) to your lead and HR with dates and hours.','مع ورقة الساعات اكتب (بريد أو ورق) للمسؤول والموارد البشرية بالتواريخ والساعات.'),
     L('要早提：很多合同规定 3 个月内书面提出，过期就要不回来。','Früh melden: oft gilt eine Frist von 3 Monaten, danach verfällt der Anspruch.','Report early: often there is a 3-month deadline, after that it is lost.','أبلغ مبكرًا: غالبًا توجد مهلة ٣ أشهر، وبعدها يضيع حقك.'),
     L('别人帮你补录或改了工时，48 小时内可以提异议。','Hat jemand deine Zeit nachgetragen oder geändert, kannst du innerhalb von 48 Stunden widersprechen.','If someone entered or changed your hours, you can object within 48 hours.','إذا أدخل أحد ساعاتك أو عدّلها يمكنك الاعتراض خلال ٤٨ ساعة.'),
     L('因为你要工资就威胁开除你，是违法的。','Mit Kündigung drohen, weil du deinen Lohn verlangst, ist verboten.','Threatening to fire you for asking for your pay is illegal.','التهديد بفصلك لأنك طالبت بأجرك مخالف للقانون.')]},
-  {e:'🤝',h:L('吵架打架','Streit','Conflicts','الخلافات'),b:[
+  {e:'<i class="ico i-chat"></i>',h:L('吵架打架','Streit','Conflicts','الخلافات'),b:[
     L('不动手。动手的人会收到书面警告（Abmahnung），再犯可能被开除。','Nie zuschlagen. Wer schlägt, bekommt eine Abmahnung, beim nächsten Mal droht Kündigung.','Never hit. Whoever hits gets a written warning; next time, dismissal.','لا تضرب أبدًا. من يضرب يتلقى إنذارًا كتابيًا، وقد يُفصل في المرة التالية.'),
     L('看到别人吵起来：喊停、隔开、叫负责人，不站队、不拍视频乱传。','Bei Streit: Stopp rufen, trennen, Leitung holen. Keine Partei ergreifen, keine Videos verbreiten.','If others fight: shout stop, separate, call the lead. Don’t take sides or share videos.','إذا تشاجر آخرون: قل توقفوا، افصل بينهم، نادِ المسؤول. لا تنحَز ولا تنشر فيديو.')]}
  ],
@@ -222,11 +224,11 @@ var CH=[
 /* ================= 练习 ================= */
 var DR={
  gate:{h:L('第一个生产班之前，哪些必须先办好？','Was muss vor der ersten Schicht erledigt sein?','What must be done before your first shift?','ما الذي يجب إنجازه قبل أول وردية؟'),items:[
-   ['📝',L('合同签好','Vertrag unterschrieben','Contract signed','توقيع العقد'),1],['🪪',L('证件和工作许可核验','Ausweis und Arbeitserlaubnis geprüft','ID and work permit checked','التحقق من الهوية وتصريح العمل'),1],['🦺',L('劳保用品签收','Schutzausrüstung quittiert','Safety gear signed for','التوقيع على معدات الحماية'),1],
-   ['🗣️',L('安全指导当面确认','Unterweisung persönlich bestätigt','Safety briefing confirmed in person','تأكيد الإرشادات شخصيًا'),1],['🆓',L('先免费干两天活','Zwei Tage gratis arbeiten','Work two days for free','العمل يومين مجانًا'),0],['🛂',L('护照交给组长保管','Pass bei der Leitung abgeben','Hand your passport to the lead','تسليم الجواز للمسؤول'),0]]},
+   ['<i class="ico i-assess"></i>',L('合同签好','Vertrag unterschrieben','Contract signed','توقيع العقد'),1],['<i class="ico i-onb"></i>',L('证件和工作许可核验','Ausweis und Arbeitserlaubnis geprüft','ID and work permit checked','التحقق من الهوية وتصريح العمل'),1],['<i class="ico i-vest"></i>',L('劳保用品签收','Schutzausrüstung quittiert','Safety gear signed for','التوقيع على معدات الحماية'),1],
+   ['<i class="ico i-chat"></i>',L('安全指导当面确认','Unterweisung persönlich bestätigt','Safety briefing confirmed in person','تأكيد الإرشادات شخصيًا'),1],['🆓',L('先免费干两天活','Zwei Tage gratis arbeiten','Work two days for free','العمل يومين مجانًا'),0],['<i class="ico i-shield"></i>',L('护照交给组长保管','Pass bei der Leitung abgeben','Hand your passport to the lead','تسليم الجواز للمسؤول'),0]]},
  ppe:{h:L('点出进仓要穿戴的','Tippe an, was du im Lager trägst','Tap what you wear in the warehouse','اختر ما ترتديه في المستودع'),items:[
-   ['🥾',L('安全鞋','Sicherheitsschuhe','Safety shoes','حذاء أمان'),1],['🦺',L('反光背心','Warnweste','Hi-vis vest','سترة عاكسة'),1],['🧤',L('手套','Handschuhe','Gloves','قفازات'),1],
-   ['🎧',L('耳机','Kopfhörer','Headphones','سماعات'),0],['🩴',L('拖鞋','Badelatschen','Flip-flops','شبشب'),0],['💍',L('戒指、长链子','Ringe, lange Ketten','Rings, long chains','خواتم وسلاسل طويلة'),0]]},
+   ['<i class="ico i-boot"></i>',L('安全鞋','Sicherheitsschuhe','Safety shoes','حذاء أمان'),1],['<i class="ico i-vest"></i>',L('反光背心','Warnweste','Hi-vis vest','سترة عاكسة'),1],['<i class="ico i-hand"></i>',L('手套','Handschuhe','Gloves','قفازات'),1],
+   ['<i class="ico i-phones"></i>',L('耳机','Kopfhörer','Headphones','سماعات'),0],['<i class="ico i-slipper"></i>',L('拖鞋','Badelatschen','Flip-flops','شبشب'),0],['<i class="ico i-ring"></i>',L('戒指、长链子','Ringe, lange Ketten','Rings, long chains','خواتم وسلاسل طويلة'),0]]},
  sort:{h:L('这箱放哪？','Wohin mit dem Karton?','Where does this box go?','أين يذهب هذا الصندوق؟'),
    targets:[['DTM2',L('DTM2 托','Palette DTM2','DTM2 pallet','منصة DTM2')],['CGN1',L('CGN1 托','Palette CGN1','CGN1 pallet','منصة CGN1')],['EXC',L('异常托','Problem-Palette','Problem pallet','منصة المشاكل')],['UPS',L('UPS 托','UPS-Palette','UPS pallet','منصة UPS')],['DHL',L('DHL 托','DHL-Palette','DHL pallet','منصة DHL')],['GLS',L('GLS 托','GLS-Palette','GLS pallet','منصة GLS')],['DPD',L('DPD 托','DPD-Palette','DPD pallet','منصة DPD')],['SIDE',L('先放旁边','Daneben','Aside','جانبًا')]],
    block:['U48213','U77102'],
@@ -247,12 +249,12 @@ function lang(l){D.lang=l;save();document.documentElement.lang=l==='zh'?'zh-CN':
   $('#ttl').textContent=t(U.title);(S.view||home)()}
 function home(){S.view=home;
   var h='';
-  if(!D.name){h='<div class="card"><div class="big">🏭</div><p>'+t(U.hi)+'</p><label class="mu">'+t(U.name)+'</label><input id="nm" autocomplete="name"><label class="mu">'+t(U.pid)+'</label><input id="pd"><button class="btn" id="go">'+t(U.start)+'</button></div>';
+  if(!D.name){h='<div class="card"><div class="big"><i class="ico i-field"></i></div><p>'+t(U.hi)+'</p><label class="mu">'+t(U.name)+'</label><input id="nm" autocomplete="name"><label class="mu">'+t(U.pid)+'</label><input id="pd"><button class="btn" id="go">'+t(U.start)+'</button></div>';
     $('#main').innerHTML=h;$('#go').onclick=function(){var n=$('#nm').value.trim();if(!n){toast(t(U.needName),1);return}D.name=n;D.pid=$('#pd').value.trim();D.start=new Date().toISOString().slice(0,10);save();home()};return}
   h='<div class="card"><p><b>'+esc(D.name)+'</b>'+(D.pid?' · '+esc(D.pid):'')+'</p><div class="bar"><i style="width:'+(nDone()/CH.length*100)+'%"></i></div><p class="mu">'+nDone()+' / '+CH.length+'</p></div>';
   CH.forEach(function(c,i){var r=D.ch[c.id],lock=i>0&&!(D.ch[CH[i-1].id]||{}).pass;
     h+='<button class="ch card'+(r&&r.pass?' done':'')+(lock?' lock':'')+'" data-c="'+i+'"><span class="n">'+(r&&r.pass?'✓':i+1)+'</span><span style="flex:1"><b>'+c.e+' '+t(c.t)+'</b><small>'+(lock?t(U.locked):r?t(U.score)+' '+r.score+'% · '+r.tries+' '+t(U.tries):'')+'</small></span></button>'});
-  if(nDone()===CH.length)h+='<button class="btn" id="ct">🎖 '+t(U.cert)+'</button>';
+  if(nDone()===CH.length)h+='<button class="btn" id="ct"><i class="ico i-pass"></i> '+t(U.cert)+'</button>';
   h+='<button class="btn alt" id="t3d">'+t(U.to3d)+'</button><button class="opt mu" id="rs" style="text-align:center">'+t(U.reset)+'</button>';
   $('#main').innerHTML=h;
   [].forEach.call(document.querySelectorAll('[data-c]'),function(b){b.onclick=function(){var i=+b.dataset.c;if(i>0&&!(D.ch[CH[i-1].id]||{}).pass){toast(t(U.locked),1);return}learn(i,0)}});
@@ -271,7 +273,7 @@ function learn(i,k){S.view=function(){learn(i,k)};var c=CH[i],cd=c.cards[k];
 /* ---- 练习 ---- */
 function drill(i){var c=CH[i],d=DR[c.drill];S.view=function(){drill(i)};S.dr={i:i,k:0,sel:{},ok:0};
   ({gate:dPPE,ppe:dPPE,sort:dSort,stack:dStack,hours:dHours})[c.drill](i,d)}
-function finishDrill(i){var h='<div class="card"><div class="big">💪</div><h2>'+t(U.done)+'</h2></div><button class="btn" id="nx">'+t(U.quiz)+' ▶</button>';$('#main').innerHTML=h;$('#nx').onclick=function(){quiz(i)}}
+function finishDrill(i){var h='<div class="card"><div class="big"><i class="ico i-check"></i></div><h2>'+t(U.done)+'</h2></div><button class="btn" id="nx">'+t(U.quiz)+' ▶</button>';$('#main').innerHTML=h;$('#nx').onclick=function(){quiz(i)}}
 function dPPE(i,d){
   function draw(){var h='<div class="card"><h2>'+t(d.h)+'</h2><div class="grid">'+d.items.map(function(x,k){return '<button class="tile'+(S.dr.sel[k]?' sel':'')+'" data-k="'+k+'"><span class="e">'+x[0]+'</span>'+t(x[1])+'</button>'}).join('')+'</div></div><button class="btn" id="ck">✓</button><div id="fb"></div>';
     $('#main').innerHTML=h;[].forEach.call(document.querySelectorAll('[data-k]'),function(b){b.onclick=function(){S.dr.sel[b.dataset.k]=!S.dr.sel[b.dataset.k];draw()}});
@@ -281,7 +283,7 @@ function dPPE(i,d){
 function dSort(i,d){
   function draw(){var b=d.boxes[S.dr.k];if(!b){finishDrill(i);return}
     var lb=b[0],cls=b[1];
-    var h='<div class="card"><h2>'+t(d.h)+' ('+(S.dr.k+1)+'/'+d.boxes.length+')</h2><p class="mu">'+t(L('门口托位：DTM2、CGN1，没有空托。','Paletten an der Tür: DTM2, CGN1, keine frei.','Pallets at the door: DTM2, CGN1, none free.','المنصات عند الباب: DTM2 وCGN1، ولا منصة فارغة.'))+'</p><p class="why">'+t(L('今天拦截单','Sperrliste heute','Today’s block list','قائمة الحجز اليوم'))+'：<b>'+d.block.join('  ')+'</b></p><div class="box '+(cls==='dmg'?'dmg':'')+'">📦<br><span class="lb">'+lb+'</span>'+(b[3]?'<br><span class="lb" style="font-size:12px;font-weight:600">'+b[3]+'</span>':'')+(cls==='dmg'?'<br><small>'+t(L('压瘪了','eingedrückt','crushed','مضغوط'))+'</small>':'')+'</div></div><div class="grid">'+d.targets.map(function(x){return '<button class="tile" data-t="'+x[0]+'">'+t(x[1])+'</button>'}).join('')+'</div><div id="fb"></div>';
+    var h='<div class="card"><h2>'+t(d.h)+' ('+(S.dr.k+1)+'/'+d.boxes.length+')</h2><p class="mu">'+t(L('门口托位：DTM2、CGN1，没有空托。','Paletten an der Tür: DTM2, CGN1, keine frei.','Pallets at the door: DTM2, CGN1, none free.','المنصات عند الباب: DTM2 وCGN1، ولا منصة فارغة.'))+'</p><p class="why">'+t(L('今天拦截单','Sperrliste heute','Today’s block list','قائمة الحجز اليوم'))+'：<b>'+d.block.join('  ')+'</b></p><div class="box '+(cls==='dmg'?'dmg':'')+'"><i class="ico i-train"></i><br><span class="lb">'+lb+'</span>'+(b[3]?'<br><span class="lb" style="font-size:12px;font-weight:600">'+b[3]+'</span>':'')+(cls==='dmg'?'<br><small>'+t(L('压瘪了','eingedrückt','crushed','مضغوط'))+'</small>':'')+'</div></div><div class="grid">'+d.targets.map(function(x){return '<button class="tile" data-t="'+x[0]+'">'+t(x[1])+'</button>'}).join('')+'</div><div id="fb"></div>';
     $('#main').innerHTML=h;
     [].forEach.call(document.querySelectorAll('[data-t]'),function(el){el.onclick=function(){if(el.dataset.t===b[2]){S.dr.k++;toast(t(U.right));draw()}else{el.style.background='#6a1f1a';$('#fb').innerHTML='<div class="why">'+t(U.wrong)+'. '+hintSort(b)+'</div>'}}})}
   draw();
@@ -291,7 +293,7 @@ function hintSort(b){if(b[1]==='dmg')return t(L('压瘪的放异常托。','Eing
 function dStack(i,d){
   var W={h:L('重','schwer','heavy','ثقيل'),l:L('轻','leicht','light','خفيف')};
   function draw(){var r=d.rounds[S.dr.k];if(!r){finishDrill(i);return}
-    var h='<div class="card"><h2>'+t(d.h)+' ('+(S.dr.k+1)+'/'+d.rounds.length+')</h2><p class="mu">'+t(L('装车单：LEJ1、DTM2、CGN1','Ladeliste: LEJ1, DTM2, CGN1','Loading list: LEJ1, DTM2, CGN1','قائمة التحميل: LEJ1 وDTM2 وCGN1'))+'</p></div><div class="grid">'+r.map(function(b,k){return '<button class="tile" data-k="'+k+'"><span class="e">'+(b[0]==='h'?'🧱':'📦')+'</span><b>'+b[1]+'</b><br>'+(b[0]==='x'?'—':t(W[b[0]]))+'</button>'}).join('')+'</div><div id="fb"></div>';
+    var h='<div class="card"><h2>'+t(d.h)+' ('+(S.dr.k+1)+'/'+d.rounds.length+')</h2><p class="mu">'+t(L('装车单：LEJ1、DTM2、CGN1','Ladeliste: LEJ1, DTM2, CGN1','Loading list: LEJ1, DTM2, CGN1','قائمة التحميل: LEJ1 وDTM2 وCGN1'))+'</p></div><div class="grid">'+r.map(function(b,k){return '<button class="tile" data-k="'+k+'"><span class="e">'+(b[0]==='h'?'<i class="ico i-weight"></i>':'<i class="ico i-train"></i>')+'</span><b>'+b[1]+'</b><br>'+(b[0]==='x'?'—':t(W[b[0]]))+'</button>'}).join('')+'</div><div id="fb"></div>';
     $('#main').innerHTML=h;
     [].forEach.call(document.querySelectorAll('[data-k]'),function(el){el.onclick=function(){var b=r[+el.dataset.k];if(b[0]==='h'){S.dr.k++;toast(t(U.right));draw()}else{el.style.background='#6a1f1a';$('#fb').innerHTML='<div class="why">'+(b[0]==='x'?b[1]+' '+t(L('不在单上，拿回混堆。','steht nicht auf der Liste → zurück.','is not on the list → back to the pile.','ليس في القائمة → أعده.')):t(L('先递重的。','Erst den schweren.','Heavy first.','الثقيل أولًا.')))+'</div>'}}})}
   draw();
@@ -317,14 +319,14 @@ function qDraw(){var c=CH[S.q.i],q=c.quiz[S.q.k];
 }
 function qEnd(){var c=CH[S.q.i],n=c.quiz.length,sc=Math.round(S.q.ok/n*100),pass=sc>=80,r=D.ch[c.id]||{tries:0};
   r.tries++;r.score=Math.max(r.score||0,sc);r.last=sc;if(pass&&!r.pass){r.pass=true;r.date=new Date().toISOString().slice(0,10);if(window.LRDPASS){LRDPASS.xp(30,'入职培训过章');({gate:['ppe','hours'],safe:['haz','acc','fight','ppe'],unload:['icpt','dmg','mix','seal','car'],load:['heavy','count'],rules:['wage','fks','hours']}[c.id]||[]).forEach(function(id){LRDPASS.unlock(id)})}}D.ch[c.id]=r;save();
-  var h='<div class="card"><div class="big">'+(pass?'✅':'🔁')+'</div><h2>'+(pass?t(U.pass):t(U.fail))+'</h2><p>'+t(U.score)+' '+sc+'% ('+S.q.ok+'/'+n+')</p></div>';
+  var h='<div class="card"><div class="big">'+(pass?'<i class="ico i-check"></i>':'<i class="ico i-swap"></i>')+'</div><h2>'+(pass?t(U.pass):t(U.fail))+'</h2><p>'+t(U.score)+' '+sc+'% ('+S.q.ok+'/'+n+')</p></div>';
   h+=pass?'<button class="btn" id="hm">'+t(U.next)+'</button>':'<button class="btn" id="again">'+t(U.quiz)+'</button><button class="btn alt" id="rel">'+t(U.back)+'</button>';
   $('#main').innerHTML=h;S.view=home;
   if($('#hm'))$('#hm').onclick=home;if($('#again'))$('#again').onclick=function(){quiz(S.q.i)};if($('#rel'))$('#rel').onclick=function(){learn(S.q.i,0)};
 }
 /* ---- 上岗证 ---- */
 function cert(){S.view=cert;
-  var h='<div class="cert"><h2>🎖 '+t(U.cert)+'</h2><p style="text-align:center"><b style="font-size:18px">'+esc(D.name)+'</b>'+(D.pid?'<br>'+esc(D.pid):'')+'<br>'+t(U.certSub)+'</p><table>'+CH.map(function(c){var r=D.ch[c.id];return '<tr><td>'+c.e+' '+t(c.t)+'</td><td>'+r.score+'%</td><td>'+r.tries+' '+t(U.tries)+'</td><td>'+r.date+'</td></tr>'}).join('')+'</table><table><tr><td>'+t(U.ver)+'</td><td>v1.2</td></tr><tr><td>'+t(U.lng)+'</td><td>'+(LANGS.filter(function(x){return x[0]===D.lang})[0]||['','中文'])[1]+'</td></tr><tr><td>'+t(U.trainer)+'</td><td>________________</td></tr><tr><td>☐ '+t(U.prac)+'</td><td></td></tr></table><p style="font-size:12.5px;line-height:1.5">'+t(U.signNote)+'</p><div class="sig"><div>'+t(U.sigW)+'</div><div>'+t(U.sigL)+'</div></div></div>';
+  var h='<div class="cert"><h2><i class="ico i-pass"></i> '+t(U.cert)+'</h2><p style="text-align:center"><b style="font-size:18px">'+esc(D.name)+'</b>'+(D.pid?'<br>'+esc(D.pid):'')+'<br>'+t(U.certSub)+'</p><table>'+CH.map(function(c){var r=D.ch[c.id];return '<tr><td>'+c.e+' '+t(c.t)+'</td><td>'+r.score+'%</td><td>'+r.tries+' '+t(U.tries)+'</td><td>'+r.date+'</td></tr>'}).join('')+'</table><table><tr><td>'+t(U.ver)+'</td><td>v1.2</td></tr><tr><td>'+t(U.lng)+'</td><td>'+(LANGS.filter(function(x){return x[0]===D.lang})[0]||['','中文'])[1]+'</td></tr><tr><td>'+t(U.trainer)+'</td><td>________________</td></tr><tr><td>☐ '+t(U.prac)+'</td><td></td></tr></table><p style="font-size:12.5px;line-height:1.5">'+t(U.signNote)+'</p><div class="sig"><div>'+t(U.sigW)+'</div><div>'+t(U.sigL)+'</div></div></div>';
   h+='<button class="btn noprint" id="pr">'+t(U.print)+'</button><button class="btn alt noprint" id="bk">'+t(U.back)+'</button>';
   $('#main').innerHTML=h;$('#pr').onclick=function(){window.print()};$('#bk').onclick=home;
 }

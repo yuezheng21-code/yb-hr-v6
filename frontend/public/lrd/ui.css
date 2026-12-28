@@ -1,0 +1,45 @@
+/* 统一层：所有模块最后加载。一套颜色（炭灰蓝 + 琥珀）、一种主按钮、一种次按钮、一套图标（icons.css）。新页面照这里用，不要再各写各的。 */
+:root{--ui-bg:#0b141e;--ui-plate:linear-gradient(112deg,#1c2a38,#131e29);--ui-edge:#354654;--ui-sig:#ffb32f;--ui-ink:#eef3f7;--ui-mu:#a6bbc9}
+/* 主按钮 */
+.btn:not(.alt):not(.danger):not(.bad),#sheet .btn:not(.alt):not(.danger):not(.bad),.go,#endT,body:has(#sim) .btn:not(.alt),body:has(#langs) .btn:not(.alt),.pbar .pb:not(.alt2){
+  background:linear-gradient(180deg,#ffcf6b,#ffb32f 55%,#ee9b16)!important;color:#1f1402!important;text-shadow:none!important;border:1px solid #fcb141!important;border-radius:6px!important;clip-path:none!important;
+  box-shadow:inset 0 1px #ffe9b8,0 3px 0 #8f570f,0 10px 20px -10px rgba(255,170,40,.55)!important;font-weight:800!important;transition:transform .06s,box-shadow .06s}
+.btn:not(.alt):active,.go:active,#endT:active{transform:translateY(3px)!important;box-shadow:inset 0 1px #ffe9b8,0 0 0 #8f570f!important}
+.btn:disabled,.go:disabled{filter:grayscale(.85) brightness(.75)!important;opacity:1!important;box-shadow:inset 0 1px rgba(255,255,255,.15)!important}
+body .btn:not(.alt) [style*="color"]{color:#5a3200!important}
+/* 次按钮 */
+.btn.alt,.alt,#langs button,.hb,#hubB{background:linear-gradient(180deg,#2b3b49,#1c2935)!important;color:var(--ui-ink)!important;border:1px solid #4a5d6d!important;border-radius:6px!important;box-shadow:inset 0 1px rgba(255,255,255,.08),0 2px 0 #0a1118!important;text-shadow:none!important}
+.btn.alt:active,.alt:active,#hubB:active{transform:translateY(2px);box-shadow:none!important}
+#langs button.on{background:linear-gradient(180deg,#ffcf6b,#ffb32f)!important;color:#1f1402!important;border-color:#fcb141!important}
+/* 卡片和面板 */
+body:has(#langs) .card,#app>.box,.panel,.ch{border-radius:6px!important;border-color:var(--ui-edge)!important}
+body:has(#langs) main>.card,.panel{background:var(--ui-plate)!important}
+.ch{background:var(--ui-plate)!important}
+.ch .n{background:linear-gradient(180deg,#ffcf6b,#c67d12)!important}
+body:has(#langs) .bar i,body:has(#sim) .steps span.on,.bar i{background:linear-gradient(90deg,#c67d12,#ffc65c)!important}
+/* 图标 */
+.big .ico{font-size:88px;filter:drop-shadow(0 8px 12px rgba(0,0,0,.45))}
+.big{line-height:1!important}
+.tile .e .ico{font-size:54px}.tile .e{line-height:1}
+.box .ico{font-size:58px}
+.ch b .ico,.mu .ico{font-size:1.7em;vertical-align:-.5em;margin-inline-end:3px}
+.cert .ico{font-size:1.6em;vertical-align:-.45em}
+#hubB .ico,.hb .ico{font-size:24px;vertical-align:middle}
+#hub .cards .card .ic .ico{font-size:46px;filter:drop-shadow(0 4px 6px rgba(0,0,0,.4))}
+#hub .cards .card.lock .ic .ico{filter:grayscale(.75) brightness(.72)}
+.grid .card .i .ico{font-size:40px}.grid .card.lock{opacity:.8!important;filter:none!important}.grid .card.lock .ico{filter:grayscale(1) brightness(.6)}
+.rare .ico{font-size:1.5em;vertical-align:-.4em}
+.badge>.ico{font-size:40px}
+.cpop i .ico{font-size:36px}.cpop i.ico{background-color:transparent}
+.jb .ico{font-size:1.5em;vertical-align:-.4em}
+/* 现场操控 */
+.sk .ico{position:relative;font-size:30px;margin-top:-3px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.6))}
+.sk b{font-size:11px!important;margin-top:-1px}.sk small{display:none}
+.sk,#knob,#act{border-color:var(--ui-sig)!important}
+.sk{background:radial-gradient(circle at 42% 30%,#33475a,#17222d 65%,#0b1219)!important;box-shadow:0 0 0 3px rgba(0,0,0,.5),0 6px 14px -6px rgba(0,0,0,.8)!important}
+#act{flex-direction:column}
+#act .ico{position:relative;font-size:46px;margin-bottom:-2px;filter:drop-shadow(0 3px 4px rgba(0,0,0,.45))}
+#act:disabled .ico{filter:grayscale(.9) brightness(.7)}
+#cog .ico,#ctlB .ico{vertical-align:middle}
+#paperB .ico{font-size:1.5em;vertical-align:-.4em}
+.ch.lock::after{background-color:transparent!important;border:0!important;clip-path:none!important}
