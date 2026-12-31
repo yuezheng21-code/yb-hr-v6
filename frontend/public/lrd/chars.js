@@ -4178,12 +4178,15 @@ function aim(b,ch,d,k,wq){if(!b||!ch)return;b.updateWorldMatrix(true,false);ch.u
   q1.setFromUnitVectors(vb,vd);b.getWorldQuaternion(q2);q1.multiply(q2);b.parent.getWorldQuaternion(q3);q3.invert().multiply(q1);b.quaternion.slerp(q3,k)}
 var DL=[new T.Vector3(.16,-.82,.38),new T.Vector3(-.2,-.05,1)],DR=[new T.Vector3(-.16,-.82,.38),new T.Vector3(.2,-.05,1)],wq=new T.Quaternion();
 var SIT=[new T.Vector3(.1,-.12,1),new T.Vector3(.02,-1,.28),new T.Vector3(-.1,-.12,1),new T.Vector3(-.02,-1,.28)];
-function update(c,dt,v,carry,sit){ // v 速度(m/s)
+var SQ=[new T.Vector3(.16,-.45,.9),new T.Vector3(.04,-1,-.42),new T.Vector3(-.16,-.45,.9),new T.Vector3(-.04,-1,-.42),new T.Vector3(0,.82,.5)];
+function update(c,dt,v,carry,sit,bend){ // v 速度(m/s)
   var a=c.act,w=Math.min(1,v/1.6),r=Math.max(0,Math.min(1,(v-2.6)/2));
   if(a.idle)a.idle.setEffectiveWeight(1-w);if(a.walk){a.walk.setEffectiveWeight(w*(1-r));a.walk.setEffectiveTimeScale(Math.max(.6,v/1.5))}if(a.run){a.run.setEffectiveWeight(w*r);a.run.setEffectiveTimeScale(Math.max(.7,v/4.2))}
   c.mixer.update(dt);c.ck=(c.ck||0)+((carry?1:0)-(c.ck||0))*Math.min(1,dt*8);
   if(c.ck>.01){var b=c.bones,k=c.ck;c.obj.getWorldQuaternion(wq);
     aim(b.LeftArm,b.LeftForeArm,DL[0],k,wq);aim(b.LeftForeArm,b.LeftHand,DL[1],k,wq);aim(b.RightArm,b.RightForeArm,DR[0],k,wq);aim(b.RightForeArm,b.RightHand,DR[1],k,wq)}
+  c.obj.position.y=bend>.02&&!sit?-.3*bend:0;
+  if(bend>.02&&!sit){b=c.bones;c.obj.getWorldQuaternion(wq);if(b.Spine&&b.Spine1)aim(b.Spine,b.Spine1,SQ[4],bend*.7,wq);aim(b.LeftUpLeg,b.LeftLeg,SQ[0],bend*.8,wq);aim(b.LeftLeg,b.LeftFoot,SQ[1],bend*.8,wq);aim(b.RightUpLeg,b.RightLeg,SQ[2],bend*.8,wq);aim(b.RightLeg,b.RightFoot,SQ[3],bend*.8,wq)}
   if(sit){b=c.bones;c.obj.getWorldQuaternion(wq);aim(b.LeftUpLeg,b.LeftLeg,SIT[0],1,wq);aim(b.LeftLeg,b.LeftFoot,SIT[1],1,wq);aim(b.RightUpLeg,b.RightLeg,SIT[2],1,wq);aim(b.RightLeg,b.RightFoot,SIT[3],1,wq)}}
 window.LRDCHAR={load:load,ready:ready,ok:function(){return STATE===2},make:make,update:update,H:H};
 })();
